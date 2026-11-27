@@ -1,6 +1,6 @@
-import { insertPushLogs, listNotifyChannels, type PushLogInput } from "./db";
+import { insertPushLogs, type PushLogInput } from "./db";
 import { logError, logInfo } from "./log";
-import { openSmtpSocket, sendSmtp, type LineSocket } from "./smtp";
+import { openSmtpSocket, sendSmtp, SmtpError, type LineSocket } from "./smtp";
 import { sourceLangLabel, sourceLangLabelEn } from "./translate";
 import type { NotifyChannelRow } from "./types";
 
@@ -88,7 +88,7 @@ export interface NotifyResult {
 
 export interface NotifyDeps {
   fetch: typeof fetch;
-  openSmtp: (host: string, port: number) => Promise<LineSocket>;
+  openSmtp: (host: string, port: number, signal?: AbortSignal) => Promise<LineSocket>;
 }
 
 const DEFAULT_BARK_SERVER = "https://api.day.app";
@@ -255,34 +255,6 @@ export async function deliverChannels(
   return results;
 }
 
-export async function notifyStoredSms(
-  env: Env,
-  userId: string,
-  input: {
-    messageId: string;
-    from: string;
-    content: string;
-    code: string | null;
-    deviceName: string;
-    receivedAt: number;
-    translatedContent: string | null;
-    sourceLang: string | null;
-    locale?: "zh-CN" | "en";
-  },
-  deps: NotifyDeps = defaultDeps(),
-): Promise<NotifyResult[]> {
-  const rows = await listNotifyChannels(env.DB, userId);
-  const channels: StoredChannel[] = [];
-  for (const row of rows) {
-    const channel = channelFromRow(row);
-    if (channel) channels.push(channel);
-  }
-  const payload = renderNotification(input);
-  const results = await deliverChannels(channels, payload, deps);
-  await recordPushResults(env, userId, "sms", payload, channels, results, input.messageId, input.from);
-  return results;
-}
-
 export async function recordPushResults(
   env: Env,
   userId: string,
@@ -380,6 +352,69 @@ export function defaultDeps(): NotifyDeps {
   // the global fetch is passed around bare and later invoked as another
   // object's method (deps.fetch(...)). An arrow keeps the global this.
   return { fetch: (input, init) => fetch(input, init), openSmtp: openSmtpSocket };
+}
+
+export const NOTIFY_TIMEOUT_MS = 8_000;
+
+export class NotifyDeliveryError extends Error {
+  constructor(readonly code: string, readonly retryable: boolean, readonly retryAfterMs = 0) {
+    super(code);
+  }
+}
+
+export async function deliverOutboxChannel(
+  channel: StoredChannel,
+  payload: NotifyText,
+  taskId: string,
+  deps: NotifyDeps,
+): Promise<void> {
+  const signal = AbortSignal.timeout(NOTIFY_TIMEOUT_MS);
+  const email = channel.kind === "email" ? channel.config as EmailConfig : null;
+  const useIdempotencyKey = channel.kind === "webhook" || Boolean(email?.resend_api_key || email?.webhook_url);
+  try {
+    await deliverOne(channel, payload, {
+      fetch: async (url, init) => {
+        const headers = new Headers(init?.headers);
+        if (useIdempotencyKey) headers.set("Idempotency-Key", taskId);
+        let response: Response;
+        try {
+          response = await deps.fetch(url, { ...init, headers, signal });
+        } catch {
+          throw new NotifyDeliveryError(signal.aborted ? "network_timeout" : "network_error", true);
+        }
+        if (!response.ok) {
+          const { status } = response;
+          const retryAfter = response.headers.get("retry-after")?.trim();
+          const delay = retryAfter && /^\d+$/.test(retryAfter)
+            ? Number(retryAfter) * 1000
+            : Date.parse(retryAfter ?? "") - Date.now();
+          void response.body?.cancel().catch(() => undefined);
+          throw new NotifyDeliveryError(
+            `http_${status}`,
+            [408, 429, 500, 502, 503, 504].includes(status),
+            Number.isFinite(delay) ? Math.max(0, delay) : 0,
+          );
+        }
+        return response;
+      },
+      openSmtp: async (host, port) => {
+        try {
+          return await deps.openSmtp(host, port, signal);
+        } catch {
+          throw new NotifyDeliveryError(signal.aborted ? "network_timeout" : "network_error", true);
+        }
+      },
+    });
+  } catch (error) {
+    if (error instanceof NotifyDeliveryError) throw error;
+    if (signal.aborted) throw new NotifyDeliveryError("network_timeout", true);
+    if (error instanceof SmtpError) {
+      throw new NotifyDeliveryError(error.code ? `smtp_${error.code}` : "network_error",
+        error.code === null || (error.code >= 400 && error.code < 500));
+    }
+    // A successful HTTP status can still contain a provider rejection.
+    throw new NotifyDeliveryError("provider_rejected", false);
+  }
 }
 
 async function deliverOne(channel: StoredChannel, payload: NotifyText, deps: NotifyDeps): Promise<void> {
@@ -507,9 +542,10 @@ async function deliverOne(channel: StoredChannel, payload: NotifyText, deps: Not
           content: payload.text.slice(0, 2000),
           ...(config.team ? { team: config.team } : {}),
         }),
-        signal: AbortSignal.timeout(8_000),
+        signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),
       });
     } catch (error) {
+      if (error instanceof NotifyDeliveryError) throw error;
       // A transport error may quote the request URL, which carries the
       // key in its path — redact the configured key (raw and encoded)
       // before the error reaches the shared scrub/log path.
@@ -552,7 +588,7 @@ async function deliverOne(channel: StoredChannel, payload: NotifyText, deps: Not
         subject: payload.title,
         text: payload.text,
       }),
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),
     });
     if (!response.ok) {
       const parsed = await readJsonLimited(response);
@@ -590,7 +626,7 @@ async function postJson(
     redirect: "manual",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),
   });
   if (response.status >= 300 && response.status < 400) {
     throw new Error(`${label} 返回 ${response.status}`);
@@ -603,7 +639,12 @@ async function postJson(
 }
 
 async function readJsonLimited(response: Response): Promise<unknown> {
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new NotifyDeliveryError("response_read_error", true);
+  }
   if (!text) return null;
   try {
     return JSON.parse(text.slice(0, 4_000));

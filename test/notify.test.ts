@@ -4,6 +4,8 @@ import {
   channelFromRow,
   defaultDeps,
   deliverChannels,
+  type NotifyDeps,
+  type NotifyResult,
   mergeChannelConfig,
   parseChannelInput,
   recordPushResults,
@@ -15,7 +17,7 @@ import {
   signFeishu,
   type StoredChannel,
 } from "../src/notify";
-import { notifyStoredSms } from "../src/notify";
+import { listNotifyChannels } from "../src/db";
 import { dotStuff, renderData, sendSmtp, type LineSocket } from "../src/smtp";
 import type { NotifyChannelRow } from "../src/types";
 
@@ -1390,4 +1392,32 @@ function row(overrides: Partial<NotifyChannelRow> = {}): NotifyChannelRow {
     created_at: 1,
     ...overrides,
   };
+}
+
+async function notifyStoredSms(
+  env: Env,
+  userId: string,
+  input: {
+    messageId: string;
+    from: string;
+    content: string;
+    code: string | null;
+    deviceName: string;
+    receivedAt: number;
+    translatedContent: string | null;
+    sourceLang: string | null;
+    locale?: "zh-CN" | "en";
+  },
+  deps: NotifyDeps = defaultDeps(),
+): Promise<NotifyResult[]> {
+  const rows = await listNotifyChannels(env.DB, userId);
+  const channels: StoredChannel[] = [];
+  for (const row of rows) {
+    const channel = channelFromRow(row);
+    if (channel) channels.push(channel);
+  }
+  const payload = renderNotification(input);
+  const results = await deliverChannels(channels, payload, deps);
+  await recordPushResults(env, userId, "sms", payload, channels, results, input.messageId, input.from);
+  return results;
 }

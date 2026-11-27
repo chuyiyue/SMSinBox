@@ -29,6 +29,7 @@
 - `0019_user_locale.sql`
 - `0020_content_encryption_required.sql`
 - `0021_message_dedup.sql`
+- `0022_notify_outbox.sql`
 
 `0005_device_push.sql` 只追加 `push_token_hash`、`push_revoked_at` 和唯一索引。它不改已有 `token_hash`，不改短信，不删行。SQLite 的唯一索引允许多个 NULL，还没签发推送链接的旧设备可以共存。
 
@@ -82,7 +83,7 @@
 
 1. 确认 `wrangler.jsonc` 里的 `database_id` 是这个账号的 D1。空着时按 README 创建并填上，不要写一个假的 UUID。
 2. 备份远程库：`npx wrangler d1 export smsinbox --remote --output smsinbox-backup.sql`。备份文件留在本机，不要提交。
-3. 先迁移再部署：`npx wrangler d1 migrations apply smsinbox --remote`。确认迁移列表已应用到 `0021_message_dedup.sql` 后再继续。本地用 `--local`。纯明文库迁移后不会写保护标记，生产继续明文接收；只有历史里已有 `encrypted = 1` 的库才会自动打开保护。
+3. 先迁移再部署：`npx wrangler d1 migrations apply smsinbox --remote`。确认迁移列表已应用到 `0022_notify_outbox.sql` 后再继续。本地用 `--local`。纯明文库迁移后不会写保护标记，生产继续明文接收；只有历史里已有 `encrypted = 1` 的库才会自动打开保护。通知恢复、切换和回滚见[短信通知 Outbox](NOTIFY_OUTBOX.md)。
 4. 确认 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD` 已经用 `wrangler secret put` 设置。已经设置过的 `CONTENT_KEY` 不要更换或清空，否则旧的加密短信无法解密。一旦设置过可用的 `CONTENT_KEY`，保护标记会被持久化；之后缺密钥或密钥无效时新短信返回 503，不会退回明文。
 5. `npx wrangler deploy`。
 6. 只用管理员密码登录（旧客户端带 username 也能登录，但会被忽略）。新建设备，确认接口同时给出一次性系统 JWT Bearer 和一次性推送链接。刷新后两样都不再出现。需要两步验证时，在「用户」页下方的「两步验证」卡片里绑定验证器并保存恢复码；之后登录会多一步验证码。

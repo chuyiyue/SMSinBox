@@ -203,7 +203,7 @@ function createDb() {
           throw new Error(`unhandled first: ${sql}`);
         },
         async all() {
-          if (sql.includes("FROM notify_channels")) return { results: [] };
+          if (sql.includes("FROM notify_channels") || sql.includes("FROM notify_outbox")) return { results: [] };
           if (sql.includes("FROM devices") && sql.includes("user_id = ?")) {
             return {
               results: state.devices
@@ -227,6 +227,7 @@ function createDb() {
           throw new Error(`unhandled all: ${sql}`);
         },
         async run() {
+          if (sql.includes("INSERT INTO notify_outbox")) return { meta: { changes: 0 } };
           if (sql.includes("INSERT INTO messages")) {
             state.beforeMessageInsert?.();
             // Conditional guarded insert: encrypted rows always land, plaintext
@@ -365,7 +366,9 @@ function createDb() {
       return statement;
     },
     async batch(statements: Array<{ run(): Promise<unknown> }>) {
-      for (const statement of statements) await statement.run();
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      return results;
     },
   };
   return { db: db as unknown as D1Database, state };

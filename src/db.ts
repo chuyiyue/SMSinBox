@@ -1128,11 +1128,18 @@ export async function setNotifyChannelEnabled(
   channelId: string,
   enabled: boolean,
 ): Promise<boolean> {
-  const result = await db
-    .prepare("UPDATE notify_channels SET enabled = ? WHERE id = ? AND user_id = ?")
-    .bind(enabled ? 1 : 0, channelId, userId)
-    .run();
-  return (result.meta.changes ?? 0) > 0;
+  const update = db.prepare("UPDATE notify_channels SET enabled = ? WHERE id = ? AND user_id = ?")
+    .bind(enabled ? 1 : 0, channelId, userId);
+  if (enabled) return (await update.run()).meta.changes > 0;
+  const [result] = await db.batch([
+    update,
+    db.prepare(`UPDATE notify_outbox SET status = 'canceled', lease_id = NULL, lease_until = NULL,
+                last_error_code = 'channel_disabled', updated_at = ?
+                WHERE status = 'pending' AND channel_id = (
+                  SELECT id FROM notify_channels WHERE id = ? AND user_id = ?
+                )`).bind(Date.now(), channelId, userId),
+  ]);
+  return (result?.meta.changes ?? 0) > 0;
 }
 
 // The single administrator's translation preferences: the on/off switch
@@ -1283,8 +1290,9 @@ export async function insertMessage(
     sourceLang: string | null;
   },
   dedup?: MessageDedupWrite,
+  notificationLocale?: "zh-CN" | "en",
 ): Promise<boolean> {
-  const result = await db
+  const insert = db
     .prepare(
       `INSERT INTO messages (
          id, device_id, from_number, to_number, content, content_hash, code, code_source, raw_payload,
@@ -1326,9 +1334,19 @@ export async function insertMessage(
       DEDUP_STATE_KEY,
       dedup?.marker ?? null,
       ...(dedup ? [JSON.stringify(dedup.bucketHashes), dedup.legacyHash] : []),
-    )
-    .run();
-  return (result.meta.changes ?? 0) > 0;
+    );
+  if (!notificationLocale) return (await insert.run()).meta.changes > 0;
+  // Use the channels enabled at commit time and the ID of this insert only.
+  const [result] = await db.batch([
+    insert,
+    db.prepare(`INSERT INTO notify_outbox (id, message_id, channel_id, locale, next_attempt_at, created_at, updated_at)
+                SELECT lower(hex(randomblob(16))), m.id, c.id, ?, ?, ?, ?
+                FROM messages m JOIN devices d ON d.id = m.device_id
+                JOIN notify_channels c ON c.user_id = d.user_id AND c.enabled != 0
+                WHERE m.id = ?`)
+      .bind(notificationLocale, message.createdAt, message.createdAt, message.createdAt, message.id),
+  ]);
+  return (result?.meta.changes ?? 0) > 0;
 }
 
 export async function listMessages(
@@ -1472,9 +1490,13 @@ export async function deleteMessages(db: D1Database, userId: string, ids: string
   return deleted;
 }
 
+export function messageRetentionCutoff(now: number, retention: string): number {
+  return now - retentionDays(retention) * 24 * 60 * 60 * 1000;
+}
+
 export async function purgeExpired(db: D1Database, now: number, retention: string): Promise<void> {
   const days = retentionDays(retention);
-  const messageCutoff = now - days * 24 * 60 * 60 * 1000;
+  const messageCutoff = messageRetentionCutoff(now, retention);
   const rateCutoff = now - 2 * 24 * 60 * 60 * 1000;
   const messages = await db.prepare("DELETE FROM messages WHERE created_at < ?").bind(messageCutoff).run();
   const pushLogs = await db.prepare("DELETE FROM push_logs WHERE created_at < ?").bind(messageCutoff).run();
