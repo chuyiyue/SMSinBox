@@ -27,6 +27,11 @@ function sessionRow() {
 function scriptedDb(firsts: unknown[], failInsert = false) {
   const state = { runs: 0, binds: [] as unknown[][] };
   const db = {
+    async batch(statements: Array<{ run(): Promise<unknown> }>) {
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      return results;
+    },
     prepare(sql: string) {
       const statement = {
         bind(...args: unknown[]) {

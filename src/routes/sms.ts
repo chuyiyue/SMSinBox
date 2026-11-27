@@ -16,13 +16,12 @@ import {
   insertMessage,
   RATE_LIMIT_PER_MINUTE,
   readAdminTranslatePrefs,
-  touchDevice,
 } from "../db";
 import { recognizeCode } from "../code-recognition";
 import { json, MAX_BODY_BYTES, readLimitedBytes } from "../http";
 import { logError, logInfo } from "../log";
 import { translateSmsContent } from "../translate";
-import { notifyStoredSms, scheduleNotify } from "../notify";
+import { scheduleSmsNotifications, touchSmsDevice } from "../notify-outbox";
 import { buildRawPayload, parseSmsPayload, validMessageId } from "../parse";
 import type { DeviceRecord } from "../types";
 
@@ -200,7 +199,7 @@ async function storeSms(
       encrypted: sealed.encrypted,
       translatedContent: sealed.translatedContent,
       sourceLang: translation?.sourceLang ?? null,
-    }, plan.write);
+    }, plan.write, locale);
   } catch (error) {
     if (!isDedupConstraint(error, plan)) throw error;
     const raced = await findDuplicate();
@@ -215,7 +214,8 @@ async function storeSms(
     return json({ ok: false, error: currentGuard.ok ? DEDUP_UNAVAILABLE : currentGuard.error }, 503);
   }
 
-  await touchDevice(env.DB, device.id, now);
+  scheduleSmsNotifications(ctx, env, id);
+  await touchSmsDevice(env, device.id, now);
   logInfo({
     message: "sms_stored",
     device_id: device.id,
@@ -225,19 +225,6 @@ async function storeSms(
     translated: translation !== null,
     source_lang: translation?.sourceLang ?? null,
   });
-  scheduleNotify(ctx, () =>
-    notifyStoredSms(env, device.user_id, {
-      messageId: id,
-      from: parsed.sms.from,
-      content: parsed.sms.content,
-      code,
-      deviceName: device.name,
-      receivedAt: parsed.sms.receivedAt,
-      translatedContent: translation?.translated ?? null,
-      sourceLang: translation?.sourceLang ?? null,
-      locale,
-    }),
-  );
   return json({ ok: true, id, code });
 }
 
@@ -270,7 +257,7 @@ async function duplicateResponse(
   if (existing === "conflict") return json({ ok: false, error: "短信标识已用于不同的载荷" }, 409);
   if (!existing) return null;
   const code = await revealCode(contentKey, existing.code, existing.encrypted === 1);
-  await touchDevice(env.DB, deviceId, now);
+  await touchSmsDevice(env, deviceId, now);
   logInfo({
     message: "sms_duplicate",
     device_id: deviceId,

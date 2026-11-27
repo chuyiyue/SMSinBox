@@ -38,6 +38,7 @@ const EXPECTED_MIGRATIONS = [
   "0019_user_locale.sql",
   "0020_content_encryption_required.sql",
   "0021_message_dedup.sql",
+  "0022_notify_outbox.sql",
 ];
 const TABLES = [
   "api_tokens",
@@ -45,6 +46,7 @@ const TABLES = [
   "schema_meta",
   "totp_tickets",
   "totp_recovery_codes",
+  "notify_outbox",
   "notify_channels",
   "messages",
   "rate_limits",

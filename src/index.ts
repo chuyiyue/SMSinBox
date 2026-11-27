@@ -1,3 +1,4 @@
+import { dispatchNotifications } from "./notify-outbox";
 import { backfillDedupBatch } from "./dedup-backfill";
 import { purgeExpired } from "./db";
 import { json } from "./http";
@@ -61,7 +62,11 @@ export default {
       return json({ ok: false, error: "服务器错误", request_id: requestId }, 500);
     }
   },
-  async scheduled(_controller, env, ctx): Promise<void> {
+  async scheduled(controller, env, ctx): Promise<void> {
+    if (controller.cron !== "0 0 * * *") {
+      ctx.waitUntil(dispatchNotifications(env).catch(() => logError({ message: "notify_outbox_recovery_failed" })));
+      return;
+    }
     ctx.waitUntil(backfillDedupBatch(env).catch(() => logError({ message: "dedup_backfill_failed" })));
     ctx.waitUntil(
       purgeExpired(env.DB, Date.now(), env.RETENTION_DAYS).catch((error: unknown) => {

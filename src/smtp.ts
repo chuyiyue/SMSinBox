@@ -1,3 +1,9 @@
+export class SmtpError extends Error {
+  constructor(message: string, readonly code: number | null = null) {
+    super(message);
+  }
+}
+
 export interface LineSocket {
   readLine(): Promise<string>;
   write(data: string): Promise<void>;
@@ -24,8 +30,9 @@ export async function sendSmtp(socket: LineSocket, message: SmtpMessage): Promis
   await command(socket, "DATA", [354]);
   await socket.write(`${dotStuff(renderData(message))}\r\n.\r\n`);
   await expectReply(socket, [250]);
-  await command(socket, "QUIT", [221]);
-  await socket.close();
+  // The server accepted DATA. Cleanup failures cannot undo that acceptance.
+  await command(socket, "QUIT", [221]).catch(() => undefined);
+  await socket.close().catch(() => undefined);
 }
 
 export function createLineSocket(
@@ -58,13 +65,41 @@ export function createLineSocket(
   };
 }
 
-export async function openSmtpSocket(host: string, port: number): Promise<LineSocket> {
+export async function openSmtpSocket(host: string, port: number, signal?: AbortSignal): Promise<LineSocket> {
   const { connect } = await import("cloudflare:sockets");
+  signal?.throwIfAborted();
   const socket = connect(
     { hostname: host, port },
     { secureTransport: "on", allowHalfOpen: false },
   );
-  return createLineSocket(socket.readable, socket.writable);
+  const abort = () => { void socket.close().catch(() => undefined); };
+  signal?.addEventListener("abort", abort, { once: true });
+  const lines = createLineSocket(socket.readable, socket.writable);
+  return {
+    async readLine() {
+      try {
+        signal?.throwIfAborted();
+        return await lines.readLine();
+      } catch {
+        throw new SmtpError("SMTP 连接已关闭");
+      }
+    },
+    async write(data) {
+      try {
+        signal?.throwIfAborted();
+        await lines.write(data);
+      } catch {
+        throw new SmtpError("SMTP 连接已关闭");
+      }
+    },
+    async close() {
+      try {
+        await socket.close();
+      } finally {
+        signal?.removeEventListener("abort", abort);
+      }
+    },
+  };
 }
 
 export function renderData(message: SmtpMessage): string {
@@ -97,7 +132,7 @@ async function command(socket: LineSocket, line: string, expected: number[]): Pr
 async function expectReply(socket: LineSocket, expected: number[]): Promise<void> {
   const reply = await readReply(socket);
   if (!expected.includes(reply.code)) {
-    throw new Error(`SMTP 返回 ${reply.code}`);
+    throw new SmtpError(`SMTP 返回 ${reply.code}`, reply.code);
   }
 }
 

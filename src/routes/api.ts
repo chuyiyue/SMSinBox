@@ -1,3 +1,4 @@
+import { scheduleSmsNotifications, touchSmsDevice } from "../notify-outbox";
 import { pickDesignatedUser } from "../admin-user";
 import {
   bytesToBase64Url,
@@ -75,7 +76,6 @@ import {
   setProfileUsername,
   setUserLocale,
   setUserTranslateEnabled,
-  touchDevice,
   updateDeviceName,
   updateDevicePlatform,
   updateApiTokenDisabled,
@@ -116,11 +116,9 @@ import {
   defaultDeps,
   deliverChannels,
   MAX_NOTIFY_CHANNELS,
-  notifyStoredSms,
   parseChannelInput,
   recordPushResults,
   redactConfig,
-  scheduleNotify,
 } from "../notify";
 import { newDeviceTokenId, resolveDeviceJwtSecret, signDeviceToken } from "../device-jwt";
 import { buildRawPayload } from "../parse";
@@ -1206,7 +1204,7 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
     const existing = await findDedupMatch(env.DB, plan, device.id, contentKey, keys);
     if (!existing || existing === "conflict") return null;
     const revealed = await revealCode(contentKey, existing.code, existing.encrypted === 1);
-    await touchDevice(env.DB, device.id, now);
+    await touchSmsDevice(env, device.id, now);
     return json({ ok: true, id: existing.id, code: revealed, duplicate: true });
   };
   const recognized = await recognizeCode(env, content);
@@ -1243,7 +1241,7 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
       encrypted: sealed.encrypted,
       translatedContent: sealed.translatedContent,
       sourceLang: null,
-    }, plan.write);
+    }, plan.write, "zh-CN");
   } catch (error) {
     if (!isDedupConstraint(error, plan)) throw error;
     const raced = await findDuplicate();
@@ -1257,7 +1255,8 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
     return json({ ok: false, error: currentGuard.ok ? DEDUP_UNAVAILABLE : currentGuard.error }, 503);
   }
 
-  await touchDevice(env.DB, device.id, now);
+  scheduleSmsNotifications(ctx, env, messageId);
+  await touchSmsDevice(env, device.id, now);
   logInfo({
     message: "sms_test_stored",
     device_id: device.id,
@@ -1265,18 +1264,6 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
     has_code: code !== null,
     code_source: recognized.source,
   });
-  scheduleNotify(ctx, () =>
-    notifyStoredSms(env, user.id, {
-      messageId,
-      from,
-      content,
-      code,
-      deviceName: device.name,
-      receivedAt: now,
-      translatedContent: null,
-      sourceLang: null,
-    }),
-  );
   return json({ ok: true, id: messageId, code });
 }
 
