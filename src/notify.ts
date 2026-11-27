@@ -354,8 +354,25 @@ export function scrub(message: string): string {
     .replace(/key=[^&\s]+/gi, "key=***")
     .replace(/access_token=[^&\s]+/gi, "access_token=***")
     .replace(/sign=[^&\s]+/gi, "sign=***")
+    // Generic credential query params: custom webhooks may carry ?token=,
+    // ?api_key=, ?secret= or ?auth=, and none of them may reach a log.
+    .replace(/token=[^&\s]+/gi, "token=***")
+    .replace(/api_key=[^&\s]+/gi, "api_key=***")
+    .replace(/secret=[^&\s]+/gi, "secret=***")
+    .replace(/auth=[^&\s]+/gi, "auth=***")
+    // Push secrets: legacy psh_ tokens and current 32-hex ingest secrets.
+    .replace(/psh_[A-Za-z0-9_-]+/g, "psh_***")
+    .replace(/\b[0-9a-f]{32}\b/gi, "***")
     .replace(/[\r\n]/g, " ")
     .slice(0, 180);
+}
+
+// Redacts one known credential value wherever it appears verbatim, e.g. a
+// key that travels in a URL path and therefore matches no query-param
+// pattern above. Used for the NotifyX key before an error reaches scrub.
+function redactLiteral(message: string, secret: string): string {
+  if (!secret) return message;
+  return message.split(secret).join("***");
 }
 
 export function defaultDeps(): NotifyDeps {
@@ -479,17 +496,26 @@ async function deliverOne(channel: StoredChannel, payload: NotifyText, deps: Not
     // The API key travels in the URL path, so errors must never quote
     // the URL — only NotifyX's own error text or the bare status.
     const config = channel.config as NotifyxConfig;
-    const response = await deps.fetch(`https://www.notifyx.cn/api/v1/send/${encodeURIComponent(config.api_key)}`, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        title: payload.title.slice(0, 100),
-        content: payload.text.slice(0, 2000),
-        ...(config.team ? { team: config.team } : {}),
-      }),
-      signal: AbortSignal.timeout(8_000),
-    });
+    let response: Response;
+    try {
+      response = await deps.fetch(`https://www.notifyx.cn/api/v1/send/${encodeURIComponent(config.api_key)}`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: payload.title.slice(0, 100),
+          content: payload.text.slice(0, 2000),
+          ...(config.team ? { team: config.team } : {}),
+        }),
+        signal: AbortSignal.timeout(8_000),
+      });
+    } catch (error) {
+      // A transport error may quote the request URL, which carries the
+      // key in its path — redact the configured key (raw and encoded)
+      // before the error reaches the shared scrub/log path.
+      const thrown = error instanceof Error ? error.message : "NotifyX 请求失败";
+      throw new Error(scrub(redactLiteral(redactLiteral(thrown, config.api_key), encodeURIComponent(config.api_key))));
+    }
     const parsed = await readJsonLimited(response);
     const record = asRecord(parsed);
     // NotifyX answers a queued message with { id, message, status: "queued" }

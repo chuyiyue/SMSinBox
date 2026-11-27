@@ -357,6 +357,15 @@ describe("notification text and config", () => {
     expect(scrub(`failed bot${TOKEN} key=abcDEF123456`)).not.toContain("AAHabc");
     expect(scrub(`failed https://oapi.dingtalk.com/robot/send?access_token=abcDEF&timestamp=1&sign=xyz`))
       .toBe("failed https://oapi.dingtalk.com/robot/send?access_token=***&timestamp=1&sign=***");
+    // Generic credential query params on custom webhook URLs, and push
+    // secrets (legacy psh_ and current 32-hex) must not reach a log either.
+    expect(scrub("failed https://example.com/hook?token=abc123&x=1")).toBe(
+      "failed https://example.com/hook?token=***&x=1",
+    );
+    expect(scrub("failed https://example.com/hook?api_key=SECRETKEY&secret=s3cret&auth=bearer1"))
+      .toBe("failed https://example.com/hook?api_key=***&secret=***&auth=***");
+    expect(scrub("push psh_abcdef0123456789 failed")).not.toContain("psh_abcdef");
+    expect(scrub("push a1b2c3d4e5f60718293a4b5c6d7e8f90 failed")).not.toContain("a1b2c3d4");
   });
 
   it("sends Resend email requests and scrubs invalid API key errors", async () => {
@@ -480,6 +489,33 @@ describe("notification text and config", () => {
     expect(failed[0]?.ok).toBe(false);
     expect(failed[0]?.error).toBe("Invalid API key");
     expect(JSON.stringify(failed)).not.toContain("nxkey1234567890");
+
+    // A transport error that quotes the request URL must not leak the
+    // key, which travels in the URL path and matches no query pattern.
+    const errors: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((line) => {
+      errors.push(String(line));
+    });
+    try {
+      const transportFailed = await deliverChannels(
+        [channel({ kind: "notifyx", config: { api_key: "nxkey1234567890" } })],
+        { title: "t", text: "x" },
+        {
+          fetch: async () => {
+            throw new Error("fetch failed https://www.notifyx.cn/api/v1/send/nxkey1234567890");
+          },
+          openSmtp: async () => {
+            throw new Error("unused");
+          },
+        },
+      );
+      expect(transportFailed[0]?.ok).toBe(false);
+      expect(transportFailed[0]?.error).not.toContain("nxkey1234567890");
+      expect(JSON.stringify(transportFailed)).not.toContain("nxkey1234567890");
+      expect(errors.join("")).not.toContain("nxkey1234567890");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("records webhook delivery results in push logs using the webhook kind", async () => {
