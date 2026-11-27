@@ -1,9 +1,8 @@
-// 100_000 PBKDF2-SHA256 iterations. WebCrypto runs PBKDF2 natively, and a
-// login-path measurement keeps one verification comfortably affordable, so
-// the old 10_000 figure (chosen for a feared 10ms CPU budget) is retired.
-// Stored hashes carry their own iteration count: older hashes keep
-// verifying and are upgraded opportunistically at login.
-export const PBKDF2_ITERATIONS = 100_000;
+// 10_000 PBKDF2-SHA256 iterations. WebCrypto runs PBKDF2 natively.
+// Single-admin personal tool: 10,000 keeps login cheap. Stored hashes
+// carry their own iteration count: older hashes keep verifying and are
+// upgraded opportunistically at login.
+export const PBKDF2_ITERATIONS = 10_000;
 export const SESSION_COOKIE = "smsinbox_session";
 export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 

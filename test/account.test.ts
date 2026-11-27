@@ -715,12 +715,12 @@ async function legacyHashForTest(password: string, iterations: number): Promise<
 
 describe("login hash upgrade (M3)", () => {
   it("rehashes a legacy-iteration stored hash after a successful login", async () => {
-    const legacy = await legacyHashForTest(PASSWORD, 10_000);
+    const legacy = await legacyHashForTest(PASSWORD, 1_000);
     const script = makeDb({ users: [adminUser({ password_hash: legacy })] });
     const response = await handleApi(loginRequest("root", PASSWORD), envFor(script.db));
     expect(response.status).toBe(200);
     const stored = script.users[0]?.password_hash ?? "";
-    expect(stored.startsWith("pbkdf2-sha256$100000$")).toBe(true);
+    expect(stored.startsWith("pbkdf2-sha256$10000$")).toBe(true);
     expect(await verifyPassword(PASSWORD, stored)).toBe(true);
   });
 
