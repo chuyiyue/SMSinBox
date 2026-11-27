@@ -1,6 +1,6 @@
 import { DEFAULT_AI_MODEL, readChatResponse, resolveAiModel } from "./ai-model";
 import { extractCode, foldDigits } from "./extract";
-import { errorText, logError } from "./log";
+import { logError } from "./log";
 import type { CodeSource } from "./types";
 
 export const AI_TIMEOUT_MS = 6000;
@@ -58,9 +58,9 @@ export async function extractCodeWithAi(
       timeoutMs,
     );
     return validateCandidate(readAiResponse(output), content);
-  } catch (error) {
+  } catch {
     // Never log the SMS body or the model output: either could contain a code.
-    logError({ message: "workers_ai_code_failed", error: errorText(error) });
+    logError({ message: "workers_ai_code_failed" });
     return null;
   }
 }
