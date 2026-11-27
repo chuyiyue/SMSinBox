@@ -18,6 +18,7 @@ import {
 import { json } from "../http";
 import { errorText, logError } from "../log";
 import { compileLikeQuery } from "../search";
+import { abortableSleep, SSE_POLL_MS } from "../sse";
 import { APP_VERSION } from "../version";
 import {
   deriveDeviceStatus,
@@ -52,6 +53,7 @@ interface McpTool {
     env: Env,
     token: AuthedToken,
     origin: string,
+    signal: AbortSignal,
   ) => Promise<ToolCallResult>;
 }
 
@@ -103,6 +105,24 @@ const otpProperties = {
   code_source: { enum: ["regex", "workers-ai", null] },
   code_status: { enum: ["recognized", "none"] },
 };
+
+const waitOtpFoundSchema = objectSchema({
+  status: { const: "found" },
+  code: stringSchema,
+  from: stringSchema,
+  content: stringSchema,
+  device_id: stringSchema,
+  device_name: stringSchema,
+  received_at: integerSchema,
+  code_source: { enum: ["regex", "workers-ai", null] },
+  code_status: { const: "recognized" },
+  waited_ms: integerSchema,
+});
+const waitOtpTimeoutSchema = objectSchema({
+  status: { const: "timeout" },
+  waited_ms: integerSchema,
+  timeout_seconds: integerSchema,
+});
 
 const deviceProperties = { id: stringSchema, name: stringSchema, platform: stringSchema };
 const deviceStatusProperties = {
@@ -176,11 +196,19 @@ const MCP_TOOL_REGISTRY: readonly McpTool[] = [
         device_id: { type: "string", description: "Filter by specific device ID" },
         from: { type: "string", description: "Filter by sender phone number" },
         since: { ...timestampInput, description: "Only return OTP received at or after this timestamp (Unix seconds or milliseconds, or ISO 8601)" },
+        max_age_seconds: {
+          type: "integer",
+          minimum: 0,
+          maximum: 86400,
+          default: 600,
+          description: "Report the OTP as expired when it is older than this many seconds",
+        },
       },
     },
     outputSchema: {
       anyOf: [
-        objectSchema({ ...otpProperties, code: stringSchema, code_status: { const: "recognized" } }),
+        objectSchema({ ...otpProperties, code: stringSchema, code_status: { const: "recognized" }, age_seconds: integerSchema }),
+        objectSchema({ ...otpProperties, code: { type: "null" }, code_status: { const: "expired" }, age_seconds: integerSchema }),
         { type: "null" },
       ],
     },
@@ -188,6 +216,25 @@ const MCP_TOOL_REGISTRY: readonly McpTool[] = [
     annotations: readOnlyAnnotations,
     permission: "otp:read",
     handler: toolGetLatestOtp,
+  },
+  {
+    name: "wait_for_otp",
+    description:
+      "Wait for a new SMS verification code (OTP) matching optional filters, polling until one arrives or the timeout elapses",
+    inputSchema: {
+      type: "object",
+      properties: {
+        since: { ...timestampInput, description: "Only match OTP received at or after this timestamp (Unix seconds or milliseconds, or ISO 8601); defaults to the time the call starts" },
+        device_id: { type: "string", description: "Filter by specific device ID" },
+        from: { type: "string", description: "Filter by sender phone number" },
+        timeout_seconds: { type: "integer", minimum: 1, maximum: 25, default: 20, description: "Max seconds to wait for a new OTP" },
+      },
+    },
+    outputSchema: { anyOf: [waitOtpFoundSchema, waitOtpTimeoutSchema] },
+    title: "等待验证码",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    permission: "otp:read",
+    handler: toolWaitForOtp,
   },
   {
     name: "search_otp",
@@ -459,7 +506,7 @@ export async function handleMcp(request: Request, env: Env, _ctx: WaitCtx = { wa
       });
     }
 
-    const callResult = await executeMcpTool(tool, args, env, token, new URL(request.url).origin);
+    const callResult = await executeMcpTool(tool, args, env, token, new URL(request.url).origin, request.signal);
     return json({
       jsonrpc: "2.0",
       id,
@@ -489,10 +536,11 @@ async function executeMcpTool(
   env: Env,
   token: AuthedToken,
   origin: string,
+  signal: AbortSignal,
 ): Promise<ToolCallResult> {
   try {
     if (!hasPermission(token, tool.permission)) return permDenied(tool.permission);
-    return await tool.handler(args, env, token, origin);
+    return await tool.handler(args, env, token, origin, signal);
   } catch (error) {
     // Internal failures (DB errors etc.) are logged in full but only a
     // generic message reaches the model.
@@ -667,6 +715,7 @@ async function toolGetLatestOtp(
   const from = typeof args.from === "string" ? args.from.trim() : null;
   const since = parseTimestamp(args.since);
   if (since === "invalid") return invalidTimestamp("since");
+  const maxAgeSeconds = parseBoundedNumber(args.max_age_seconds, 600, 0, 86_400);
 
   if (deviceId && !deviceInScope(token, deviceId)) {
     return {
@@ -692,6 +741,34 @@ async function toolGetLatestOtp(
     };
   }
 
+  const ageSeconds = Math.max(0, Math.floor((Date.now() - message.received_at) / 1000));
+
+  // An OTP past its freshness window is reported as expired instead of
+  // being handed back as a usable code.
+  if (ageSeconds > maxAgeSeconds) {
+    const expiredText = [
+      `最新验证码已过期: 接收时间 ${iso(message.received_at)}，已过去 ${ageSeconds} 秒，超过 ${maxAgeSeconds} 秒上限`,
+      `发件号码: ${message.from_number}`,
+      `设备: ${message.device_name}`,
+      `短信内容: ${message.content}`,
+    ].join("\n");
+
+    return {
+      content: [{ type: "text", text: expiredText }],
+      structuredContent: {
+        code: null,
+        from: message.from_number,
+        content: message.content,
+        device_id: message.device_id,
+        device_name: message.device_name,
+        received_at: message.received_at,
+        code_source: message.code_source,
+        code_status: "expired",
+        age_seconds: ageSeconds,
+      },
+    };
+  }
+
   const text = [
     `最新验证码: ${message.code}`,
     `发件号码: ${message.from_number}`,
@@ -711,6 +788,84 @@ async function toolGetLatestOtp(
       received_at: message.received_at,
       code_source: message.code_source,
       code_status: "recognized",
+      age_seconds: ageSeconds,
+    },
+  };
+}
+
+async function toolWaitForOtp(
+  args: Record<string, unknown>,
+  env: Env,
+  token: AuthedToken,
+  _origin: string,
+  signal: AbortSignal,
+): Promise<ToolCallResult> {
+  const deviceId = typeof args.device_id === "string" ? args.device_id.trim() : null;
+  const from = typeof args.from === "string" ? args.from.trim() : null;
+  const sinceParsed = parseTimestamp(args.since);
+  if (sinceParsed === "invalid") return invalidTimestamp("since");
+  // Without an explicit since, only codes that arrive after this call
+  // starts count as a match.
+  const since = sinceParsed ?? Date.now();
+  const timeoutSeconds = parseBoundedNumber(args.timeout_seconds, 20, 1, 25);
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutSeconds * 1000;
+
+  if (deviceId && !deviceInScope(token, deviceId)) {
+    return {
+      content: [{ type: "text", text: "指定设备不在授权范围内，未等待新的验证码" }],
+      structuredContent: { status: "timeout", waited_ms: 0, timeout_seconds: timeoutSeconds },
+    };
+  }
+
+  const contentKey = resolveContentKey(env.CONTENT_KEY);
+  while (!signal.aborted) {
+    const message = await getLatestExtOtp(env.DB, {
+      userId: token.user_id,
+      scopeDeviceIds: token.device_scope,
+      deviceId,
+      from,
+      since,
+      contentKey,
+    });
+
+    if (message?.code) {
+      const text = [
+        `收到新的验证码: ${message.code}`,
+        `发件号码: ${message.from_number}`,
+        `设备: ${message.device_name}`,
+        `接收时间: ${iso(message.received_at)}`,
+        `短信内容: ${message.content}`,
+      ].join("\n");
+
+      return {
+        content: [{ type: "text", text }],
+        structuredContent: {
+          status: "found",
+          code: message.code,
+          from: message.from_number,
+          content: message.content,
+          device_id: message.device_id,
+          device_name: message.device_name,
+          received_at: message.received_at,
+          code_source: message.code_source,
+          code_status: "recognized",
+          waited_ms: Date.now() - startedAt,
+        },
+      };
+    }
+
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await abortableSleep(Math.min(SSE_POLL_MS, remaining), signal);
+  }
+
+  return {
+    content: [{ type: "text", text: `等待超时：在 ${timeoutSeconds} 秒内没有收到新的验证码` }],
+    structuredContent: {
+      status: "timeout",
+      waited_ms: Date.now() - startedAt,
+      timeout_seconds: timeoutSeconds,
     },
   };
 }
