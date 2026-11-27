@@ -650,19 +650,20 @@ describe("MCP Server (/mcp)", () => {
     expect(pingRes.result).toEqual({});
   });
 
-  it("lists all 10 tools on tools/list", async () => {
+  it("lists all 11 tools on tools/list", async () => {
     const toolsRes = await expectStatus(
       await call("/mcp", jsonInit({ jsonrpc: "2.0", method: "tools/list", id: 3 }), undefined, mcpToken),
       200,
     );
     const tools = (toolsRes.result as { tools: Array<{ name: string }> }).tools;
-    expect(tools.length).toBe(10);
+    expect(tools.length).toBe(11);
     const names = tools.map((t) => t.name);
     expect(names).toEqual([
       "list_messages",
       "search_messages",
       "get_message",
       "get_latest_otp",
+      "wait_for_otp",
       "search_otp",
       "list_devices",
       "get_device_status",
@@ -683,6 +684,7 @@ describe("MCP Server (/mcp)", () => {
       "search_messages",
       "get_message",
       "get_latest_otp",
+      "wait_for_otp",
       "search_otp",
       "list_devices",
       "get_device_status",
@@ -702,6 +704,10 @@ describe("MCP Server (/mcp)", () => {
     expect(tools.find(({ name }) => name === "rotate_device_push_url")).toMatchObject({
       title: "轮换推送链接",
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    });
+    expect(tools.find(({ name }) => name === "wait_for_otp")).toMatchObject({
+      title: "等待验证码",
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     });
   });
 
@@ -800,6 +806,217 @@ describe("MCP Server (/mcp)", () => {
     );
     const devStatus = (devStatusCall.result as { structuredContent: { status: string } }).structuredContent;
     expect(devStatus.status).toBe("online");
+  });
+
+  it("reports OTP age_seconds and flags codes beyond max_age_seconds as expired", async () => {
+    const fresh = await expectStatus(
+      await call(
+        "/mcp",
+        jsonInit({
+          jsonrpc: "2.0",
+          method: "tools/call",
+          id: 30,
+          params: { name: "get_latest_otp", arguments: { from: "10086" } },
+        }),
+        undefined,
+        scopedMcpToken,
+      ),
+      200,
+    );
+    const freshOtp = (fresh.result as {
+      content: Array<{ text: string }>;
+      structuredContent: { code: string; code_status: string; age_seconds: number; received_at: number };
+    }).structuredContent;
+    expect(freshOtp.code).toBe("889900");
+    expect(freshOtp.code_status).toBe("recognized");
+    const expectedAge = Math.floor((Date.now() - freshOtp.received_at) / 1000);
+    expect(Math.abs(freshOtp.age_seconds - expectedAge)).toBeLessThanOrEqual(1);
+
+    const expired = await expectStatus(
+      await call(
+        "/mcp",
+        jsonInit({
+          jsonrpc: "2.0",
+          method: "tools/call",
+          id: 31,
+          params: { name: "get_latest_otp", arguments: { from: "10086", max_age_seconds: 5 } },
+        }),
+        undefined,
+        scopedMcpToken,
+      ),
+      200,
+    );
+    const expiredResult = expired.result as {
+      content: Array<{ text: string }>;
+      structuredContent: { code: null; code_status: string; age_seconds: number };
+    };
+    expect(expiredResult.structuredContent.code).toBeNull();
+    expect(expiredResult.structuredContent.code_status).toBe("expired");
+    expect(expiredResult.structuredContent.age_seconds).toBeGreaterThan(5);
+    expect(expiredResult.content[0].text).toContain("已过期");
+  });
+
+  it("waits for a new OTP and returns it once it arrives", async () => {
+    const arrivalId = "33333333-3333-4333-8333-333333333340";
+    const since = Date.now();
+    try {
+      const pending = call(
+        "/mcp",
+        jsonInit({
+          jsonrpc: "2.0",
+          method: "tools/call",
+          id: 32,
+          params: {
+            name: "wait_for_otp",
+            arguments: { device_id: deviceAId, from: "95588", since, timeout_seconds: 5 },
+          },
+        }),
+        undefined,
+        scopedMcpToken,
+      );
+
+      // Drop the message after the first poll has already missed.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const receivedAt = Date.now();
+      await runSql(
+        env.DB,
+        `INSERT INTO messages (id, device_id, from_number, to_number, content, content_hash, code, code_source, raw_payload, received_at, created_at, encrypted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        [
+          arrivalId,
+          deviceAId,
+          "95588",
+          "13800000000",
+          "您的验证码是 777888，请勿泄露。",
+          "chash_wait_arrival",
+          "777888",
+          "regex",
+          "{}",
+          receivedAt,
+          receivedAt,
+        ],
+      );
+
+      const waited = await expectStatus(await pending, 200);
+      const result = waited.result as {
+        content: Array<{ text: string }>;
+        structuredContent: { status: string; code: string; code_status: string; device_id: string; waited_ms: number };
+      };
+      expect(result.structuredContent.status).toBe("found");
+      expect(result.structuredContent.code).toBe("777888");
+      expect(result.structuredContent.code_status).toBe("recognized");
+      expect(result.structuredContent.device_id).toBe(deviceAId);
+      expect(result.structuredContent.waited_ms).toBeGreaterThanOrEqual(0);
+      expect(result.content[0].text).toContain("777888");
+    } finally {
+      await runSql(env.DB, "DELETE FROM messages WHERE id = ?", [arrivalId]);
+    }
+  });
+
+  it("returns a timeout result when no matching OTP arrives", async () => {
+    const res = await expectStatus(
+      await call(
+        "/mcp",
+        jsonInit({
+          jsonrpc: "2.0",
+          method: "tools/call",
+          id: 33,
+          params: {
+            name: "wait_for_otp",
+            arguments: { device_id: deviceAId, since: Date.now(), timeout_seconds: 1 },
+          },
+        }),
+        undefined,
+        scopedMcpToken,
+      ),
+      200,
+    );
+    const result = res.result as {
+      content: Array<{ text: string }>;
+      structuredContent: { status: string; timeout_seconds: number; waited_ms: number };
+    };
+    expect(result.structuredContent.status).toBe("timeout");
+    expect(result.structuredContent.timeout_seconds).toBe(1);
+    expect(result.structuredContent.waited_ms).toBeGreaterThanOrEqual(900);
+    expect(result.content[0].text).toContain("等待超时");
+  });
+
+  it("denies wait_for_otp without the otp:read permission", async () => {
+    const created = await expectStatus(
+      await call(
+        "/api/v1/api-tokens",
+        jsonInit({ name: "MCP Wait No OTP", permissions: ["messages:read"], device_scope: [] }),
+        adminCookie,
+      ),
+      200,
+    );
+    const token = created.token as string;
+
+    const res = await expectStatus(
+      await call(
+        "/mcp",
+        jsonInit({
+          jsonrpc: "2.0",
+          method: "tools/call",
+          id: 34,
+          params: { name: "wait_for_otp", arguments: { timeout_seconds: 1 } },
+        }),
+        undefined,
+        token,
+      ),
+      200,
+    );
+    const result = res.result as { isError: boolean; content: Array<{ text: string }> };
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("权限不足");
+    expect(result.content[0].text).toContain("otp:read");
+  });
+
+  it("counts only one rate-limit hit per wait_for_otp call", async () => {
+    const created = await expectStatus(
+      await call(
+        "/api/v1/api-tokens",
+        jsonInit({ name: "MCP Wait Rate Token", permissions: ["otp:read"], device_scope: [] }),
+        adminCookie,
+      ),
+      200,
+    );
+    const token = created.token as string;
+    const key = `ext:${await sha256Hex(token)}`;
+    const windowStart = Math.floor(Date.now() / 60_000) * 60_000;
+    await runSql(env.DB, `INSERT INTO rate_limits (token_hash, window_start, count) VALUES (?, ?, 119)`, [
+      key,
+      windowStart,
+    ]);
+
+    const res = await expectStatus(
+      await call(
+        "/mcp",
+        jsonInit({
+          jsonrpc: "2.0",
+          method: "tools/call",
+          id: 35,
+          params: {
+            name: "wait_for_otp",
+            arguments: { since: Date.now(), timeout_seconds: 1 },
+          },
+        }),
+        undefined,
+        token,
+      ),
+      200,
+    );
+    const result = res.result as { structuredContent: { status: string; waited_ms: number } };
+    expect(result.structuredContent.status).toBe("timeout");
+    // Several polls happened during the wait...
+    expect(result.structuredContent.waited_ms).toBeGreaterThanOrEqual(900);
+
+    // ...but the entry check consumed exactly one hit (119 + 1 = 120).
+    const rows = await env.DB.prepare("SELECT count FROM rate_limits WHERE token_hash = ?")
+      .bind(key)
+      .all<{ count: number }>();
+    const total = (rows.results ?? []).reduce((sum, row) => sum + row.count, 0);
+    expect(total).toBe(120);
   });
 
   it("handles token expiration and rate limiting", async () => {
