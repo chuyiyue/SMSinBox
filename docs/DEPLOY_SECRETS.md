@@ -29,3 +29,11 @@ https://sms.1791147.xyz/api/v1/auth/github/callback
 部署工作流在推送到 `main` 或手动触发时运行：安装依赖、测试、将已设置的 OAuth secrets 同步到 Worker，再应用远程 D1 迁移并部署。部署之后，若 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD` 两个仓库机密都非空，流水线先把它们写成同名 Worker secret，再执行 `npm run sync-admin`，按「唯一一行」规则把用户名和密码哈希写入管理员行。任一为空则整段跳过，不报错，也不覆盖已有 Worker secret 或管理员行。OAuth 与 `AI_MODEL` 对应的 repository secret 为空或未设置时，工作流同样跳过该项，不会用空值覆盖已有 Worker secret。Cloudflare API token 和账号 ID 则必须配置，Wrangler 才能连接 Cloudflare。
 
 本地手动部署仍可沿用 README 中的 Wrangler 命令。若启用 GitHub OAuth，在本地部署前需要自行用 `npx wrangler secret put` 设置 Worker secrets：`GH_CLIENT_ID` 和 `GH_CLIENT_SECRET`（流水线会把仓库机密 `GH_CLIENT_ID` / `GH_CLIENT_SECRET` 同步成这两个）。管理员用户名与密码的来源是仓库机密 `ADMIN_USERNAME` / `ADMIN_PASSWORD`：流水线在两者都非空时同步到 Worker，并在部署后写入管理员行。本地 `wrangler dev` 不会在登录时建管理员；远程同步脚本只打 `--remote`。`AI_MODEL` 同理：流水线会把仓库机密 `AI_MODEL` 同步成同名 Worker secret；仓库机密为空时跳过，Worker 继续用内置默认模型。
+
+## 平台日志与推送凭证
+
+应用层的日志脱敏只覆盖应用自己写出的日志，不覆盖平台日志：
+
+- 应用层已做的事：请求日志把推送链接路径记为 `/api/v1/ingest/:secret`（不记原始 URL、不记查询串）；通知失败的错误文本会先脱敏（Telegram token、`key=`、`access_token=`、`sign=` 等参数、推送凭证）再记入日志和推送记录；所有 JSON 响应都带 `Cache-Control: no-store`，PWA 也不缓存 `/api/`。
+- 平台层仍可能记录完整 URL：`wrangler.jsonc` 里 `observability.redact_query_string: true` 只脱敏查询字符串，而推送凭证在 URL 的路径段里（`/api/v1/ingest/<凭证>`），所以 Workers Observability、Logpush、`wrangler tail`，以及经过的代理或外部监控，仍可能把完整推送链接记下来。应用层无法保证这些地方不记。
+- 建议：支持 Header 的客户端优先用 Bearer 方式（`POST /api/v1/sms`），不要把凭证放 URL 里；怀疑某条推送链接泄露时，立即在设备管理里轮换或撤销它（旧链接立即失效，不影响其他设备和 Bearer 凭证）；限制能查看 Workers 日志和 Logpush 目标的人员与保留期，Logpush 的目标存储按敏感数据管理；不要为此关闭可观测性，排障还需要它。
