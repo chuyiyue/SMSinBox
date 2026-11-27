@@ -4,6 +4,7 @@ import {
   resolveDeviceJwtSecret,
   verifyDeviceToken,
 } from "../device-jwt";
+import { ENCRYPTION_KEY_MISSING_ERROR, guardContentWrite } from "../content-guard";
 import { resolveContentKey, revealCode, sealMessage } from "../crypto";
 import { dedupHash } from "../dedup";
 import {
@@ -150,8 +151,15 @@ async function storeSms(
     receivedAt: parsed.sms.receivedAt,
   });
   const contentKey = resolveContentKey(env.CONTENT_KEY);
+  // Duplicates are not a new write, so they keep their existing 200 answer even
+  // while protection is on and the key is missing.
   const duplicate = await duplicateResponse(env, device.id, contentHash, now, contentKey);
   if (duplicate) return duplicate;
+
+  // A missing or invalid key is refused before any AI call or write. The first
+  // usable key persists the protection marker; the insert re-checks it.
+  const guard = await guardContentWrite(env.DB, contentKey, env.CONTENT_ENCRYPTION_REQUIRED);
+  if (!guard.ok) return json({ ok: false, error: guard.error }, guard.status);
 
   const recognized = await recognizeCode(env, parsed.sms.content);
   const code = recognized.code;
@@ -164,8 +172,9 @@ async function storeSms(
   });
   if ("error" in sealed) return json({ ok: false, error: "内容加密密钥无效" }, 500);
   const id = crypto.randomUUID();
+  let stored: boolean;
   try {
-    await insertMessage(env.DB, {
+    stored = await insertMessage(env.DB, {
       id,
       deviceId: device.id,
       from: parsed.sms.from,
@@ -187,6 +196,9 @@ async function storeSms(
     if (raced) return raced;
     throw error;
   }
+  // Protection turned on between the guard read and this write: the conditional
+  // insert refused the plaintext row. Report it instead of a false success.
+  if (!stored) return json({ ok: false, error: ENCRYPTION_KEY_MISSING_ERROR }, 503);
 
   await touchDevice(env.DB, device.id, now);
   logInfo({

@@ -27,6 +27,7 @@
 - `0017_message_translation.sql`
 - `0018_push_logs.sql`
 - `0019_user_locale.sql`
+- `0020_content_encryption_required.sql`
 
 `0005_device_push.sql` 只追加 `push_token_hash`、`push_revoked_at` 和唯一索引。它不改已有 `token_hash`，不改短信，不删行。SQLite 的唯一索引允许多个 NULL，还没签发推送链接的旧设备可以共存。
 
@@ -58,7 +59,9 @@
 
 `0019_user_locale.sql` 只给 `users` 追加 `locale`（`TEXT NOT NULL DEFAULT 'zh-CN'`）。没选过语言的账号保持简体中文界面。用户在系统管理里改成 English 后，`PATCH /api/v1/me/preferences` 写入这一列，`GET /api/v1/auth/me` 回显；前端同时记一份 localStorage 镜像，避免下次打开时闪一下中文。还没跑过 `0019` 时不要部署这份 Worker。
 
-新 Worker 会读取推送列、TOTP 列、`translate_enabled` 和 `locale`。数据库还没跑过 `0005` / `0007` / `0008` / `0009` / `0010` / `0011` / `0012` / `0013` / `0014` / `0015` / `0016` / `0017` / `0018` / `0019` 时不要部署这份 Worker。旧 Worker 不读这些列，所以先迁移再部署是安全的。
+`0020_content_encryption_required.sql` 只写 `schema_meta` 的 `content_encryption_required` 标记：仅当历史短信里已有 `encrypted = 1` 的行才写成 `1`。空库和纯明文库保持不写，生产继续明文接收；它不改写、不删除、不重新加密任何短信。标记一旦写入，清理短信、删除设备或改偏好都不会清除它；这是“开启加密后不能再退回明文”的落地点。还没跑过 `0020` 时不要部署这份 Worker。
+
+新 Worker 会读取推送列、TOTP 列、`translate_enabled`、`locale` 和 `content_encryption_required` 标记。数据库还没跑过 `0005` / `0007` / `0008` / `0009` / `0010` / `0011` / `0012` / `0013` / `0014` / `0015` / `0016` / `0017` / `0018` / `0019` / `0020` 时不要部署这份 Worker。旧 Worker 不读这些列，所以先迁移再部署是安全的。
 
 ## 已在本地完成
 
@@ -76,8 +79,8 @@
 
 1. 确认 `wrangler.jsonc` 里的 `database_id` 是这个账号的 D1。空着时按 README 创建并填上，不要写一个假的 UUID。
 2. 备份远程库：`npx wrangler d1 export smsinbox --remote --output smsinbox-backup.sql`。备份文件留在本机，不要提交。
-3. 先迁移再部署：`npx wrangler d1 migrations apply smsinbox --remote`。看到 `0005_device_push.sql`、`0006_single_user.sql`、`0007_totp.sql`、`0008_device_identity.sql`、`0009_api_tokens.sql` 和 `0010_message_code_source.sql` 都已应用后再继续。本地用 `--local`。
-4. 确认 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD` 已经用 `wrangler secret put` 设置。已经设置过的 `CONTENT_KEY` 不要更换或清空，否则旧的加密短信无法解密。
+3. 先迁移再部署：`npx wrangler d1 migrations apply smsinbox --remote`。确认迁移列表里包含 `0020_content_encryption_required.sql`，并看到 `0005` 到 `0019` 也都已应用后再继续。本地用 `--local`。纯明文库迁移后不会写保护标记，生产继续明文接收；只有历史里已有 `encrypted = 1` 的库才会自动打开保护。
+4. 确认 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD` 已经用 `wrangler secret put` 设置。已经设置过的 `CONTENT_KEY` 不要更换或清空，否则旧的加密短信无法解密。一旦设置过可用的 `CONTENT_KEY`，保护标记会被持久化；之后缺密钥或密钥无效时新短信返回 503，不会退回明文。
 5. `npx wrangler deploy`。
 6. 只用管理员密码登录（旧客户端带 username 也能登录，但会被忽略）。新建设备，确认接口同时给出一次性系统 JWT Bearer 和一次性推送链接。刷新后两样都不再出现。需要两步验证时，在「用户」页下方的「两步验证」卡片里绑定验证器并保存恢复码；之后登录会多一步验证码。
 7. 用推送链接 POST 一条短信，收件箱能看到。再用原来的 Bearer POST `/api/v1/sms`，仍然成功。

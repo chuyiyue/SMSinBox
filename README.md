@@ -141,6 +141,7 @@ npm run dev
 |------|------|------|------|------|
 | `RETENTION_DAYS` | string | 否 | `90` | 短信和推送历史保留天数，每天 00:00 UTC 的定时任务删除更早的记录（按写入时间） |
 | `CONTENT_KEY` | string | 否 | 空（不加密） | 配置里以空值占位；真正启用加密时按下面的机密方式设置，不要把明文写进仓库 |
+| `CONTENT_ENCRYPTION_REQUIRED` | string | 否 | 未设置 | 设为 `true` 时强制要求可用的 `CONTENT_KEY`，缺密钥或密钥无效则拒绝写入；它只能打开保护，不能关闭数据库里已经打开的 `content_encryption_required` 标记 |
 
 ### 3. Worker 机密（Secrets，勿提交到 Git）
 
@@ -149,7 +150,7 @@ npm run dev
 | `ADMIN_USERNAME` | **是** | 仓库机密，流水线 `wrangler secret put` 后写入管理员行 | 管理员用户名的唯一来源。运行时登录不读它，只和库里唯一一行做不区分大小写比较。GitHub 登录不使用这个名字 |
 | `ADMIN_PASSWORD` | **是** | 同上 | 管理员密码的唯一来源。改密码就是改仓库机密后重新部署。没有忘记密码工具，系统内改密码入口已隐藏 |
 | `DEVICE_JWT_SECRET` | 建议 | `wrangler secret put DEVICE_JWT_SECRET` | 设备 JWT 的签名密钥，至少 16 个字符，建议 32 字节 base64。未设置时使用 `schema_meta` 里已生成的值，还没有就生成 32 字节随机值写入后再用。不从 `CONTENT_KEY` 或管理员密码派生。更换它会让已签发的设备 JWT 立即失效（旧设备仍可用随机 Bearer 上报） |
-| `CONTENT_KEY` | 否 | `wrangler secret put CONTENT_KEY` | 32 字节 base64 的 AES-GCM 密钥。设置后短信正文、验证码、原始请求体、推送与 Token 密钥、TOTP 密钥都加密存储。**更换或清空后，之前加密的内容无法解密**，请先备份再改 |
+| `CONTENT_KEY` | 否 | `wrangler secret put CONTENT_KEY` | 32 字节 base64 的 AES-GCM 密钥。设置后短信正文、验证码、原始请求体、推送与 Token 密钥、TOTP 密钥都加密存储。**更换或清空后，之前加密的内容无法解密**，请先备份再改。第一次检测到可用密钥时会把 `content_encryption_required` 写进 `schema_meta`；此后缺密钥或密钥无效时新短信返回 503，不再退回明文，清理短信或删除设备也不会清除这一保护 |
 | `GH_CLIENT_ID` | 否 | `wrangler secret put GH_CLIENT_ID` | GitHub OAuth App 的 Client ID。与下一项同时设置才启用 GitHub 登录 |
 | `GH_CLIENT_SECRET` | 否 | `wrangler secret put GH_CLIENT_SECRET` | GitHub OAuth App 的 Client Secret |
 | `AI_MODEL` | 否 | `wrangler secret put AI_MODEL` | 翻译兜底与验证码识别共用的 Workers AI 对话模型；不设时用内置默认 `@cf/google/gemma-4-26b-a4b-it`。换模型只改这个值并重新部署 |

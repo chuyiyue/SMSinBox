@@ -129,6 +129,9 @@ export const GITHUB_ID_KEY = "github_id";
 export const GITHUB_LOGIN_KEY = "github_login";
 export const GITHUB_AVATAR_URL_KEY = "github_avatar_url";
 export const AVATAR_DATA_KEY = "avatar_data";
+// "1" means message content must be encrypted. Once set it is never cleared by
+// message cleanup, device deletion, or preference writes.
+export const CONTENT_ENCRYPTION_REQUIRED_KEY = "content_encryption_required";
 
 // The one admin may set a display-only username (a nickname). It lives in
 // schema_meta, never on the users row: the login stays password-only and the
@@ -179,6 +182,17 @@ export async function writeSchemaMeta(db: D1Database, key: string, value: string
 
 export async function deleteSchemaMeta(db: D1Database, key: string): Promise<void> {
   await db.prepare("DELETE FROM schema_meta WHERE key = ?").bind(key).run();
+}
+
+// Strict read: a missing schema_meta table throws instead of silently reading
+// as "not required", so a broken deployment refuses SMS rather than downgrading
+// to plaintext.
+export async function readContentEncryptionRequired(db: D1Database): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT value FROM schema_meta WHERE key = ?")
+    .bind(CONTENT_ENCRYPTION_REQUIRED_KEY)
+    .first<{ value: string }>();
+  return row?.value === "1";
 }
 
 export type SingleUserMergeResult = "merged" | "already" | "skipped" | "aborted";
@@ -1237,6 +1251,10 @@ export async function findMessageByHash(
     .first<{ id: string; code: string | null; encrypted: number }>();
 }
 
+// Returns false when the row was not written because protection was enabled
+// concurrently: the plaintext insert re-checks the marker atomically at write
+// time instead of trusting the state read before encryption. An encrypted row
+// (encrypted = 1) is always allowed. A unique content_hash still throws.
 export async function insertMessage(
   db: D1Database,
   message: {
@@ -1255,13 +1273,18 @@ export async function insertMessage(
     translatedContent: string | null;
     sourceLang: string | null;
   },
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const result = await db
     .prepare(
       `INSERT INTO messages (
          id, device_id, from_number, to_number, content, content_hash, code, code_source, raw_payload,
          received_at, created_at, encrypted, translated_content, source_lang
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       )
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE ? = 1
+          OR NOT EXISTS (
+            SELECT 1 FROM schema_meta WHERE key = ? AND value = '1'
+          )`,
     )
     .bind(
       message.id,
@@ -1278,8 +1301,11 @@ export async function insertMessage(
       message.encrypted,
       message.translatedContent,
       message.sourceLang,
+      message.encrypted,
+      CONTENT_ENCRYPTION_REQUIRED_KEY,
     )
     .run();
+  return (result.meta.changes ?? 0) > 0;
 }
 
 export async function listMessages(

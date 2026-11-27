@@ -36,6 +36,7 @@ const EXPECTED_MIGRATIONS = [
   "0017_message_translation.sql",
   "0018_push_logs.sql",
   "0019_user_locale.sql",
+  "0020_content_encryption_required.sql",
 ];
 const TABLES = [
   "api_tokens",
@@ -293,7 +294,7 @@ describe("release migrations", () => {
 
     // The worker under test reads the later additive columns, so finish the
     // schema before exercising login on the legacy rows.
-    await applyFiles(["0006_single_user.sql", "0007_totp.sql", "0008_device_identity.sql", "0009_api_tokens.sql", "0010_message_code_source.sql", "0011_session_client_info.sql", "0012_device_push_secret.sql", "0013_api_token_secret.sql", "0014_device_pins_groups.sql", "0015_device_group_order.sql", "0016_notify_channel_note.sql", "0017_message_translation.sql", "0018_push_logs.sql", "0019_user_locale.sql"]);
+    await applyFiles(["0006_single_user.sql", "0007_totp.sql", "0008_device_identity.sql", "0009_api_tokens.sql", "0010_message_code_source.sql", "0011_session_client_info.sql", "0012_device_push_secret.sql", "0013_api_token_secret.sql", "0014_device_pins_groups.sql", "0015_device_group_order.sql", "0016_notify_channel_note.sql", "0017_message_translation.sql", "0018_push_logs.sql", "0019_user_locale.sql", "0020_content_encryption_required.sql"]);
     const migrated = await env.DB.prepare("PRAGMA table_info(devices)").all<{ name: string; dflt_value: unknown }>();
     expect(migrated.results.map((column) => column.name)).toEqual([
       "id",
@@ -1700,6 +1701,58 @@ describe("release storage edges", () => {
     );
     expect(rejected.error).toBe("内容加密密钥无效");
     expect(await countOf("SELECT COUNT(*) AS total FROM messages")).toBe(before);
+    env.CONTENT_KEY = "";
+  }, 20_000);
+
+  it("keeps refusing plaintext across a restart without the key, then recovers with it", async () => {
+    await resetSchema();
+    await seedConfiguredAdmin();
+    const key = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    env.CONTENT_KEY = key;
+    const login = await call("/api/v1/auth/login", jsonInit({ username: ADMIN_USERNAME, password: ADMIN_PASSWORD }));
+    const cookie = sessionCookie(login);
+    await expectStatus(login, 200);
+    const created = await expectStatus(await call("/api/v1/devices", jsonInit({ name: "加密重启" }), cookie), 200);
+    const token = String(created.token);
+    const send = (content: string) =>
+      call("/api/v1/sms", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ from: "10086", content, device: "Android" }),
+      });
+
+    const encrypted = await send("验证码 654321");
+    expect(encrypted.status).toBe(200);
+    const marker = await env.DB.prepare("SELECT value FROM schema_meta WHERE key = ?")
+      .bind("content_encryption_required")
+      .first<{ value: string }>();
+    expect(marker?.value).toBe("1");
+
+    // Restart without the key: protection persisted, no new plaintext row.
+    env.CONTENT_KEY = "";
+    const before = await countOf("SELECT COUNT(*) AS total FROM messages");
+    const blocked = await send("验证码 111000");
+    expect(blocked.status).toBe(503);
+    expect(await expectStatus(blocked, 503)).toMatchObject({ ok: false, error: "内容加密已启用，缺少可用的加密密钥" });
+    expect(await countOf("SELECT COUNT(*) AS total FROM messages")).toBe(before);
+
+    // Deleting every historical SMS does not clear the marker.
+    await runSql(env.DB, "DELETE FROM messages");
+    const stillBlocked = await send("验证码 222000");
+    expect((await expectStatus(stillBlocked, 503)).error).toBe("内容加密已启用，缺少可用的加密密钥");
+    expect(await countOf("SELECT COUNT(*) AS total FROM messages")).toBe(0);
+
+    // Restoring the key resumes encrypted ingest and inbox decryption.
+    env.CONTENT_KEY = key;
+    const recovered = await send("验证码 333000");
+    expect(recovered.status).toBe(200);
+    const row = await env.DB.prepare("SELECT content, encrypted FROM messages")
+      .first<{ content: string; encrypted: number }>();
+    expect(row?.encrypted).toBe(1);
+    expect(row?.content.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+    const inbox = await expectStatus(await call("/api/v1/messages", {}, cookie), 200);
+    expect(JSON.stringify(inbox.messages)).toContain("验证码 333000");
+    expect(JSON.stringify(inbox.messages)).not.toContain(ENCRYPTED_PREFIX);
     env.CONTENT_KEY = "";
   }, 20_000);
 

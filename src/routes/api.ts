@@ -10,6 +10,7 @@ import {
   sha256Hex,
   verifyPassword,
 } from "../auth";
+import { ENCRYPTION_KEY_MISSING_ERROR, guardContentWrite } from "../content-guard";
 import { decryptString, ENCRYPTED_PREFIX, resolveContentKey, revealCode, sealMessage, sealString } from "../crypto";
 import {
   accountPasswordLimited,
@@ -1192,7 +1193,8 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
   if (!device) return json({ ok: false, error: "设备不存在" }, 404);
 
   const contentKey = resolveContentKey(env.CONTENT_KEY);
-  if (contentKey.state === "invalid") return json({ ok: false, error: "内容加密密钥无效" }, 500);
+  const guard = await guardContentWrite(env.DB, contentKey, env.CONTENT_ENCRYPTION_REQUIRED);
+  if (!guard.ok) return json({ ok: false, error: guard.error }, guard.status);
 
   const now = Date.now();
   const nonce = crypto.randomUUID().slice(0, 8);
@@ -1216,8 +1218,9 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
   if ("error" in sealed) return json({ ok: false, error: "内容加密密钥无效" }, 500);
 
   const messageId = crypto.randomUUID();
+  let stored: boolean;
   try {
-    await insertMessage(env.DB, {
+    stored = await insertMessage(env.DB, {
       id: messageId,
       deviceId: device.id,
       from,
@@ -1241,6 +1244,9 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
     await touchDevice(env.DB, device.id, now);
     return json({ ok: true, id: existing.id, code: revealed, duplicate: true });
   }
+  // Protection turned on between the guard read and this write: refuse instead
+  // of reporting a success for a row that was not stored.
+  if (!stored) return json({ ok: false, error: ENCRYPTION_KEY_MISSING_ERROR }, 503);
 
   await touchDevice(env.DB, device.id, now);
   logInfo({
