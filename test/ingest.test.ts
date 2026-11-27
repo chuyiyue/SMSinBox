@@ -78,8 +78,14 @@ type State = {
   rates: Map<string, number>;
   users: UserRow[];
   sessions: SessionRow[];
+  meta: Map<string, string>;
   pushLookups: number;
   throwOnPushLookup: boolean;
+  throwOnMetaRead: boolean;
+  throwOnMetaWrite: boolean;
+  // Runs just before the guarded plaintext/encrypted insert, so a test can flip
+  // the marker after the request-level guard read but before the write.
+  beforeMessageInsert?: (() => void) | null;
 };
 
 function rateHash(key: string): string {
@@ -93,8 +99,12 @@ function createDb() {
     rates: new Map(),
     users: [],
     sessions: [],
+    meta: new Map<string, string>(),
     pushLookups: 0,
     throwOnPushLookup: false,
+    throwOnMetaRead: false,
+    throwOnMetaWrite: false,
+    beforeMessageInsert: null,
   };
   function dropRates(match: (hash: string) => boolean): number {
     let removed = 0;
@@ -114,6 +124,11 @@ function createDb() {
           return statement;
         },
         async first() {
+          if (sql.includes("FROM schema_meta")) {
+            if (state.throwOnMetaRead) throw new Error("d1 meta read exploded");
+            const value = state.meta.get(String(args[0]));
+            return value === undefined ? null : { value };
+          }
           if (sql.includes("INSERT INTO rate_limits")) {
             const key = `${String(args[0])}:${String(args[1])}`;
             const count = (state.rates.get(key) ?? 0) + 1;
@@ -205,6 +220,12 @@ function createDb() {
         },
         async run() {
           if (sql.includes("INSERT INTO messages")) {
+            state.beforeMessageInsert?.();
+            // Conditional guarded insert: encrypted rows always land, plaintext
+            // only while the protection marker is not "1".
+            const encrypted = Number(args[11]);
+            const required = state.meta.get(String(args[15])) === "1";
+            if (encrypted !== 1 && required) return { meta: { changes: 0 } };
             state.messages.push({
               id: String(args[0]),
               device_id: String(args[1]),
@@ -281,6 +302,11 @@ function createDb() {
             state.messages = state.messages.filter((message) => !ids.has(message.device_id));
             return { meta: { changes: before - state.messages.length } };
           }
+          if (sql.includes("INSERT INTO schema_meta")) {
+            if (state.throwOnMetaWrite) throw new Error("d1 meta write exploded");
+            state.meta.set(String(args[0]), String(args[1]));
+            return { meta: { changes: 1 } };
+          }
           if (sql.includes("DELETE FROM rate_limits") && sql.includes("OR token_hash = ?")) {
             const push = args[1] == null ? null : String(args[1]);
             return { meta: { changes: dropRates((hash) => hash === args[0] || hash === push) } };
@@ -328,7 +354,7 @@ function createDb() {
   return { db: db as unknown as D1Database, state };
 }
 
-function envFor(db: D1Database, contentKey = "", ai?: Env["AI"]): Env {
+function envFor(db: D1Database, contentKey = "", ai?: Env["AI"], extra: Record<string, string> = {}): Env {
   return {
     DB: db,
     ASSETS: { fetch: async () => new Response("") },
@@ -337,6 +363,7 @@ function envFor(db: D1Database, contentKey = "", ai?: Env["AI"]): Env {
     ADMIN_USERNAME: "admin",
     ADMIN_PASSWORD: "secret",
     DEVICE_JWT_SECRET: "ingest-device-jwt-secret-00000001",
+    ...extra,
     ...(ai === undefined ? {} : { AI: ai }),
   } as unknown as Env;
 }
@@ -1476,3 +1503,243 @@ describe("push ingest", () => {
     expect(harness.state.messages).toHaveLength(0);
   });
 });
+
+describe("content encryption guard", () => {
+  const KEY = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function seed(state: State): Promise<void> {
+    await seedDevice(state, TOKEN);
+  }
+
+  function storedMessage(state: State, index = 0): MessageRow | undefined {
+    return state.messages[index];
+  }
+
+  it("accepts plaintext SMS on a fresh deployment with no key and no marker", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    const pending = waitCtx();
+    const response = await handleSms(smsRequest(TOKEN, smsBody("验证码 111222")), envFor(harness.db), pending.ctx);
+    await Promise.all(pending.jobs);
+    expect(response.status).toBe(200);
+    expect(harness.state.meta.has("content_encryption_required")).toBe(false);
+    expect(storedMessage(harness.state)).toMatchObject({ encrypted: 0, content: "验证码 111222" });
+    expect(pending.jobs).toHaveLength(1);
+  });
+
+  it("persists the marker on the first encrypted write and then refuses a missing key", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    const first = await handleSms(smsRequest(TOKEN, smsBody("验证码 333444")), envFor(harness.db, KEY), waitCtx().ctx);
+    expect(first.status).toBe(200);
+    expect(harness.state.meta.get("content_encryption_required")).toBe("1");
+    expect(storedMessage(harness.state)?.encrypted).toBe(1);
+    expect(storedMessage(harness.state)?.content.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+
+    // Simulate a restart/redeploy that loses the key: no new plaintext lands.
+    const logs = captureErrorLogs();
+    const pending = waitCtx();
+    const blocked = await handleSms(
+      smsRequest(TOKEN, smsBody("验证码 555666")),
+      envFor(harness.db, ""),
+      pending.ctx,
+    );
+    expect(blocked.status).toBe(503);
+    expect(await blocked.json()).toEqual({ ok: false, error: "内容加密已启用，缺少可用的加密密钥" });
+    expect(harness.state.messages).toHaveLength(1);
+    expect(pending.jobs).toHaveLength(0);
+    expect(logs.join("")).toContain("content_guard_rejected");
+    expect(logs.join("")).not.toContain("555666");
+  });
+
+  it("keeps refusing after every message is deleted, and recovers with the original key", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    await handleSms(smsRequest(TOKEN, smsBody("验证码 100200")), envFor(harness.db, KEY), waitCtx().ctx);
+    expect(harness.state.messages).toHaveLength(1);
+
+    // Delete every historical SMS: the marker lives in schema_meta and stays.
+    harness.state.messages = [];
+    const blocked = await handleSms(smsRequest(TOKEN, smsBody("验证码 300400")), envFor(harness.db, ""), waitCtx().ctx);
+    expect(blocked.status).toBe(503);
+    expect(harness.state.messages).toHaveLength(0);
+
+    const recovered = await handleSms(smsRequest(TOKEN, smsBody("验证码 500600")), envFor(harness.db, KEY), waitCtx().ctx);
+    expect(recovered.status).toBe(200);
+    expect(storedMessage(harness.state)?.encrypted).toBe(1);
+    const key = resolveContentKey(KEY);
+    if (key.state !== "on") throw new Error("expected a usable key");
+    expect(await decryptString(key.raw, String(storedMessage(harness.state)?.content))).toBe("验证码 500600");
+  });
+
+  it("honours an inherited marker from a history that already had encrypted rows", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    harness.state.meta.set("content_encryption_required", "1");
+    const blocked = await handleSms(smsRequest(TOKEN, smsBody("验证码 777888")), envFor(harness.db, ""), waitCtx().ctx);
+    expect(blocked.status).toBe(503);
+    expect(harness.state.messages).toHaveLength(0);
+  });
+
+  it("leaves a plaintext-only history unprotected so it keeps working", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    harness.state.messages.push({
+      id: "legacy-plain",
+      device_id: DEVICE_ID,
+      from_number: "10086",
+      to_number: "",
+      content: "历史明文 121212",
+      content_hash: "legacy-plain-hash",
+      code: "121212",
+      code_source: "regex",
+      raw_payload: "{}",
+      received_at: NOW - 10_000,
+      created_at: NOW - 10_000,
+      encrypted: 0,
+      translated_content: null,
+      source_lang: null,
+    });
+    const response = await handleSms(smsRequest(TOKEN, smsBody("验证码 343434")), envFor(harness.db, ""), waitCtx().ctx);
+    expect(response.status).toBe(200);
+    expect(harness.state.messages).toHaveLength(2);
+    expect(harness.state.messages[1]).toMatchObject({ encrypted: 0 });
+    expect(harness.state.meta.has("content_encryption_required")).toBe(false);
+  });
+
+  it("rejects an invalid key with the existing 500 and never writes or enables", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    const response = await handleSms(smsRequest(TOKEN, smsBody("验证码 999000")), envFor(harness.db, "aaaa"), waitCtx().ctx);
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ ok: false, error: "内容加密密钥无效" });
+    expect(harness.state.messages).toHaveLength(0);
+    expect(harness.state.meta.has("content_encryption_required")).toBe(false);
+  });
+
+  it("refuses to write when the marker cannot be read, without downgrading", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    harness.state.throwOnMetaRead = true;
+    const logs = captureErrorLogs();
+    const response = await handleSms(smsRequest(TOKEN, smsBody("验证码 123123")), envFor(harness.db), waitCtx().ctx);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ ok: false, error: "内容加密状态读取失败" });
+    expect(harness.state.messages).toHaveLength(0);
+    expect(logs.join("")).toContain("content_guard_read_failed");
+  });
+
+  it("refuses to write when the first-enable marker cannot be persisted", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    harness.state.throwOnMetaWrite = true;
+    const logs = captureErrorLogs();
+    const response = await handleSms(smsRequest(TOKEN, smsBody("验证码 456456")), envFor(harness.db, KEY), waitCtx().ctx);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ ok: false, error: "内容加密状态保存失败" });
+    expect(harness.state.messages).toHaveLength(0);
+    expect(logs.join("")).toContain("content_guard_write_failed");
+    expect(logs.join("")).not.toContain(KEY);
+  });
+
+  it("does not submit plaintext when protection turns on after the request-level read", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    // The request read the marker as "not required", then another request
+    // enables protection before this insert runs.
+    harness.state.beforeMessageInsert = () => {
+      harness.state.meta.set("content_encryption_required", "1");
+    };
+    const pending = waitCtx();
+    const response = await handleSms(smsRequest(TOKEN, smsBody("验证码 654654")), envFor(harness.db), pending.ctx);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ ok: false, error: "内容加密已启用，缺少可用的加密密钥" });
+    expect(harness.state.messages).toHaveLength(0);
+    expect(pending.jobs).toHaveLength(0);
+  });
+
+  it("lets the env flag force protection but never override the stored marker", async () => {
+    const forced = createDb();
+    await seed(forced.state);
+    const forcedMissing = await handleSms(
+      smsRequest(TOKEN, smsBody("验证码 909090")),
+      envFor(forced.db, "", undefined, { CONTENT_ENCRYPTION_REQUIRED: "true" }),
+      waitCtx().ctx,
+    );
+    expect(forcedMissing.status).toBe(503);
+    expect(forced.state.messages).toHaveLength(0);
+
+    const forcedInvalid = await handleSms(
+      smsRequest(TOKEN, smsBody("验证码 808080")),
+      envFor(forced.db, "aaaa", undefined, { CONTENT_ENCRYPTION_REQUIRED: "true" }),
+      waitCtx().ctx,
+    );
+    expect(forcedInvalid.status).toBe(500);
+    expect(forced.state.messages).toHaveLength(0);
+
+    const forcedKey = await handleSms(
+      smsRequest(TOKEN, smsBody("验证码 707070")),
+      envFor(forced.db, KEY, undefined, { CONTENT_ENCRYPTION_REQUIRED: "true" }),
+      waitCtx().ctx,
+    );
+    expect(forcedKey.status).toBe(200);
+    expect(forced.state.meta.get("content_encryption_required")).toBe("1");
+
+    // An unset/false flag cannot turn the stored marker back off.
+    const stored = createDb();
+    await seed(stored.state);
+    stored.state.meta.set("content_encryption_required", "1");
+    const ignored = await handleSms(
+      smsRequest(TOKEN, smsBody("验证码 606060")),
+      envFor(stored.db, "", undefined, { CONTENT_ENCRYPTION_REQUIRED: "false" }),
+      waitCtx().ctx,
+    );
+    expect(ignored.status).toBe(503);
+    expect(stored.state.messages).toHaveLength(0);
+  });
+
+  it("keeps duplicate detection working with the guard on", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    const body = smsBody("验证码 246802");
+    const created = await handleSms(smsRequest(TOKEN, body), envFor(harness.db, KEY), waitCtx().ctx);
+    const first = await created.json() as { id: string; code: string };
+    // Same bucket again while the key is present: dedup still wins.
+    const again = await handleSms(smsRequest(TOKEN, body), envFor(harness.db, KEY), waitCtx().ctx);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ ok: true, id: first.id, code: first.code, duplicate: true });
+    // And while the key is missing: a duplicate is not a new write, so it stays 200.
+    const raced = await handleSms(smsRequest(TOKEN, body), envFor(harness.db, ""), waitCtx().ctx);
+    expect(raced.status).toBe(200);
+    expect(await raced.json()).toMatchObject({ duplicate: true, id: first.id });
+    expect(harness.state.messages).toHaveLength(1);
+  });
+
+  it("keeps translation, OTP extraction, and notification success on the encrypted path", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    const pending = waitCtx();
+    const response = await handleSms(smsRequest(TOKEN, smsBody("您的验证码 135791，请勿泄露")), envFor(harness.db, KEY), pending.ctx);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, code: "135791" });
+    expect(pending.jobs).toHaveLength(1);
+    await Promise.all(pending.jobs);
+    expect(storedMessage(harness.state)).toMatchObject({ encrypted: 1, code_source: "regex" });
+  });
+});
+
+function captureErrorLogs(): string[] {
+  const errors: string[] = [];
+  vi.spyOn(console, "error").mockImplementation((line) => {
+    errors.push(String(line));
+  });
+  return errors;
+}
