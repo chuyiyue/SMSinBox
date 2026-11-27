@@ -1637,6 +1637,25 @@ export async function touchApiTokenLastUsed(db: D1Database, tokenId: string, las
 
 const EXT_MESSAGE_COLUMNS = MESSAGE_COLUMNS;
 
+// Keyset cursor ordered by (created_at, id). A null cursor keeps the legacy
+// offset pagination, so REST callers are unaffected.
+export interface ExtPageCursor {
+  createdAt: number;
+  id: string;
+}
+
+function isBeforeCursor(message: { created_at: number; id: string }, cursor: ExtPageCursor): boolean {
+  if (message.created_at < cursor.createdAt) return true;
+  if (message.created_at > cursor.createdAt) return false;
+  return message.id < cursor.id;
+}
+
+function byCreatedAtDesc(a: { created_at: number; id: string }, b: { created_at: number; id: string }): number {
+  if (a.created_at !== b.created_at) return b.created_at - a.created_at;
+  if (a.id === b.id) return 0;
+  return a.id < b.id ? 1 : -1;
+}
+
 export async function listExtMessages(
   db: D1Database,
   query: {
@@ -1651,8 +1670,9 @@ export async function listExtMessages(
     limit: number;
     offset: number;
     contentKey: ContentKey;
+    cursor?: ExtPageCursor | null;
   },
-): Promise<{ total: number; messages: MessageView[] }> {
+): Promise<{ total: number; messages: MessageView[]; hasMore: boolean }> {
   const where = ["d.user_id = ?"];
   const binds: Array<string | number> = [query.userId];
 
@@ -1679,6 +1699,7 @@ export async function listExtMessages(
     binds.push(query.until);
   }
 
+  const cursor = query.cursor ?? null;
   const encryptedSearch = query.contentKey.state === "on" && Boolean(query.text);
   if (encryptedSearch) {
     const scanned = await db
@@ -1694,9 +1715,17 @@ export async function listExtMessages(
       .all<MessageRecord>();
     const revealed = await revealRows(scanned.results, query.contentKey);
     const matched = revealed.filter((message) => messageMatchesQuery(message, query.text ?? ""));
+    if (cursor) {
+      const remaining = matched
+        .filter((message) => isBeforeCursor(message, cursor))
+        .sort(byCreatedAtDesc);
+      const page = remaining.slice(0, query.limit);
+      return { total: matched.length, messages: page, hasMore: remaining.length > page.length };
+    }
     return {
       total: matched.length,
       messages: matched.slice(query.offset, query.offset + query.limit),
+      hasMore: query.offset + query.limit < matched.length,
     };
   }
 
@@ -1709,6 +1738,28 @@ export async function listExtMessages(
     .prepare(`SELECT COUNT(*) AS total FROM messages m JOIN devices d ON d.id = m.device_id WHERE ${whereSql}`)
     .bind(...binds)
     .first<{ total: number }>();
+  const total = totalRow?.total ?? 0;
+
+  if (cursor) {
+    const listed = await db
+      .prepare(
+        `SELECT ${EXT_MESSAGE_COLUMNS}
+         FROM messages m
+         JOIN devices d ON d.id = m.device_id
+         WHERE ${whereSql} AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
+         ORDER BY m.created_at DESC, m.id DESC
+         LIMIT ?`,
+      )
+      .bind(...binds, cursor.createdAt, cursor.createdAt, cursor.id, query.limit + 1)
+      .all<MessageRecord>();
+    const rows = listed.results;
+    return {
+      total,
+      messages: await revealRows(rows.slice(0, query.limit), query.contentKey),
+      hasMore: rows.length > query.limit,
+    };
+  }
+
   const listed = await db
     .prepare(
       `SELECT ${EXT_MESSAGE_COLUMNS}
@@ -1721,8 +1772,9 @@ export async function listExtMessages(
     .bind(...binds, query.limit, query.offset)
     .all<MessageRecord>();
   return {
-    total: totalRow?.total ?? 0,
+    total,
     messages: await revealRows(listed.results, query.contentKey),
+    hasMore: query.offset + listed.results.length < total,
   };
 }
 
@@ -1808,8 +1860,9 @@ export async function listExtOtp(
     limit: number;
     offset: number;
     contentKey: ContentKey;
+    cursor?: ExtPageCursor | null;
   },
-): Promise<{ total: number; messages: MessageView[] }> {
+): Promise<{ total: number; messages: MessageView[]; hasMore: boolean }> {
   const where = ["d.user_id = ?", "m.code IS NOT NULL", "m.code != ''"];
   const binds: Array<string | number> = [query.userId];
   if (query.scopeDeviceIds.length > 0) {
@@ -1838,6 +1891,29 @@ export async function listExtOtp(
     .prepare(`SELECT COUNT(*) AS total FROM messages m JOIN devices d ON d.id = m.device_id WHERE ${whereSql}`)
     .bind(...binds)
     .first<{ total: number }>();
+  const total = totalRow?.total ?? 0;
+  const cursor = query.cursor ?? null;
+
+  if (cursor) {
+    const listed = await db
+      .prepare(
+        `SELECT ${EXT_MESSAGE_COLUMNS}
+         FROM messages m
+         JOIN devices d ON d.id = m.device_id
+         WHERE ${whereSql} AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
+         ORDER BY m.created_at DESC, m.id DESC
+         LIMIT ?`,
+      )
+      .bind(...binds, cursor.createdAt, cursor.createdAt, cursor.id, query.limit + 1)
+      .all<MessageRecord>();
+    const rows = listed.results;
+    return {
+      total,
+      messages: await revealRows(rows.slice(0, query.limit), query.contentKey),
+      hasMore: rows.length > query.limit,
+    };
+  }
+
   const listed = await db
     .prepare(
       `SELECT ${EXT_MESSAGE_COLUMNS}
@@ -1850,8 +1926,9 @@ export async function listExtOtp(
     .bind(...binds, query.limit, query.offset)
     .all<MessageRecord>();
   return {
-    total: totalRow?.total ?? 0,
+    total,
     messages: await revealRows(listed.results, query.contentKey),
+    hasMore: query.offset + listed.results.length < total,
   };
 }
 
