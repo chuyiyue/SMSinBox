@@ -155,6 +155,8 @@ npm run dev
 | `GH_CLIENT_SECRET` | 否 | `wrangler secret put GH_CLIENT_SECRET` | GitHub OAuth App 的 Client Secret |
 | `AI_MODEL` | 否 | `wrangler secret put AI_MODEL` | 翻译兜底与验证码识别共用的 Workers AI 对话模型；不设时用内置默认 `@cf/google/gemma-4-26b-a4b-it`。换模型只改这个值并重新部署 |
 
+短信去重可通过独立的 `DEDUP_KEY` 启用。配置、设备幂等字段及历史回填步骤见[短信去重与幂等](docs/DEDUP.md)。
+
 ### 4. GitHub Actions 仓库机密（仅方式 B 用）
 
 | 名称 | 必填 | 说明 |

@@ -1,3 +1,4 @@
+import { backfillDedupBatch } from "./dedup-backfill";
 import { purgeExpired } from "./db";
 import { json } from "./http";
 import { errorText, logError, logInfo } from "./log";
@@ -16,6 +17,8 @@ export default {
     const url = new URL(request.url);
     const requestId = crypto.randomUUID();
     const path = pathForLog(url.pathname);
+    const isSmsWrite = path === "/api/v1/sms" || path === "/api/v1/ingest/:secret" ||
+      /^\/api\/v1\/devices\/[^/]+\/test$/.test(path);
     try {
       let response: Response;
       if (url.pathname === "/api/v1/sms") {
@@ -53,12 +56,13 @@ export default {
         request_id: requestId,
         method: request.method,
         path,
-        error: errorText(error),
+        ...(isSmsWrite ? {} : { error: errorText(error) }),
       });
       return json({ ok: false, error: "服务器错误", request_id: requestId }, 500);
     }
   },
   async scheduled(_controller, env, ctx): Promise<void> {
+    ctx.waitUntil(backfillDedupBatch(env).catch(() => logError({ message: "dedup_backfill_failed" })));
     ctx.waitUntil(
       purgeExpired(env.DB, Date.now(), env.RETENTION_DAYS).catch((error: unknown) => {
         logError({

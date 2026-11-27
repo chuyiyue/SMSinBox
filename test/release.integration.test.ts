@@ -37,6 +37,7 @@ const EXPECTED_MIGRATIONS = [
   "0018_push_logs.sql",
   "0019_user_locale.sql",
   "0020_content_encryption_required.sql",
+  "0021_message_dedup.sql",
 ];
 const TABLES = [
   "api_tokens",
@@ -294,7 +295,7 @@ describe("release migrations", () => {
 
     // The worker under test reads the later additive columns, so finish the
     // schema before exercising login on the legacy rows.
-    await applyFiles(["0006_single_user.sql", "0007_totp.sql", "0008_device_identity.sql", "0009_api_tokens.sql", "0010_message_code_source.sql", "0011_session_client_info.sql", "0012_device_push_secret.sql", "0013_api_token_secret.sql", "0014_device_pins_groups.sql", "0015_device_group_order.sql", "0016_notify_channel_note.sql", "0017_message_translation.sql", "0018_push_logs.sql", "0019_user_locale.sql", "0020_content_encryption_required.sql"]);
+    await applyFiles(EXPECTED_MIGRATIONS.slice(5));
     const migrated = await env.DB.prepare("PRAGMA table_info(devices)").all<{ name: string; dflt_value: unknown }>();
     expect(migrated.results.map((column) => column.name)).toEqual([
       "id",
@@ -1697,9 +1698,9 @@ describe("release storage edges", () => {
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ from: "10086", content: "验证码 999000", device: "Android" }),
       }),
-      500,
+      503,
     );
-    expect(rejected.error).toBe("内容加密密钥无效");
+    expect(rejected.error).toBe("短信去重密钥不可用");
     expect(await countOf("SELECT COUNT(*) AS total FROM messages")).toBe(before);
     env.CONTENT_KEY = "";
   }, 20_000);

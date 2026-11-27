@@ -8,7 +8,7 @@ export const MAX_CONTENT_LENGTH = 8_000;
 const MIN_DEVICE_TIME_MS = Date.UTC(2000, 0, 1);
 const FUTURE_SKEW_MS = 5 * 60 * 1000;
 
-export type ParseResult = { ok: true; sms: SmsInput } | { ok: false; error: string };
+export type ParseResult = { ok: true; sms: SmsInput; messageId?: string; clientTimestamp?: number | string | null } | { ok: false; error: string };
 
 export function parseSmsPayload(contentType: string | null, body: string, now: number): ParseResult {
   const text = body.replace(/^\uFEFF/, "");
@@ -23,6 +23,8 @@ export function parseSmsPayload(contentType: string | null, body: string, now: n
   const received = resolveReceivedAtWithSource(timestamp, now);
   return {
     ok: true,
+    messageId: fields.messageId,
+    clientTimestamp: parseDeviceTime(timestamp) ?? timestamp?.trim() ?? null,
     sms: {
       from: clip(pick(fields.map, ["from", "sender"]) ?? "", 80),
       to: clip(pick(fields.map, ["to"]) ?? "", 80),
@@ -95,10 +97,15 @@ export function readRawMeta(raw: string | null): {
   }
 }
 
+export function validMessageId(value: unknown): value is string {
+  // Visible ASCII tokens round-trip in both JSON and HTTP field values.
+  return typeof value === "string" && /^[\x21-\x2b\x2d-\x7e]{1,128}$/.test(value);
+}
+
 function readFields(
   contentType: string | null,
   body: string,
-): { ok: true; map: Map<string, string> } | { ok: false; error: string } {
+): { ok: true; map: Map<string, string>; messageId?: string } | { ok: false; error: string } {
   const kind = payloadKind(contentType, body);
   if (kind === "json") {
     let parsed: unknown;
@@ -110,7 +117,12 @@ function readFields(
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { ok: false, error: "JSON 必须是对象" };
     }
-    return { ok: true, map: collect(parsed as Record<string, unknown>) };
+    const object = parsed as Record<string, unknown>;
+    const messageId = object.message_id;
+    if (Object.hasOwn(object, "message_id") && !validMessageId(messageId)) {
+      return { ok: false, error: "短信标识无效" };
+    }
+    return { ok: true, map: collect(object), messageId: typeof messageId === "string" ? messageId : undefined };
   }
   if (kind === "form") {
     const map = new Map<string, string>();

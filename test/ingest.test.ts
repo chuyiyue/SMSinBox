@@ -47,6 +47,9 @@ type MessageRow = {
   to_number: string;
   content: string;
   content_hash: string;
+  dedup_hash_v2?: string | null;
+  dedup_key_version?: number | null;
+  client_message_id?: string | null;
   code: string | null;
   code_source: string | null;
   raw_payload: string;
@@ -182,9 +185,14 @@ function createDb() {
           if (sql.includes("FROM devices") && sql.includes("WHERE token_hash = ?")) {
             return state.devices.find((device) => device.token_hash === args[0]) ?? null;
           }
+          if (sql.includes("FROM messages") && sql.includes("dedup_hash_v2 IN")) {
+            const hashes = JSON.parse(String(args[0])) as string[];
+            return state.messages.find((row) => row.client_message_id == null &&
+              typeof row.dedup_hash_v2 === "string" && hashes.includes(row.dedup_hash_v2)) ?? null;
+          }
           if (sql.includes("FROM messages") && sql.includes("content_hash = ?")) {
-            const row = state.messages.find((message) => message.content_hash === args[0]);
-            return row ? { id: row.id, code: row.code, encrypted: row.encrypted } : null;
+            return state.messages.find((row) => row.content_hash === args[0] &&
+              (args.length === 1 || (row.dedup_hash_v2 == null && row.device_id === args[1]))) ?? null;
           }
           if (sql.includes("translate_enabled") && sql.includes("FROM users")) {
             const admin = state.users.find((row) => row.role === "admin" && row.disabled_at == null);
@@ -224,8 +232,11 @@ function createDb() {
             // Conditional guarded insert: encrypted rows always land, plaintext
             // only while the protection marker is not "1".
             const encrypted = Number(args[11]);
-            const required = state.meta.get(String(args[15])) === "1";
+            const required = state.meta.get(String(args[18])) === "1";
             if (encrypted !== 1 && required) return { meta: { changes: 0 } };
+            if (args.length > 16 && (state.meta.get(String(args[19])) ?? null) !== args[20]) {
+              return { meta: { changes: 0 } };
+            }
             state.messages.push({
               id: String(args[0]),
               device_id: String(args[1]),
@@ -233,6 +244,9 @@ function createDb() {
               to_number: String(args[3]),
               content: String(args[4]),
               content_hash: String(args[5]),
+              dedup_hash_v2: args[14] == null ? null : String(args[14]),
+              dedup_key_version: args[15] == null ? null : Number(args[15]),
+              client_message_id: args[16] == null ? null : String(args[16]),
               code: args[6] == null ? null : String(args[6]),
               code_source: args[7] == null ? null : String(args[7]),
               raw_payload: String(args[8]),
@@ -303,6 +317,9 @@ function createDb() {
             return { meta: { changes: before - state.messages.length } };
           }
           if (sql.includes("INSERT INTO schema_meta")) {
+            if (args.length === 3 && state.meta.has(String(args[0])) && state.meta.get(String(args[0])) !== args[2]) {
+              return { meta: { changes: 0 } };
+            }
             if (state.throwOnMetaWrite) throw new Error("d1 meta write exploded");
             state.meta.set(String(args[0]), String(args[1]));
             return { meta: { changes: 1 } };
@@ -1666,6 +1683,19 @@ describe("content encryption guard", () => {
     expect(pending.jobs).toHaveLength(0);
   });
 
+  it("blocks an in-flight legacy insert after another worker activates dedup protection", async () => {
+    const harness = createDb();
+    await seed(harness.state);
+    harness.state.beforeMessageInsert = () => {
+      harness.state.meta.set("message_dedup_keys", "activated-by-another-worker");
+    };
+    const pending = waitCtx();
+    const response = await handleSms(smsRequest(TOKEN, smsBody("fixture body")), envFor(harness.db), pending.ctx);
+    expect(response.status).toBe(503);
+    expect(harness.state.messages).toHaveLength(0);
+    expect(pending.jobs).toHaveLength(0);
+  });
+
   it("lets the env flag force protection but never override the stored marker", async () => {
     const forced = createDb();
     await seed(forced.state);
@@ -1716,10 +1746,9 @@ describe("content encryption guard", () => {
     const again = await handleSms(smsRequest(TOKEN, body), envFor(harness.db, KEY), waitCtx().ctx);
     expect(again.status).toBe(200);
     expect(await again.json()).toEqual({ ok: true, id: first.id, code: first.code, duplicate: true });
-    // And while the key is missing: a duplicate is not a new write, so it stays 200.
+    // A content-derived v2 fingerprint requires the original key to match.
     const raced = await handleSms(smsRequest(TOKEN, body), envFor(harness.db, ""), waitCtx().ctx);
-    expect(raced.status).toBe(200);
-    expect(await raced.json()).toMatchObject({ duplicate: true, id: first.id });
+    expect(raced.status).toBe(503);
     expect(harness.state.messages).toHaveLength(1);
   });
 

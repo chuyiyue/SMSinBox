@@ -4,27 +4,26 @@ import {
   resolveDeviceJwtSecret,
   verifyDeviceToken,
 } from "../device-jwt";
-import { ENCRYPTION_KEY_MISSING_ERROR, guardContentWrite } from "../content-guard";
+import { guardContentWrite } from "../content-guard";
 import { resolveContentKey, revealCode, sealMessage } from "../crypto";
-import { dedupHash } from "../dedup";
+import { DEDUP_UNAVAILABLE, IDEMPOTENCY_UNAVAILABLE, resolveDedupKeys } from "../dedup-keys";
+import { findDedupMatch, isDedupConstraint, planMessageDedup } from "../message-dedup";
 import {
   consumeRateLimit,
   findDeviceById,
   findDeviceByPushTokenHash,
   findDeviceByTokenHash,
-  findMessageByHash,
   insertMessage,
-  isUniqueViolation,
   RATE_LIMIT_PER_MINUTE,
   readAdminTranslatePrefs,
   touchDevice,
 } from "../db";
 import { recognizeCode } from "../code-recognition";
 import { json, MAX_BODY_BYTES, readLimitedBytes } from "../http";
-import { errorText, logError, logInfo } from "../log";
+import { logError, logInfo } from "../log";
 import { translateSmsContent } from "../translate";
 import { notifyStoredSms, scheduleNotify } from "../notify";
-import { buildRawPayload, parseSmsPayload } from "../parse";
+import { buildRawPayload, parseSmsPayload, validMessageId } from "../parse";
 import type { DeviceRecord } from "../types";
 
 const INGEST_PREFIX = "/api/v1/ingest/";
@@ -144,16 +143,28 @@ async function storeSms(
   const bodyText = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(bytes);
   const parsed = parseSmsPayload(request.headers.get("content-type"), bodyText, now);
   if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
-  const contentHash = await dedupHash({
-    deviceId: device.id,
-    from: parsed.sms.from,
-    content: parsed.sms.content,
-    receivedAt: parsed.sms.receivedAt,
-  });
+  const headerId = request.headers.get("idempotency-key");
+  if (headerId !== null && (!validMessageId(headerId) ||
+      (parsed.messageId !== undefined && parsed.messageId !== headerId))) {
+    return json({ ok: false, error: "短信标识无效或不一致" }, 400);
+  }
+  const clientId = headerId ?? parsed.messageId;
   const contentKey = resolveContentKey(env.CONTENT_KEY);
-  // Duplicates are not a new write, so they keep their existing 200 answer even
-  // while protection is on and the key is missing.
-  const duplicate = await duplicateResponse(env, device.id, contentHash, now, contentKey);
+  const keys = await resolveDedupKeys(env, contentKey);
+  if (keys.state === "unavailable") {
+    const guard = await guardContentWrite(env.DB, contentKey, env.CONTENT_ENCRYPTION_REQUIRED);
+    return json({ ok: false, error: !guard.ok && guard.status === 503 ? guard.error : DEDUP_UNAVAILABLE }, 503);
+  }
+  if (clientId !== undefined && keys.state === "legacy") {
+    return json({ ok: false, error: IDEMPOTENCY_UNAVAILABLE }, 503);
+  }
+  const plan = await planMessageDedup(keys, { ...parsed.sms, deviceId: device.id }, clientId === undefined
+    ? undefined
+    : { id: clientId, to: parsed.sms.to, sim: parsed.sms.sim, timestamp: parsed.clientTimestamp ?? null });
+  const findDuplicate = async () => duplicateResponse(
+    env, device.id, await findDedupMatch(env.DB, plan, device.id, contentKey, keys), now, contentKey,
+  );
+  const duplicate = await findDuplicate();
   if (duplicate) return duplicate;
 
   // A missing or invalid key is refused before any AI call or write. The first
@@ -180,7 +191,7 @@ async function storeSms(
       from: parsed.sms.from,
       to: parsed.sms.to,
       content: sealed.content,
-      contentHash,
+      contentHash: plan.contentHash,
       code: sealed.code,
       codeSource: recognized.source,
       rawPayload: sealed.rawPayload,
@@ -189,16 +200,20 @@ async function storeSms(
       encrypted: sealed.encrypted,
       translatedContent: sealed.translatedContent,
       sourceLang: translation?.sourceLang ?? null,
-    });
+    }, plan.write);
   } catch (error) {
-    if (!isUniqueViolation(error)) throw error;
-    const raced = await duplicateResponse(env, device.id, contentHash, now, contentKey);
+    if (!isDedupConstraint(error, plan)) throw error;
+    const raced = await findDuplicate();
     if (raced) return raced;
     throw error;
   }
-  // Protection turned on between the guard read and this write: the conditional
-  // insert refused the plaintext row. Report it instead of a false success.
-  if (!stored) return json({ ok: false, error: ENCRYPTION_KEY_MISSING_ERROR }, 503);
+  // The atomic insert can lose a bucket race or see a newer protection marker.
+  if (!stored) {
+    const raced = await findDuplicate();
+    if (raced) return raced;
+    const currentGuard = await guardContentWrite(env.DB, contentKey, env.CONTENT_ENCRYPTION_REQUIRED);
+    return json({ ok: false, error: currentGuard.ok ? DEDUP_UNAVAILABLE : currentGuard.error }, 503);
+  }
 
   await touchDevice(env.DB, device.id, now);
   logInfo({
@@ -239,8 +254,8 @@ async function loadTranslation(
     if (!prefs.enabled) return { translation: null, locale: prefs.locale };
     const translation = await translateSmsContent(env, content, prefs.locale);
     return { translation, locale: prefs.locale };
-  } catch (error) {
-    logError({ message: "sms_translate_failed", error: errorText(error) });
+  } catch {
+    logError({ message: "sms_translate_failed" });
     return { translation: null, locale: "zh-CN" };
   }
 }
@@ -248,11 +263,11 @@ async function loadTranslation(
 async function duplicateResponse(
   env: Env,
   deviceId: string,
-  contentHash: string,
+  existing: Awaited<ReturnType<typeof findDedupMatch>>,
   now: number,
   contentKey: ReturnType<typeof resolveContentKey>,
 ): Promise<Response | null> {
-  const existing = await findMessageByHash(env.DB, contentHash);
+  if (existing === "conflict") return json({ ok: false, error: "短信标识已用于不同的载荷" }, 409);
   if (!existing) return null;
   const code = await revealCode(contentKey, existing.code, existing.encrypted === 1);
   await touchDevice(env.DB, deviceId, now);
