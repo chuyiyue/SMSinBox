@@ -73,6 +73,11 @@ const MCP_TOOLS = [
     inputSchema: { device_id: "<device uuid>", from: "10086" },
   },
   {
+    name: "wait_for_otp",
+    description: () => t("api.toolWaitOtp"),
+    inputSchema: { device_id: "<device uuid>", from: "10086", timeout_seconds: 20 },
+  },
+  {
     name: "search_otp",
     description: () => t("api.toolSearchOtp"),
     inputSchema: { device_id: "<device uuid>", since: 1710000000000, until: 1710003600000 },
