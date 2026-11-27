@@ -1321,3 +1321,216 @@ describe("External device management (REST + MCP)", () => {
     expect(legacy.content[0]?.text).toContain("未保存明文");
   });
 });
+
+describe("SEC-01 strict scope parsing", () => {
+  const FULL_PERMS = '["messages:read", "otp:read", "devices:read", "devices:status"]';
+
+  async function insertRawToken(
+    id: string,
+    plaintext: string,
+    permissionsRaw: string,
+    deviceScopeRaw: string,
+  ): Promise<void> {
+    const hash = await sha256Hex(plaintext);
+    await runSql(
+      env.DB,
+      `INSERT INTO api_tokens (id, user_id, name, token_hash, token_prefix, permissions, device_scope, expires_at, created_at)
+       VALUES (?, ?, ?, ?, 'smsx_sec...', ?, ?, NULL, ?)`,
+      [id, adminUserId, `SEC-01 ${id}`, hash, permissionsRaw, deviceScopeRaw, Date.now()],
+    );
+  }
+
+  async function expectScopeInvalidRest(plaintext: string): Promise<void> {
+    const res = await call("/api/ext/v1/health", {}, undefined, plaintext);
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: { code: string } };
+    expect(body.error.code).toBe("TOKEN_SCOPE_INVALID");
+  }
+
+  async function expectScopeInvalidMcp(plaintext: string): Promise<void> {
+    // Auth failure must stay an HTTP error, never a successful tool result.
+    const res = await call(
+      "/mcp",
+      jsonInit({ jsonrpc: "2.0", method: "tools/call", id: 99, params: { name: "list_messages", arguments: {} } }),
+      undefined,
+      plaintext,
+    );
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { result?: unknown; error: { code: string } };
+    expect(body.result).toBeUndefined();
+    expect(body.error.code).toBe("TOKEN_SCOPE_INVALID");
+  }
+
+  it("keeps legitimate empty device scope as all-devices access", async () => {
+    const created = await expectStatus(
+      await call(
+        "/api/v1/api-tokens",
+        jsonInit({
+          name: "SEC-01 All Devices",
+          permissions: ["messages:read", "otp:read", "devices:read", "devices:status"],
+          device_scope: [],
+        }),
+        adminCookie,
+      ),
+      200,
+    );
+    const token = created.token as string;
+
+    const devices = await expectStatus(await call("/api/ext/v1/devices", {}, undefined, token), 200);
+    const deviceIds = ((devices.data as Array<{ id: string }>).map((d) => d.id));
+    expect(deviceIds).toContain(deviceAId);
+    expect(deviceIds).toContain(deviceBId);
+
+    const messages = await expectStatus(await call("/api/ext/v1/messages?limit=100", {}, undefined, token), 200);
+    const messageIds = (messages.data as Array<{ id: string }>).map((m) => m.id);
+    expect(messageIds).toContain(msgA1Id);
+    expect(messageIds).toContain(msgB1Id);
+  });
+
+  it("keeps a legitimate device scope limited to the listed devices", async () => {
+    const created = await expectStatus(
+      await call(
+        "/api/v1/api-tokens",
+        jsonInit({
+          name: "SEC-01 Scoped A",
+          permissions: ["messages:read", "otp:read", "devices:read", "devices:status"],
+          device_scope: [deviceAId],
+        }),
+        adminCookie,
+      ),
+      200,
+    );
+    const token = created.token as string;
+
+    const devices = await expectStatus(await call("/api/ext/v1/devices", {}, undefined, token), 200);
+    expect((devices.data as Array<{ id: string }>).map((d) => d.id)).toEqual([deviceAId]);
+
+    const outOfScopeList = await expectStatus(
+      await call(`/api/ext/v1/messages?device_id=${deviceBId}`, {}, undefined, token),
+      200,
+    );
+    expect(outOfScopeList.data).toEqual([]);
+    expect((outOfScopeList.page as { total: number }).total).toBe(0);
+
+    const outOfScopeGet = await call(`/api/ext/v1/messages/${msgB1Id}`, {}, undefined, token);
+    expect(outOfScopeGet.status).toBe(404);
+
+    const mcpDevices = await expectStatus(
+      await call(
+        "/mcp",
+        jsonInit({ jsonrpc: "2.0", method: "tools/call", id: 100, params: { name: "list_devices", arguments: {} } }),
+        undefined,
+        token,
+      ),
+      200,
+    );
+    const listed = (mcpDevices.result as { structuredContent: Array<{ id: string }> }).structuredContent;
+    expect(listed.map((d) => d.id)).toEqual([deviceAId]);
+  });
+
+  it("rejects damaged device_scope on REST and MCP", async () => {
+    const cases: Array<[string, string]> = [
+      ["bad-json", "{bad"],
+      ["null", "null"],
+      ["object", '{"a":1}'],
+      ["string", '"just-a-string"'],
+      ["mixed", '["a", 123]'],
+      ["blank", '["", "  "]'],
+      ["valid-plus-blank", `["${deviceAId}", ""]`],
+    ];
+    for (const [label, scopeRaw] of cases) {
+      const plaintext = `smsx_sec01_scope_${label}_0001`;
+      await insertRawToken(`sec01-scope-${label}`, plaintext, FULL_PERMS, scopeRaw);
+      await expectScopeInvalidRest(plaintext);
+      await expectScopeInvalidMcp(plaintext);
+    }
+  });
+
+  it("rejects damaged permissions on REST and MCP", async () => {
+    const cases: Array<[string, string]> = [
+      ["bad-json", "{bad"],
+      ["mixed", '["messages:read", 123]'],
+    ];
+    for (const [label, permsRaw] of cases) {
+      const plaintext = `smsx_sec01_perms_${label}_0001`;
+      await insertRawToken(`sec01-perms-${label}`, plaintext, permsRaw, "[]");
+      await expectScopeInvalidRest(plaintext);
+      await expectScopeInvalidMcp(plaintext);
+    }
+  });
+
+  it("never grants unknown permissions and grants nothing for an empty permission list", async () => {
+    const unknownPlaintext = "smsx_sec01_unknown_perm_0001";
+    await insertRawToken("sec01-unknown-perm", unknownPlaintext, '["messages:read", "bogus:perm"]', "[]");
+    const health = await expectStatus(await call("/api/ext/v1/health", {}, undefined, unknownPlaintext), 200);
+    expect(health.ok).toBe(true);
+    await expectStatus(await call("/api/ext/v1/messages", {}, undefined, unknownPlaintext), 200);
+    const denied = await expectStatus(await call("/api/ext/v1/devices", {}, undefined, unknownPlaintext), 403);
+    expect((denied.error as { code: string }).code).toBe("PERMISSION_DENIED");
+
+    const emptyPlaintext = "smsx_sec01_empty_perms_0001";
+    await insertRawToken("sec01-empty-perms", emptyPlaintext, "[]", "[]");
+    await expectStatus(await call("/api/ext/v1/health", {}, undefined, emptyPlaintext), 200);
+    const msgDenied = await expectStatus(await call("/api/ext/v1/messages", {}, undefined, emptyPlaintext), 403);
+    expect((msgDenied.error as { code: string }).code).toBe("PERMISSION_DENIED");
+    const devDenied = await expectStatus(await call("/api/ext/v1/devices", {}, undefined, emptyPlaintext), 403);
+    expect((devDenied.error as { code: string }).code).toBe("PERMISSION_DENIED");
+  });
+
+  it("rejects invalid device_scope at token creation and keeps valid flows", async () => {
+    const badCases: Array<[string, unknown]> = [
+      ["non-array", "not-an-array"],
+      ["mixed", ["a", 123]],
+      ["blank", ["", " "]],
+    ];
+    for (const [label, scope] of badCases) {
+      const res = await expectStatus(
+        await call(
+          "/api/v1/api-tokens",
+          jsonInit({ name: `SEC-01 bad ${label}`, permissions: ["messages:read"], device_scope: scope }),
+          adminCookie,
+        ),
+        400,
+      );
+      expect(res.ok).toBe(false);
+    }
+
+    const scoped = await expectStatus(
+      await call(
+        "/api/v1/api-tokens",
+        jsonInit({ name: "SEC-01 valid scope", permissions: ["messages:read"], device_scope: [deviceAId] }),
+        adminCookie,
+      ),
+      200,
+    );
+    expect((scoped.record as { device_scope: string[] }).device_scope).toEqual([deviceAId]);
+
+    const omitted = await expectStatus(
+      await call(
+        "/api/v1/api-tokens",
+        jsonInit({ name: "SEC-01 omitted scope", permissions: ["messages:read"] }),
+        adminCookie,
+      ),
+      200,
+    );
+    expect((omitted.record as { device_scope: string[] }).device_scope).toEqual([]);
+  });
+
+  it("flags damaged records in the admin list instead of showing all devices", async () => {
+    await insertRawToken("sec01-view-scope", "smsx_sec01_view_scope_0001", FULL_PERMS, "{bad");
+    await insertRawToken("sec01-view-perms", "smsx_sec01_view_perms_0001", "{bad", "[]");
+
+    const list = await expectStatus(await call("/api/v1/api-tokens", {}, adminCookie), 200);
+    const tokens = list.tokens as Array<Record<string, unknown>>;
+    const badScope = tokens.find((t) => t.id === "sec01-view-scope");
+    expect(badScope).toBeTruthy();
+    expect(badScope?.device_scope).toEqual([]);
+    expect(badScope?.device_scope_invalid).toBe(true);
+    expect(badScope?.permissions_invalid).toBeUndefined();
+    const badPerms = tokens.find((t) => t.id === "sec01-view-perms");
+    expect(badPerms).toBeTruthy();
+    expect(badPerms?.permissions).toEqual([]);
+    expect(badPerms?.permissions_invalid).toBe(true);
+    expect(badPerms?.device_scope_invalid).toBeUndefined();
+  });
+});

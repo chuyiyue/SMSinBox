@@ -8,6 +8,7 @@ import {
   touchApiTokenLastUsed,
 } from "../db";
 import { json } from "../http";
+import { logError } from "../log";
 import type { ApiTokenRecord, ApiTokenView } from "../types";
 
 export type ExtPermission =
@@ -87,6 +88,27 @@ export async function requireExtToken(request: Request, env: Env): Promise<Authe
     return extError(401, "TOKEN_EXPIRED", "Token has expired");
   }
 
+  // SEC-01: the stored authorization scope must parse strictly before any
+  // capability is granted. A damaged record (invalid JSON, non-array,
+  // non-string or blank element) must never silently degrade to an empty
+  // scope (= all devices). Parse before rate limiting and before touching
+  // last_used_at so a rejected token leaves no trace of use.
+  const permissionsParsed = parseStrictStringArray(record.permissions);
+  if (permissionsParsed == null) {
+    logError({ message: "ext_token_scope_invalid", token_id: record.id, field: "permissions" });
+    return extError(403, "TOKEN_SCOPE_INVALID", "Token authorization scope is invalid");
+  }
+  const deviceScopeParsed = parseStrictStringArray(record.device_scope);
+  if (deviceScopeParsed == null) {
+    logError({ message: "ext_token_scope_invalid", token_id: record.id, field: "device_scope" });
+    return extError(403, "TOKEN_SCOPE_INVALID", "Token authorization scope is invalid");
+  }
+  // Unknown permissions are never granted; only the current enum counts.
+  // An empty permissions array is legitimate and grants no capability.
+  const permissions = permissionsParsed.filter((p): p is ExtPermission =>
+    (EXT_PERMISSIONS as readonly string[]).includes(p),
+  );
+
   // Rate limit by token hash, prefixed with "ext:" to avoid collisions with device tokens
   const rateLimitKey = `ext:${tokenHash}`;
   const count = await consumeRateLimit(env.DB, rateLimitKey, Date.now());
@@ -101,16 +123,13 @@ export async function requireExtToken(request: Request, env: Env): Promise<Authe
     await touchApiTokenLastUsed(env.DB, record.id, now);
   }
 
-  const permissions = safeParseJsonArray(record.permissions) as ExtPermission[];
-  const deviceScope = safeParseJsonArray(record.device_scope);
-
   return {
     id: record.id,
     user_id: record.user_id,
     name: record.name,
     token_hash: tokenHash,
     permissions,
-    device_scope: deviceScope,
+    device_scope: deviceScopeParsed,
     expires_at: record.expires_at,
   };
 }
@@ -150,9 +169,35 @@ export function safeParseJsonArray(value: string): string[] {
   }
 }
 
+/**
+ * Strict parser for authorization scope, used only for authentication.
+ * Returns null for invalid JSON, non-arrays, or any non-string / blank
+ * element; a legitimate empty array returns [] (all devices for
+ * device_scope, no capability for permissions). Never silently coerces a
+ * damaged record into a wider authorization.
+ */
+export function parseStrictStringArray(value: string): string[] | null {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return null;
+    if (!parsed.every((v) => typeof v === "string" && v.trim().length > 0)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function tokenRecordToView(row: ApiTokenRecord, now = Date.now()): ApiTokenView {
-  const permissions = safeParseJsonArray(row.permissions);
-  const device_scope = safeParseJsonArray(row.device_scope);
+  // Display only: a damaged record is flagged instead of being shown as
+  // "all devices". Auth never uses this path (see requireExtToken).
+  const permissionsParsed = parseStrictStringArray(row.permissions);
+  const deviceScopeParsed = parseStrictStringArray(row.device_scope);
+  const permissions = (permissionsParsed ?? []).filter((p) =>
+    (EXT_PERMISSIONS as readonly string[]).includes(p),
+  );
+  const device_scope = deviceScopeParsed ?? [];
   let status: ApiTokenView["status"] = "active";
   if (row.revoked_at != null) {
     status = "revoked";
@@ -174,5 +219,7 @@ export function tokenRecordToView(row: ApiTokenRecord, now = Date.now()): ApiTok
     created_at: row.created_at,
     last_used_at: row.last_used_at,
     status,
+    ...(permissionsParsed == null ? { permissions_invalid: true } : {}),
+    ...(deviceScopeParsed == null ? { device_scope_invalid: true } : {}),
   };
 }
