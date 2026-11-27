@@ -813,8 +813,8 @@ async function toolWaitForOtp(
 
   if (deviceId && !deviceInScope(token, deviceId)) {
     return {
-      content: [{ type: "text", text: "指定设备不在授权范围内，未等待新的验证码" }],
-      structuredContent: { status: "timeout", waited_ms: 0, timeout_seconds: timeoutSeconds },
+      content: [{ type: "text", text: "未找到设备，或该设备不在授权范围内" }],
+      isError: true,
     };
   }
 

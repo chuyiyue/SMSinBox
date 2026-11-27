@@ -941,6 +941,32 @@ describe("MCP Server (/mcp)", () => {
     expect(result.content[0].text).toContain("等待超时");
   });
 
+  it("rejects wait_for_otp for an out-of-scope device without waiting", async () => {
+    const startedAt = Date.now();
+    const res = await expectStatus(
+      await call(
+        "/mcp",
+        jsonInit({
+          jsonrpc: "2.0",
+          method: "tools/call",
+          id: 36,
+          params: {
+            name: "wait_for_otp",
+            arguments: { device_id: deviceBId, since: Date.now(), timeout_seconds: 5 },
+          },
+        }),
+        undefined,
+        scopedMcpToken,
+      ),
+      200,
+    );
+    const result = res.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("不在授权范围内");
+    // Out of scope is an immediate error, not a 5-second wait.
+    expect(Date.now() - startedAt).toBeLessThan(3_000);
+  });
+
   it("denies wait_for_otp without the otp:read permission", async () => {
     const created = await expectStatus(
       await call(
