@@ -1659,10 +1659,17 @@ async function createApiToken(request: Request, env: Env): Promise<Response> {
     return json({ ok: false, error: "请至少选择一项有效权限" }, 400);
   }
 
-  // Parse device_scope (empty array = all devices)
+  // Parse device_scope (empty array = all devices). SEC-01: an invalid
+  // value must be rejected, never silently filtered into [] (all devices).
   let deviceScope: string[] = [];
-  if (Array.isArray(input?.device_scope)) {
-    deviceScope = input.device_scope.filter((d): d is string => typeof d === "string" && d.trim().length > 0);
+  if (input?.device_scope !== undefined) {
+    if (
+      !Array.isArray(input.device_scope) ||
+      input.device_scope.some((d) => typeof d !== "string" || d.trim().length === 0)
+    ) {
+      return json({ ok: false, error: "设备范围格式不正确" }, 400);
+    }
+    deviceScope = input.device_scope.map((d) => (d as string).trim());
   }
 
   // Parse expiry: support expires_in_days (number) or expires_at (timestamp)

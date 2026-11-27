@@ -726,13 +726,17 @@ function renderTokenList(tokens) {
       prefixGroup.innerHTML = `<dt>${escapeHtml(t("api.tokenPrefix"))}</dt><dd><code>${escapeHtml(token.token_prefix)}</code> <span class="subtle">${escapeHtml(t("api.legacyToken"))}</span></dd>`;
     }
 
-    const scopeDesc = !token.device_scope || token.device_scope.length === 0
-      ? t("api.scopeAllShort")
-      : t("api.scopeCount", { n: token.device_scope.length });
+    const scopeDesc = token.device_scope_invalid
+      ? t("api.scopeInvalid")
+      : !token.device_scope || token.device_scope.length === 0
+        ? t("api.scopeAllShort")
+        : t("api.scopeCount", { n: token.device_scope.length });
     const scopeGroup = document.createElement("div");
     scopeGroup.innerHTML = `<dt>${escapeHtml(t("api.deviceScopeLabel"))}</dt><dd>${escapeHtml(scopeDesc)}</dd>`;
 
-    const permsDesc = (token.permissions || []).join(", ") || t("api.none");
+    const permsDesc = token.permissions_invalid
+      ? t("api.scopeInvalid")
+      : (token.permissions || []).join(", ") || t("api.none");
     const permsGroup = document.createElement("div");
     permsGroup.className = "span-2";
     permsGroup.innerHTML = `<dt>${escapeHtml(t("api.permission"))}</dt><dd><code style="font-size: var(--fs-xs);">${escapeHtml(permsDesc)}</code></dd>`;

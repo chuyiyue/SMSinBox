@@ -184,6 +184,11 @@ export interface ApiTokenView {
   token: string | null;
   permissions: string[];
   device_scope: string[]; // empty = all devices
+  // Set only when the stored JSON is damaged (invalid JSON, non-array, or
+  // non-string/blank element): the view falls back to [] but must not be
+  // displayed as "all devices". Absent for healthy records.
+  permissions_invalid?: boolean;
+  device_scope_invalid?: boolean;
   expires_at: number | null;
   disabled_at: number | null;
   revoked_at: number | null;
