@@ -50,6 +50,27 @@ async function expectStatus(response: Response, status: number): Promise<Record<
   return text ? (JSON.parse(text) as Record<string, unknown>) : {};
 }
 
+async function callMcpTool(
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{
+  isError?: boolean;
+  content: Array<{ text: string }>;
+  structuredContent?: unknown;
+}> {
+  const res = await expectStatus(
+    await call(
+      "/mcp",
+      jsonInit({ jsonrpc: "2.0", method: "tools/call", id: 77, params: { name, arguments: args } }),
+      undefined,
+      token,
+    ),
+    200,
+  );
+  return res.result as { isError?: boolean; content: Array<{ text: string }>; structuredContent?: unknown };
+}
+
 function sessionCookie(response: Response): string {
   const raw = response.headers.get("set-cookie") ?? "";
   const match = /smsinbox_session=([^;]+)/.exec(raw);
@@ -650,13 +671,13 @@ describe("MCP Server (/mcp)", () => {
     expect(pingRes.result).toEqual({});
   });
 
-  it("lists all 11 tools on tools/list", async () => {
+  it("lists all 12 tools on tools/list", async () => {
     const toolsRes = await expectStatus(
       await call("/mcp", jsonInit({ jsonrpc: "2.0", method: "tools/list", id: 3 }), undefined, mcpToken),
       200,
     );
     const tools = (toolsRes.result as { tools: Array<{ name: string }> }).tools;
-    expect(tools.length).toBe(11);
+    expect(tools.length).toBe(12);
     const names = tools.map((t) => t.name);
     expect(names).toEqual([
       "list_messages",
@@ -666,6 +687,7 @@ describe("MCP Server (/mcp)", () => {
       "wait_for_otp",
       "search_otp",
       "list_devices",
+      "list_groups",
       "get_device_status",
       "create_device",
       "get_device_push_url",
@@ -687,6 +709,7 @@ describe("MCP Server (/mcp)", () => {
       "wait_for_otp",
       "search_otp",
       "list_devices",
+      "list_groups",
       "get_device_status",
     ]);
   });
@@ -708,6 +731,10 @@ describe("MCP Server (/mcp)", () => {
     expect(tools.find(({ name }) => name === "wait_for_otp")).toMatchObject({
       title: "等待验证码",
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    });
+    expect(tools.find(({ name }) => name === "list_groups")).toMatchObject({
+      title: "分组列表",
+      annotations: { readOnlyHint: true, openWorldHint: false },
     });
   });
 
@@ -1252,6 +1279,124 @@ describe("MCP Server (/mcp)", () => {
     const badResult = bad.result as { isError: boolean; content: Array<{ text: string }> };
     expect(badResult.isError).toBe(true);
     expect(badResult.content[0].text).toContain("ISO 8601");
+  });
+
+  type Page = {
+    total: number;
+    has_more: boolean;
+    next_cursor: string | null;
+    messages?: Array<{ id: string }>;
+    otps?: Array<{ id: string }>;
+  };
+
+  async function walkPages(
+    tool: string,
+    args: Record<string, unknown>,
+    listKey: "messages" | "otps",
+  ): Promise<{ ids: string[]; pages: number; totals: number[] }> {
+    const ids: string[] = [];
+    const totals: number[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    while (pages < 20) {
+      const result = await callMcpTool(mcpToken, tool, { ...args, ...(cursor ? { cursor } : {}) });
+      expect(result.isError).toBeFalsy();
+      const page = result.structuredContent as Page;
+      totals.push(page.total);
+      ids.push(...(page[listKey] ?? []).map((item) => item.id));
+      pages++;
+      if (!page.has_more) {
+        expect(page.next_cursor).toBeNull();
+        break;
+      }
+      expect(typeof page.next_cursor).toBe("string");
+      cursor = page.next_cursor;
+    }
+    return { ids, pages, totals };
+  }
+
+  it("walks every message once with cursors and never duplicates", async () => {
+    const { ids, pages, totals } = await walkPages("list_messages", { limit: 2 }, "messages");
+    expect(pages).toBe(2);
+    expect(totals).toEqual([3, 3]);
+    expect(ids.slice().sort()).toEqual([msgA1Id, msgA2Id, msgB1Id].sort());
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("walks search_messages and search_otp with cursors", async () => {
+    const search = await walkPages("search_messages", { q: "验证码", limit: 1 }, "messages");
+    expect(search.pages).toBe(2);
+    expect(search.totals).toEqual([2, 2]);
+    expect(search.ids.slice().sort()).toEqual([msgA1Id, msgB1Id].sort());
+
+    const otp = await walkPages("search_otp", { limit: 1 }, "otps");
+    expect(otp.pages).toBe(2);
+    expect(otp.totals).toEqual([2, 2]);
+    expect(otp.ids.slice().sort()).toEqual([msgA1Id, msgB1Id].sort());
+    expect(new Set(otp.ids).size).toBe(otp.ids.length);
+  });
+
+  it("still honours explicit offset pagination alongside cursors", async () => {
+    const first = await callMcpTool(mcpToken, "list_messages", { limit: 1, offset: 0 });
+    const second = await callMcpTool(mcpToken, "list_messages", { limit: 1, offset: 1 });
+    const page1 = first.structuredContent as Page;
+    const page2 = second.structuredContent as Page;
+    expect(page1.messages?.length).toBe(1);
+    expect(page2.messages?.length).toBe(1);
+    expect(page1.messages?.[0].id).not.toBe(page2.messages?.[0].id);
+    expect(page1.total).toBe(3);
+    expect(page1.has_more).toBe(true);
+    expect(first.content[0].text).toContain("显示第 1 - 1 条");
+    expect(second.content[0].text).toContain("显示第 2 - 2 条");
+  });
+
+  it("rejects malformed cursors on all paginated tools", async () => {
+    for (const tool of ["list_messages", "search_messages", "search_otp"]) {
+      const result = await callMcpTool(mcpToken, tool, { cursor: "not-a-cursor" });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("cursor");
+    }
+  });
+
+  it("lists device groups with their shape and enforces devices:read", async () => {
+    const created = await expectStatus(
+      await call("/api/v1/device-groups", jsonInit({ name: "MCP Group" }), adminCookie),
+      200,
+    );
+    const groupId = (created.group as { id: string }).id;
+
+    const listed = await callMcpTool(mcpToken, "list_groups", {});
+    expect(listed.isError).toBeFalsy();
+    const groups = listed.structuredContent as Array<{
+      id: string;
+      name: string;
+      sort_order: number;
+      created_at: number;
+      device_count: number;
+    }>;
+    const mine = groups.find((group) => group.id === groupId);
+    expect(mine).toMatchObject({ name: "MCP Group", device_count: 0 });
+    expect(typeof mine?.sort_order).toBe("number");
+    expect(typeof mine?.created_at).toBe("number");
+
+    const noDevices = await expectStatus(
+      await call(
+        "/api/v1/api-tokens",
+        jsonInit({ name: "MCP No Devices Read", permissions: ["messages:read"], device_scope: [] }),
+        adminCookie,
+      ),
+      200,
+    );
+    const noDevicesToken = noDevices.token as string;
+    const denied = await callMcpTool(noDevicesToken, "list_groups", {});
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0].text).toContain("devices:read");
+
+    const list = await expectStatus(
+      await call("/mcp", jsonInit({ jsonrpc: "2.0", method: "tools/list", id: 78 }), undefined, noDevicesToken),
+      200,
+    );
+    expect((list.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name)).not.toContain("list_groups");
   });
 });
 

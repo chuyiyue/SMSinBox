@@ -10,15 +10,17 @@ import {
   getExtMessage,
   getLastMessageTimeForDevice,
   getLatestExtOtp,
+  listDeviceGroups,
   listExtDevices,
   listExtMessages,
   listExtOtp,
   setDeviceGroup,
+  type ExtPageCursor,
 } from "../db";
 import { json } from "../http";
 import { errorText, logError } from "../log";
 import { compileLikeQuery } from "../search";
-import { abortableSleep, SSE_POLL_MS } from "../sse";
+import { abortableSleep, encodeCursor, parseCursor, SSE_POLL_MS } from "../sse";
 import { APP_VERSION } from "../version";
 import {
   deriveDeviceStatus,
@@ -63,6 +65,10 @@ const nullableString = { type: ["string", "null"] };
 const nullableInteger = { type: ["integer", "null"] };
 const timestampInput = { anyOf: [integerSchema, stringSchema] };
 const readOnlyAnnotations = { readOnlyHint: true, openWorldHint: false };
+const cursorInput = {
+  type: "string",
+  description: "分页游标，传入上次返回的 next_cursor 获取下一页；省略则从第一页开始",
+};
 
 function objectSchema(properties: Record<string, JsonSchema>, required = Object.keys(properties)): JsonSchema {
   return { type: "object", properties, required, additionalProperties: false };
@@ -75,8 +81,15 @@ function arraySchema(items: JsonSchema): JsonSchema {
 function paginatedSchema(key: string, item: JsonSchema): JsonSchema {
   // Out-of-scope device filters return only the total and empty results.
   return objectSchema(
-    { total: integerSchema, limit: integerSchema, offset: integerSchema, [key]: arraySchema(item) },
-    ["total", key],
+    {
+      total: integerSchema,
+      limit: integerSchema,
+      offset: integerSchema,
+      [key]: arraySchema(item),
+      next_cursor: nullableString,
+      has_more: { type: "boolean" },
+    },
+    ["total", key, "has_more", "next_cursor"],
   );
 }
 
@@ -140,7 +153,8 @@ const MCP_TOOL_REGISTRY: readonly McpTool[] = [
       type: "object",
       properties: {
         limit: { type: "integer", minimum: 1, maximum: 100, default: 20, description: "Max messages to return" },
-        offset: { type: "integer", minimum: 0, default: 0, description: "Offset for pagination" },
+        cursor: cursorInput,
+        offset: { type: "integer", minimum: 0, default: 0, description: "Offset for pagination (legacy compatibility; prefer cursor)" },
         device_id: { type: "string", description: "Filter by specific device ID" },
         since: { ...timestampInput, description: "Filter messages received at or after this timestamp (Unix seconds or milliseconds, or ISO 8601)" },
         until: { ...timestampInput, description: "Filter messages received at or before this timestamp (Unix seconds or milliseconds, or ISO 8601)" },
@@ -162,7 +176,8 @@ const MCP_TOOL_REGISTRY: readonly McpTool[] = [
         from: { type: "string", description: "Filter by sender phone number or name" },
         device_id: { type: "string", description: "Filter by specific device ID" },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 20, description: "Max messages to return" },
-        offset: { type: "integer", minimum: 0, default: 0, description: "Offset for pagination" },
+        cursor: cursorInput,
+        offset: { type: "integer", minimum: 0, default: 0, description: "Offset for pagination (legacy compatibility; prefer cursor)" },
       },
     },
     outputSchema: messagePageSchema,
@@ -247,7 +262,8 @@ const MCP_TOOL_REGISTRY: readonly McpTool[] = [
         device_id: { type: "string", description: "Filter by specific device ID" },
         from: { type: "string", description: "Filter by sender phone number" },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 20, description: "Max items to return" },
-        offset: { type: "integer", minimum: 0, default: 0, description: "Offset for pagination" },
+        cursor: cursorInput,
+        offset: { type: "integer", minimum: 0, default: 0, description: "Offset for pagination (legacy compatibility; prefer cursor)" },
       },
     },
     outputSchema: paginatedSchema("otps", objectSchema({ id: stringSchema, ...otpProperties })),
@@ -268,6 +284,27 @@ const MCP_TOOL_REGISTRY: readonly McpTool[] = [
     annotations: readOnlyAnnotations,
     permission: "devices:read",
     handler: (_args, env, token) => toolListDevices(env, token),
+  },
+  {
+    name: "list_groups",
+    description: "List device groups with their device counts and display order",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+    outputSchema: arraySchema(
+      objectSchema({
+        id: stringSchema,
+        name: stringSchema,
+        sort_order: integerSchema,
+        created_at: integerSchema,
+        device_count: integerSchema,
+      }),
+    ),
+    title: "分组列表",
+    annotations: readOnlyAnnotations,
+    permission: "devices:read",
+    handler: (_args, env, token) => toolListGroups(env, token),
   },
   {
     name: "get_device_status",
@@ -389,6 +426,40 @@ function invalidTimestamp(field: string): ToolCallResult {
     ],
     isError: true,
   };
+}
+
+// A cursor above every row lets the first cursor page use the same
+// (created_at, id) ordering as later pages, so pages never overlap.
+const TOP_CURSOR: ExtPageCursor = { createdAt: Number.MAX_SAFE_INTEGER, id: "" };
+
+function invalidCursor(): ToolCallResult {
+  return {
+    content: [{ type: "text", text: "参数错误: cursor 无效，需要传入上次返回的 next_cursor" }],
+    isError: true,
+  };
+}
+
+function parsePageCursor(
+  args: Record<string, unknown>,
+): { ok: true; cursor: ExtPageCursor | null; provided: boolean } | { ok: false; result: ToolCallResult } {
+  const raw = args.cursor;
+  if (raw === undefined || raw === null || raw === "") return { ok: true, cursor: null, provided: false };
+  if (typeof raw !== "string") return { ok: false, result: invalidCursor() };
+  const parsed = parseCursor(raw);
+  if (!parsed) return { ok: false, result: invalidCursor() };
+  return { ok: true, cursor: parsed, provided: true };
+}
+
+// Offset stays honoured when the caller passes it explicitly; otherwise the
+// stable cursor ordering is used for both the first and later pages.
+function isOffsetOmitted(value: unknown): boolean {
+  return value === undefined || value === null || value === "";
+}
+
+function nextCursorOf(messages: Array<{ id: string; created_at: number }>, hasMore: boolean): string | null {
+  if (!hasMore || messages.length === 0) return null;
+  const last = messages[messages.length - 1];
+  return encodeCursor({ createdAt: last.created_at, id: last.id });
 }
 
 export async function handleMcp(request: Request, env: Env, _ctx: WaitCtx = { waitUntil() {} }): Promise<Response> {
@@ -564,11 +635,14 @@ async function toolListMessages(
   if (since === "invalid") return invalidTimestamp("since");
   const until = parseTimestamp(args.until);
   if (until === "invalid") return invalidTimestamp("until");
+  const cursorInfo = parsePageCursor(args);
+  if (!cursorInfo.ok) return cursorInfo.result;
+  const useCursor = cursorInfo.provided || isOffsetOmitted(args.offset);
 
   if (deviceId && !deviceInScope(token, deviceId)) {
     return {
       content: [{ type: "text", text: "共 0 条短信（指定设备不在授权范围内）" }],
-      structuredContent: { total: 0, messages: [] },
+      structuredContent: { total: 0, limit, offset, messages: [], next_cursor: null, has_more: false },
     };
   }
 
@@ -584,16 +658,21 @@ async function toolListMessages(
     limit,
     offset,
     contentKey,
+    cursor: useCursor ? (cursorInfo.cursor ?? TOP_CURSOR) : null,
   });
 
   const formattedMessages = result.messages.map(formatExtMessage);
+  const nextCursor = nextCursorOf(result.messages, result.hasMore);
   const lines = [
-    `共 ${result.total} 条短信 (显示第 ${offset + 1} - ${offset + formattedMessages.length} 条):`,
+    useCursor
+      ? `共 ${result.total} 条短信 (本页 ${formattedMessages.length} 条${result.hasMore ? "，还有更多" : ""}):`
+      : `共 ${result.total} 条短信 (显示第 ${offset + 1} - ${offset + formattedMessages.length} 条):`,
     ...formattedMessages.map(
       (m) =>
         `- [${m.id}] 来自 ${m.from} (${iso(m.received_at)}): ${m.content.slice(0, 80)}${m.content.length > 80 ? "…" : ""}${m.code ? ` [验证码: ${m.code}]` : ""}`,
     ),
   ];
+  if (nextCursor) lines.push(`下一页游标: ${nextCursor}`);
 
   return {
     content: [{ type: "text", text: lines.join("\n") }],
@@ -602,6 +681,8 @@ async function toolListMessages(
       limit,
       offset,
       messages: formattedMessages,
+      next_cursor: nextCursor,
+      has_more: result.hasMore,
     },
   };
 }
@@ -616,11 +697,14 @@ async function toolSearchMessages(
   const deviceId = typeof args.device_id === "string" ? args.device_id.trim() : null;
   const limit = parseBoundedNumber(args.limit, 20, 1, 100);
   const offset = parseBoundedNumber(args.offset, 0, 0, 1_000_000);
+  const cursorInfo = parsePageCursor(args);
+  if (!cursorInfo.ok) return cursorInfo.result;
+  const useCursor = cursorInfo.provided || isOffsetOmitted(args.offset);
 
   if (deviceId && !deviceInScope(token, deviceId)) {
     return {
       content: [{ type: "text", text: "共 0 条匹配短信（指定设备不在授权范围内）" }],
-      structuredContent: { total: 0, messages: [] },
+      structuredContent: { total: 0, limit, offset, messages: [], next_cursor: null, has_more: false },
     };
   }
 
@@ -645,16 +729,21 @@ async function toolSearchMessages(
     limit,
     offset,
     contentKey,
+    cursor: useCursor ? (cursorInfo.cursor ?? TOP_CURSOR) : null,
   });
 
   const formattedMessages = result.messages.map(formatExtMessage);
+  const nextCursor = nextCursorOf(result.messages, result.hasMore);
   const lines = [
-    `搜索结果: 共 ${result.total} 条匹配短信 (显示第 ${offset + 1} - ${offset + formattedMessages.length} 条):`,
+    useCursor
+      ? `搜索结果: 共 ${result.total} 条匹配短信 (本页 ${formattedMessages.length} 条${result.hasMore ? "，还有更多" : ""}):`
+      : `搜索结果: 共 ${result.total} 条匹配短信 (显示第 ${offset + 1} - ${offset + formattedMessages.length} 条):`,
     ...formattedMessages.map(
       (m) =>
         `- [${m.id}] 来自 ${m.from} (${iso(m.received_at)}): ${m.content.slice(0, 80)}${m.content.length > 80 ? "…" : ""}${m.code ? ` [验证码: ${m.code}]` : ""}`,
     ),
   ];
+  if (nextCursor) lines.push(`下一页游标: ${nextCursor}`);
 
   return {
     content: [{ type: "text", text: lines.join("\n") }],
@@ -663,6 +752,8 @@ async function toolSearchMessages(
       limit,
       offset,
       messages: formattedMessages,
+      next_cursor: nextCursor,
+      has_more: result.hasMore,
     },
   };
 }
@@ -883,11 +974,14 @@ async function toolSearchOtp(
   const from = typeof args.from === "string" ? args.from.trim() : null;
   const limit = parseBoundedNumber(args.limit, 20, 1, 100);
   const offset = parseBoundedNumber(args.offset, 0, 0, 1_000_000);
+  const cursorInfo = parsePageCursor(args);
+  if (!cursorInfo.ok) return cursorInfo.result;
+  const useCursor = cursorInfo.provided || isOffsetOmitted(args.offset);
 
   if (deviceId && !deviceInScope(token, deviceId)) {
     return {
       content: [{ type: "text", text: "共 0 条验证码（指定设备不在授权范围内）" }],
-      structuredContent: { total: 0, otps: [] },
+      structuredContent: { total: 0, limit, offset, otps: [], next_cursor: null, has_more: false },
     };
   }
 
@@ -902,6 +996,7 @@ async function toolSearchOtp(
     limit,
     offset,
     contentKey,
+    cursor: useCursor ? (cursorInfo.cursor ?? TOP_CURSOR) : null,
   });
 
   const otps = result.messages.map((m) => ({
@@ -916,13 +1011,17 @@ async function toolSearchOtp(
     code_status: m.code ? "recognized" : "none",
   }));
 
+  const nextCursor = nextCursorOf(result.messages, result.hasMore);
   const lines = [
-    `共 ${result.total} 条验证码 (显示第 ${offset + 1} - ${offset + otps.length} 条):`,
+    useCursor
+      ? `共 ${result.total} 条验证码 (本页 ${otps.length} 条${result.hasMore ? "，还有更多" : ""}):`
+      : `共 ${result.total} 条验证码 (显示第 ${offset + 1} - ${offset + otps.length} 条):`,
     ...otps.map(
       (o) =>
         `- 验证码 [${o.code}] 来自 ${o.from} (${iso(o.received_at)}, 设备: ${o.device_name}): ${o.content.slice(0, 60)}`,
     ),
   ];
+  if (nextCursor) lines.push(`下一页游标: ${nextCursor}`);
 
   return {
     content: [{ type: "text", text: lines.join("\n") }],
@@ -931,6 +1030,8 @@ async function toolSearchOtp(
       limit,
       offset,
       otps,
+      next_cursor: nextCursor,
+      has_more: result.hasMore,
     },
   };
 }
@@ -961,6 +1062,23 @@ async function toolListDevices(
   return {
     content: [{ type: "text", text: lines.join("\n") }],
     structuredContent: devices,
+  };
+}
+
+async function toolListGroups(
+  env: Env,
+  token: AuthedToken,
+): Promise<ToolCallResult> {
+  const groups = await listDeviceGroups(env.DB, token.user_id);
+
+  const lines = [
+    `共有 ${groups.length} 个设备分组:`,
+    ...groups.map((g) => `- ${g.name} (ID: ${g.id}, 设备数: ${g.device_count})`),
+  ];
+
+  return {
+    content: [{ type: "text", text: lines.join("\n") }],
+    structuredContent: groups,
   };
 }
 
