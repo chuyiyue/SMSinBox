@@ -1,5 +1,5 @@
 // MCP (Model Context Protocol) Server endpoint at /mcp
-// Implements Streamable HTTP JSON-RPC 2.0 for read-only tools.
+// Implements Streamable HTTP JSON-RPC 2.0 for SMS and device tools.
 // Authenticated with Bearer token, shared with REST external API.
 
 import { resolveContentKey } from "../crypto";
@@ -32,7 +32,87 @@ import { formatExtMessage } from "./ext-api";
 
 type WaitCtx = { waitUntil(promise: Promise<unknown>): void };
 
-const MCP_TOOLS = [
+type JsonSchema = Record<string, unknown>;
+
+interface McpTool {
+  name: string;
+  description: string;
+  inputSchema: JsonSchema;
+  outputSchema: JsonSchema;
+  title: string;
+  annotations: {
+    readOnlyHint: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+    openWorldHint: boolean;
+  };
+  permission: ExtPermission;
+  handler: (
+    args: Record<string, unknown>,
+    env: Env,
+    token: AuthedToken,
+    origin: string,
+  ) => Promise<ToolCallResult>;
+}
+
+const stringSchema = { type: "string" };
+const integerSchema = { type: "integer" };
+const nullableString = { type: ["string", "null"] };
+const nullableInteger = { type: ["integer", "null"] };
+const timestampInput = { anyOf: [integerSchema, stringSchema] };
+const readOnlyAnnotations = { readOnlyHint: true, openWorldHint: false };
+
+function objectSchema(properties: Record<string, JsonSchema>, required = Object.keys(properties)): JsonSchema {
+  return { type: "object", properties, required, additionalProperties: false };
+}
+
+function arraySchema(items: JsonSchema): JsonSchema {
+  return { type: "array", items };
+}
+
+function paginatedSchema(key: string, item: JsonSchema): JsonSchema {
+  // Out-of-scope device filters return only the total and empty results.
+  return objectSchema(
+    { total: integerSchema, limit: integerSchema, offset: integerSchema, [key]: arraySchema(item) },
+    ["total", key],
+  );
+}
+
+const messageSchema = objectSchema({
+  id: stringSchema,
+  device_id: stringSchema,
+  device_name: stringSchema,
+  from: stringSchema,
+  from_number: stringSchema,
+  to: stringSchema,
+  to_number: stringSchema,
+  content: stringSchema,
+  code: nullableString,
+  received_at: integerSchema,
+  created_at: integerSchema,
+});
+const messagePageSchema = paginatedSchema("messages", messageSchema);
+
+const otpProperties = {
+  code: nullableString,
+  from: stringSchema,
+  content: stringSchema,
+  device_id: stringSchema,
+  device_name: stringSchema,
+  received_at: integerSchema,
+  code_source: { enum: ["regex", "workers-ai", null] },
+  code_status: { enum: ["recognized", "none"] },
+};
+
+const deviceProperties = { id: stringSchema, name: stringSchema, platform: stringSchema };
+const deviceStatusProperties = {
+  ...deviceProperties,
+  last_seen_at: nullableInteger,
+  status: { enum: ["online", "offline", "unseen"] },
+};
+const activePush = { const: "active" };
+
+const MCP_TOOL_REGISTRY: readonly McpTool[] = [
   {
     name: "list_messages",
     description: "List recent SMS messages within the authorized device scope (paginated)",
@@ -42,10 +122,15 @@ const MCP_TOOLS = [
         limit: { type: "integer", minimum: 1, maximum: 100, default: 20, description: "Max messages to return" },
         offset: { type: "integer", minimum: 0, default: 0, description: "Offset for pagination" },
         device_id: { type: "string", description: "Filter by specific device ID" },
-        since: { type: "integer", description: "Filter messages received at or after this timestamp (ms)" },
-        until: { type: "integer", description: "Filter messages received at or before this timestamp (ms)" },
+        since: { ...timestampInput, description: "Filter messages received at or after this timestamp (Unix seconds or milliseconds, or ISO 8601)" },
+        until: { ...timestampInput, description: "Filter messages received at or before this timestamp (Unix seconds or milliseconds, or ISO 8601)" },
       },
     },
+    outputSchema: messagePageSchema,
+    title: "短信列表",
+    annotations: readOnlyAnnotations,
+    permission: "messages:read",
+    handler: toolListMessages,
   },
   {
     name: "search_messages",
@@ -60,6 +145,11 @@ const MCP_TOOLS = [
         offset: { type: "integer", minimum: 0, default: 0, description: "Offset for pagination" },
       },
     },
+    outputSchema: messagePageSchema,
+    title: "搜索短信",
+    annotations: readOnlyAnnotations,
+    permission: "messages:read",
+    handler: toolSearchMessages,
   },
   {
     name: "get_message",
@@ -71,6 +161,11 @@ const MCP_TOOLS = [
         id: { type: "string", description: "The UUID of the SMS message" },
       },
     },
+    outputSchema: messageSchema,
+    title: "短信详情",
+    annotations: readOnlyAnnotations,
+    permission: "messages:read",
+    handler: toolGetMessage,
   },
   {
     name: "get_latest_otp",
@@ -80,9 +175,19 @@ const MCP_TOOLS = [
       properties: {
         device_id: { type: "string", description: "Filter by specific device ID" },
         from: { type: "string", description: "Filter by sender phone number" },
-        since: { type: "integer", description: "Only return OTP received at or after this timestamp (ms)" },
+        since: { ...timestampInput, description: "Only return OTP received at or after this timestamp (Unix seconds or milliseconds, or ISO 8601)" },
       },
     },
+    outputSchema: {
+      anyOf: [
+        objectSchema({ ...otpProperties, code: stringSchema, code_status: { const: "recognized" } }),
+        { type: "null" },
+      ],
+    },
+    title: "最新验证码",
+    annotations: readOnlyAnnotations,
+    permission: "otp:read",
+    handler: toolGetLatestOtp,
   },
   {
     name: "search_otp",
@@ -90,14 +195,19 @@ const MCP_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        since: { type: "integer", description: "Filter OTPs received at or after this timestamp (ms)" },
-        until: { type: "integer", description: "Filter OTPs received at or before this timestamp (ms)" },
+        since: { ...timestampInput, description: "Filter OTPs received at or after this timestamp (Unix seconds or milliseconds, or ISO 8601)" },
+        until: { ...timestampInput, description: "Filter OTPs received at or before this timestamp (Unix seconds or milliseconds, or ISO 8601)" },
         device_id: { type: "string", description: "Filter by specific device ID" },
         from: { type: "string", description: "Filter by sender phone number" },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 20, description: "Max items to return" },
         offset: { type: "integer", minimum: 0, default: 0, description: "Offset for pagination" },
       },
     },
+    outputSchema: paginatedSchema("otps", objectSchema({ id: stringSchema, ...otpProperties })),
+    title: "搜索验证码",
+    annotations: readOnlyAnnotations,
+    permission: "otp:read",
+    handler: toolSearchOtp,
   },
   {
     name: "list_devices",
@@ -106,6 +216,11 @@ const MCP_TOOLS = [
       type: "object",
       properties: {},
     },
+    outputSchema: arraySchema(objectSchema({ ...deviceStatusProperties, created_at: integerSchema })),
+    title: "设备列表",
+    annotations: readOnlyAnnotations,
+    permission: "devices:read",
+    handler: (_args, env, token) => toolListDevices(env, token),
   },
   {
     name: "get_device_status",
@@ -117,6 +232,11 @@ const MCP_TOOLS = [
         id: { type: "string", description: "The UUID of the device" },
       },
     },
+    outputSchema: objectSchema({ ...deviceStatusProperties, last_message_at: nullableInteger }),
+    title: "设备状态",
+    annotations: readOnlyAnnotations,
+    permission: "devices:status",
+    handler: toolGetDeviceStatus,
   },
   {
     name: "create_device",
@@ -131,6 +251,23 @@ const MCP_TOOLS = [
         group_id: { type: "string", description: "Optional device group ID owned by the token owner" },
       },
     },
+    outputSchema: objectSchema({
+      device: objectSchema({
+        ...deviceProperties,
+        created_at: integerSchema,
+        last_seen_at: { type: "null" },
+        group_id: nullableString,
+        push: activePush,
+      }),
+      push_url: stringSchema,
+      token: stringSchema,
+      token_type: { const: "Bearer" },
+      token_expires_at: integerSchema,
+    }),
+    title: "创建设备",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    permission: "devices:create",
+    handler: toolCreateDevice,
   },
   {
     name: "get_device_push_url",
@@ -143,6 +280,11 @@ const MCP_TOOLS = [
         id: { type: "string", description: "The UUID of the device" },
       },
     },
+    outputSchema: objectSchema({ id: stringSchema, name: stringSchema, push: activePush, push_url: stringSchema }),
+    title: "查看推送链接",
+    annotations: readOnlyAnnotations,
+    permission: "devices:push",
+    handler: toolGetDevicePushUrl,
   },
   {
     name: "rotate_device_push_url",
@@ -155,6 +297,11 @@ const MCP_TOOLS = [
         id: { type: "string", description: "The UUID of the device" },
       },
     },
+    outputSchema: objectSchema({ id: stringSchema, push: activePush, push_url: stringSchema }),
+    title: "轮换推送链接",
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    permission: "devices:push",
+    handler: toolRotateDevicePushUrl,
   },
 ];
 
@@ -281,7 +428,16 @@ export async function handleMcp(request: Request, env: Env, _ctx: WaitCtx = { wa
       jsonrpc: "2.0",
       id,
       result: {
-        tools: MCP_TOOLS,
+        tools: MCP_TOOL_REGISTRY
+          .filter(({ permission }) => hasPermission(token, permission))
+          .map(({ name, description, inputSchema, outputSchema, title, annotations }) => ({
+            name,
+            description,
+            inputSchema,
+            outputSchema,
+            title,
+            annotations,
+          })),
       },
     });
   }
@@ -294,7 +450,8 @@ export async function handleMcp(request: Request, env: Env, _ctx: WaitCtx = { wa
 
     // Unknown tools are a protocol-level invalid-params error, not a
     // tool result.
-    if (!MCP_TOOLS.some((tool) => tool.name === toolName)) {
+    const tool = MCP_TOOL_REGISTRY.find(({ name }) => name === toolName);
+    if (!tool) {
       return json({
         jsonrpc: "2.0",
         id,
@@ -302,7 +459,7 @@ export async function handleMcp(request: Request, env: Env, _ctx: WaitCtx = { wa
       });
     }
 
-    const callResult = await executeMcpTool(toolName, args, env, token, new URL(request.url).origin);
+    const callResult = await executeMcpTool(tool, args, env, token, new URL(request.url).origin);
     return json({
       jsonrpc: "2.0",
       id,
@@ -327,58 +484,23 @@ interface ToolCallResult {
 }
 
 async function executeMcpTool(
-  toolName: string,
+  tool: McpTool,
   args: Record<string, unknown>,
   env: Env,
   token: AuthedToken,
   origin: string,
 ): Promise<ToolCallResult> {
   try {
-    return await dispatchMcpTool(toolName, args, env, token, origin);
+    if (!hasPermission(token, tool.permission)) return permDenied(tool.permission);
+    return await tool.handler(args, env, token, origin);
   } catch (error) {
     // Internal failures (DB errors etc.) are logged in full but only a
     // generic message reaches the model.
-    logError({ message: "mcp_tool_failed", tool: toolName, error: errorText(error) });
+    logError({ message: "mcp_tool_failed", tool: tool.name, error: errorText(error) });
     return {
       content: [{ type: "text", text: "工具执行失败，请稍后重试" }],
       isError: true,
     };
-  }
-}
-
-async function dispatchMcpTool(
-  toolName: string,
-  args: Record<string, unknown>,
-  env: Env,
-  token: AuthedToken,
-  origin: string,
-): Promise<ToolCallResult> {
-  switch (toolName) {
-    case "list_messages":
-      return toolListMessages(args, env, token);
-    case "search_messages":
-      return toolSearchMessages(args, env, token);
-    case "get_message":
-      return toolGetMessage(args, env, token);
-    case "get_latest_otp":
-      return toolGetLatestOtp(args, env, token);
-    case "search_otp":
-      return toolSearchOtp(args, env, token);
-    case "list_devices":
-      return toolListDevices(env, token);
-    case "get_device_status":
-      return toolGetDeviceStatus(args, env, token);
-    case "create_device":
-      return toolCreateDevice(args, env, token, origin);
-    case "get_device_push_url":
-      return toolGetDevicePushUrl(args, env, token, origin);
-    case "rotate_device_push_url":
-      return toolRotateDevicePushUrl(args, env, token, origin);
-    default:
-      return {
-        content: [{ type: "text", text: `Error: Unknown tool "${toolName}"` }],
-        isError: true,
-      };
   }
 }
 
@@ -387,10 +509,6 @@ async function toolListMessages(
   env: Env,
   token: AuthedToken,
 ): Promise<ToolCallResult> {
-  if (!hasPermission(token, "messages:read")) {
-    return permDenied("messages:read");
-  }
-
   const limit = parseBoundedNumber(args.limit, 20, 1, 100);
   const offset = parseBoundedNumber(args.offset, 0, 0, 1_000_000);
   const deviceId = typeof args.device_id === "string" ? args.device_id.trim() : null;
@@ -445,10 +563,6 @@ async function toolSearchMessages(
   env: Env,
   token: AuthedToken,
 ): Promise<ToolCallResult> {
-  if (!hasPermission(token, "messages:read")) {
-    return permDenied("messages:read");
-  }
-
   const q = typeof args.q === "string" ? args.q.trim() : null;
   const from = typeof args.from === "string" ? args.from.trim() : null;
   const deviceId = typeof args.device_id === "string" ? args.device_id.trim() : null;
@@ -510,10 +624,6 @@ async function toolGetMessage(
   env: Env,
   token: AuthedToken,
 ): Promise<ToolCallResult> {
-  if (!hasPermission(token, "messages:read")) {
-    return permDenied("messages:read");
-  }
-
   const id = typeof args.id === "string" ? args.id.trim() : "";
   if (!id) {
     return {
@@ -553,10 +663,6 @@ async function toolGetLatestOtp(
   env: Env,
   token: AuthedToken,
 ): Promise<ToolCallResult> {
-  if (!hasPermission(token, "otp:read")) {
-    return permDenied("otp:read");
-  }
-
   const deviceId = typeof args.device_id === "string" ? args.device_id.trim() : null;
   const from = typeof args.from === "string" ? args.from.trim() : null;
   const since = parseTimestamp(args.since);
@@ -614,10 +720,6 @@ async function toolSearchOtp(
   env: Env,
   token: AuthedToken,
 ): Promise<ToolCallResult> {
-  if (!hasPermission(token, "otp:read")) {
-    return permDenied("otp:read");
-  }
-
   const since = parseTimestamp(args.since);
   if (since === "invalid") return invalidTimestamp("since");
   const until = parseTimestamp(args.until);
@@ -682,10 +784,6 @@ async function toolListDevices(
   env: Env,
   token: AuthedToken,
 ): Promise<ToolCallResult> {
-  if (!hasPermission(token, "devices:read")) {
-    return permDenied("devices:read");
-  }
-
   const rows = await listExtDevices(env.DB, token.user_id, token.device_scope);
   const now = Date.now();
   const devices = rows.map((d) => ({
@@ -716,10 +814,6 @@ async function toolGetDeviceStatus(
   env: Env,
   token: AuthedToken,
 ): Promise<ToolCallResult> {
-  if (!hasPermission(token, "devices:status")) {
-    return permDenied("devices:status");
-  }
-
   const id = typeof args.id === "string" ? args.id.trim() : "";
   if (!id) {
     return {
@@ -768,10 +862,6 @@ async function toolCreateDevice(
   token: AuthedToken,
   origin: string,
 ): Promise<ToolCallResult> {
-  if (!hasPermission(token, "devices:create")) {
-    return permDenied("devices:create");
-  }
-
   // Same normalization as the REST endpoint; validation itself is the
   // shared console one inside createDeviceForUser.
   const body: Record<string, unknown> = { name: args.name };
@@ -840,10 +930,6 @@ async function toolGetDevicePushUrl(
   token: AuthedToken,
   origin: string,
 ): Promise<ToolCallResult> {
-  if (!hasPermission(token, "devices:push")) {
-    return permDenied("devices:push");
-  }
-
   const id = typeof args.id === "string" ? args.id.trim() : "";
   if (!id) {
     return {
@@ -892,10 +978,6 @@ async function toolRotateDevicePushUrl(
   token: AuthedToken,
   origin: string,
 ): Promise<ToolCallResult> {
-  if (!hasPermission(token, "devices:push")) {
-    return permDenied("devices:push");
-  }
-
   const id = typeof args.id === "string" ? args.id.trim() : "";
   if (!id) {
     return {

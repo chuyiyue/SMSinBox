@@ -586,7 +586,7 @@ describe("MCP Server (/mcp)", () => {
         "/api/v1/api-tokens",
         jsonInit({
           name: "MCP Full Token",
-          permissions: ["messages:read", "otp:read", "devices:read", "devices:status"],
+          permissions: ["messages:read", "otp:read", "devices:read", "devices:status", "devices:create", "devices:push"],
           device_scope: [],
         }),
         adminCookie,
@@ -670,6 +670,39 @@ describe("MCP Server (/mcp)", () => {
       "get_device_push_url",
       "rotate_device_push_url",
     ]);
+  });
+
+  it("lists only the tools permitted by a partial token", async () => {
+    const { result } = await expectStatus(
+      await call("/mcp", jsonInit({ jsonrpc: "2.0", method: "tools/list", id: 3 }), undefined, scopedMcpToken),
+      200,
+    );
+    const { tools } = result as { tools: Array<{ name: string }> };
+    expect(tools.map(({ name }) => name)).toEqual([
+      "list_messages",
+      "search_messages",
+      "get_message",
+      "get_latest_otp",
+      "search_otp",
+      "list_devices",
+      "get_device_status",
+    ]);
+  });
+
+  it("advertises Chinese titles and tool annotations", async () => {
+    const { result } = await expectStatus(
+      await call("/mcp", jsonInit({ jsonrpc: "2.0", method: "tools/list", id: 3 }), undefined, mcpToken),
+      200,
+    );
+    const { tools } = result as { tools: Array<{ name: string }> };
+    expect(tools.find(({ name }) => name === "list_messages")).toMatchObject({
+      title: "短信列表",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    });
+    expect(tools.find(({ name }) => name === "rotate_device_push_url")).toMatchObject({
+      title: "轮换推送链接",
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    });
   });
 
   it("calls list_messages and get_message within scope", async () => {
@@ -1281,12 +1314,16 @@ describe("External device management (REST + MCP)", () => {
 
   it("denies the MCP management tools without their permissions", async () => {
     const createDenied = await mcpCall(readToken, "create_device", { name: "Nope" });
-    expect(createDenied.isError).toBe(true);
-    expect(createDenied.content[0]?.text).toContain("devices:create");
+    expect(createDenied).toEqual({
+      content: [{ type: "text", text: "权限不足: 该工具需要 devices:create 权限" }],
+      isError: true,
+    });
 
     const pushDenied = await mcpCall(createToken, "get_device_push_url", { id: createdDeviceId });
-    expect(pushDenied.isError).toBe(true);
-    expect(pushDenied.content[0]?.text).toContain("devices:push");
+    expect(pushDenied).toEqual({
+      content: [{ type: "text", text: "权限不足: 该工具需要 devices:push 权限" }],
+      isError: true,
+    });
   });
 
   it("creates and rotates through the MCP tools, mirroring REST", async () => {
