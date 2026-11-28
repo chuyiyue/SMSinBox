@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Miniflare } from "miniflare";
 import { sha256Hex } from "../src/auth";
+import { touchApiTokenLastUsed } from "../src/db";
 import { seedAdmin } from "./seed-admin";
 import worker from "../src/index";
 import { APP_VERSION } from "../src/version";
@@ -470,6 +471,134 @@ describe("External REST API (/api/ext/v1)", () => {
 
     await expectStatus(await call("/api/ext/v1/health", {}, undefined, token), 200);
     expect(await readLastUsedAt()).toBe(firstUsedAt);
+  });
+
+  describe("token last_used_at atomic conditional update (BUG-03)", () => {
+    async function createToken(name: string): Promise<{ token: string; id: string }> {
+      const created = await expectStatus(
+        await call(
+          "/api/v1/api-tokens",
+          jsonInit({ name, permissions: ["devices:read"], device_scope: [] }),
+          adminCookie,
+        ),
+        200,
+      );
+      return { token: created.token as string, id: (created.record as { id: string }).id };
+    }
+
+    async function readLastUsedAt(tokenId: string): Promise<number | null> {
+      const row = await env.DB.prepare("SELECT last_used_at FROM api_tokens WHERE id = ?")
+        .bind(tokenId)
+        .first<{ last_used_at: number | null }>();
+      return row?.last_used_at ?? null;
+    }
+
+    async function setLastUsedAt(tokenId: string, value: number | null): Promise<void> {
+      await env.DB.prepare("UPDATE api_tokens SET last_used_at = ? WHERE id = ?").bind(value, tokenId).run();
+    }
+
+    it("writes last_used_at once on first use when it is NULL", async () => {
+      const { id } = await createToken("BUG03 First Use");
+      expect(await readLastUsedAt(id)).toBeNull();
+      const now = Date.now();
+      expect(await touchApiTokenLastUsed(env.DB, id, now)).toBe(true);
+      expect(await readLastUsedAt(id)).toBe(now);
+    });
+
+    it("does not rewrite before 60 seconds have elapsed", async () => {
+      const { id } = await createToken("BUG03 Under Interval");
+      const base = Date.now();
+      await setLastUsedAt(id, base);
+      expect(await touchApiTokenLastUsed(env.DB, id, base + 59_999)).toBe(false);
+      expect(await readLastUsedAt(id)).toBe(base);
+    });
+
+    it("matches the original strict-greater boundary at exactly 60 seconds", async () => {
+      const { id } = await createToken("BUG03 Exact Boundary");
+      const base = Date.now();
+      await setLastUsedAt(id, base);
+      // Application layer used `now - stored > 60_000`, so exactly 60s is not stale.
+      expect(await touchApiTokenLastUsed(env.DB, id, base + 60_000)).toBe(false);
+      expect(await readLastUsedAt(id)).toBe(base);
+      // One millisecond past the boundary is stale and updates.
+      expect(await touchApiTokenLastUsed(env.DB, id, base + 60_001)).toBe(true);
+      expect(await readLastUsedAt(id)).toBe(base + 60_001);
+    });
+
+    it("updates after more than 60 seconds have elapsed", async () => {
+      const { id } = await createToken("BUG03 Over Interval");
+      const base = Date.now();
+      await setLastUsedAt(id, base);
+      expect(await touchApiTokenLastUsed(env.DB, id, base + 600_000)).toBe(true);
+      expect(await readLastUsedAt(id)).toBe(base + 600_000);
+    });
+
+    it("performs at most one row update across 20 concurrent touches in the same window", async () => {
+      const { id } = await createToken("BUG03 Concurrent");
+      await setLastUsedAt(id, null);
+      const now = Date.now();
+      const outcomes = await Promise.all(
+        Array.from({ length: 20 }, () => touchApiTokenLastUsed(env.DB, id, now)),
+      );
+      expect(outcomes.filter(Boolean)).toHaveLength(1);
+      expect(await readLastUsedAt(id)).toBe(now);
+    });
+
+    it("does not let an older request that finishes later move the timestamp backwards", async () => {
+      const { id } = await createToken("BUG03 No Rewind");
+      const newer = Date.now();
+      await setLastUsedAt(id, newer);
+      const older = newer - 90_000;
+      expect(await touchApiTokenLastUsed(env.DB, id, older)).toBe(false);
+      expect(await readLastUsedAt(id)).toBe(newer);
+    });
+
+    it("throttles different tokens independently", async () => {
+      const first = await createToken("BUG03 Independent A");
+      const second = await createToken("BUG03 Independent B");
+      const now = Date.now();
+      await setLastUsedAt(first.id, now);
+      await setLastUsedAt(second.id, null);
+      expect(await touchApiTokenLastUsed(env.DB, second.id, now)).toBe(true);
+      expect(await touchApiTokenLastUsed(env.DB, first.id, now)).toBe(false);
+      expect(await readLastUsedAt(first.id)).toBe(now);
+      expect(await readLastUsedAt(second.id)).toBe(now);
+    });
+
+    it("keeps auth behavior for invalid, expired and revoked tokens without touching last_used_at", async () => {
+      const invalid = await call("/api/ext/v1/health", {}, undefined, "smsx_invalid_token_xyz");
+      expect(invalid.status).toBe(401);
+      expect(((await invalid.json()) as { error: { code: string } }).error.code).toBe("TOKEN_INVALID");
+
+      const expired = await createToken("BUG03 Expired");
+      await env.DB.prepare("UPDATE api_tokens SET expires_at = ? WHERE id = ?")
+        .bind(Date.now() - 1_000, expired.id)
+        .run();
+      const expiredRes = await call("/api/ext/v1/health", {}, undefined, expired.token);
+      expect(expiredRes.status).toBe(401);
+      expect(((await expiredRes.json()) as { error: { code: string } }).error.code).toBe("TOKEN_EXPIRED");
+      expect(await readLastUsedAt(expired.id)).toBeNull();
+
+      const revoked = await createToken("BUG03 Revoked");
+      await expectStatus(await call(`/api/v1/api-tokens/${revoked.id}/revoke`, { method: "POST" }, adminCookie), 200);
+      const revokedRes = await call("/api/ext/v1/health", {}, undefined, revoked.token);
+      expect(revokedRes.status).toBe(401);
+      expect(((await revokedRes.json()) as { error: { code: string } }).error.code).toBe("TOKEN_REVOKED");
+      expect(await readLastUsedAt(revoked.id)).toBeNull();
+    });
+
+    it("leaves REST permission enforcement and /me response structure unchanged", async () => {
+      const { token } = await createToken("BUG03 Permissions");
+      const forbidden = await call("/api/ext/v1/messages", {}, undefined, token);
+      expect(forbidden.status).toBe(403);
+      expect(((await forbidden.json()) as { error: { code: string } }).error.code).toBe("PERMISSION_DENIED");
+
+      const me = await expectStatus(await call("/api/ext/v1/me", {}, undefined, token), 200);
+      expect(me).toMatchObject({
+        ok: true,
+        data: { name: "BUG03 Permissions", permissions: ["devices:read"], device_scope: [] },
+      });
+    });
   });
 
   it("serves OpenAPI 3.0 specification without authentication", async () => {

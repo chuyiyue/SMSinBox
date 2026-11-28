@@ -3,6 +3,7 @@
 
 import { readBearer, sha256Hex } from "../auth";
 import {
+  API_TOKEN_LAST_USED_UPDATE_INTERVAL_MS,
   consumeRateLimit,
   findApiTokenByHash,
   touchApiTokenLastUsed,
@@ -43,7 +44,7 @@ export interface AuthedToken {
 export const EXT_RATE_LIMIT = 120;
 
 /** Minimum interval between last_used_at writes for an external API token. */
-export const EXT_LAST_USED_UPDATE_INTERVAL_MS = 60_000;
+export const EXT_LAST_USED_UPDATE_INTERVAL_MS = API_TOKEN_LAST_USED_UPDATE_INTERVAL_MS;
 
 /**
  * Threshold for determining whether a device is considered "online".
