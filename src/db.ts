@@ -181,6 +181,16 @@ export async function writeSchemaMeta(db: D1Database, key: string, value: string
     .run();
 }
 
+const NOTIFY_OUTBOX_RECOVERY_KEY = "notify_outbox_recovery";
+
+export async function readNotifyOutboxRecovery(db: D1Database): Promise<boolean> {
+  return (await readSchemaMeta(db, NOTIFY_OUTBOX_RECOVERY_KEY)) === "1";
+}
+
+export async function setNotifyOutboxRecovery(db: D1Database, enabled: boolean): Promise<void> {
+  await writeSchemaMeta(db, NOTIFY_OUTBOX_RECOVERY_KEY, enabled ? "1" : "0");
+}
+
 export async function deleteSchemaMeta(db: D1Database, key: string): Promise<void> {
   await db.prepare("DELETE FROM schema_meta WHERE key = ?").bind(key).run();
 }
@@ -1494,15 +1504,30 @@ export function messageRetentionCutoff(now: number, retention: string): number {
   return now - retentionDays(retention) * 24 * 60 * 60 * 1000;
 }
 
-export async function purgeExpired(db: D1Database, now: number, retention: string): Promise<void> {
+const LAST_CLEANUP_KEY = "last_cleanup_at";
+const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+export async function purgeExpired(db: D1Database, now: number, retention: string): Promise<boolean> {
+  const dueBefore = now - CLEANUP_INTERVAL_MS;
+  const lastCleanup = await readSchemaMeta(db, LAST_CLEANUP_KEY);
+  if (lastCleanup !== null && Number(lastCleanup) > dueBefore) return false;
+
   const days = retentionDays(retention);
   const messageCutoff = messageRetentionCutoff(now, retention);
-  const rateCutoff = now - 2 * 24 * 60 * 60 * 1000;
-  const messages = await db.prepare("DELETE FROM messages WHERE created_at < ?").bind(messageCutoff).run();
-  const pushLogs = await db.prepare("DELETE FROM push_logs WHERE created_at < ?").bind(messageCutoff).run();
-  const sessions = await db.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now).run();
-  const rates = await db.prepare("DELETE FROM rate_limits WHERE window_start < ?").bind(rateCutoff).run();
-  const tickets = await db.prepare("DELETE FROM totp_tickets WHERE expires_at < ?").bind(now).run();
+  const rateCutoff = now - 2 * CLEANUP_INTERVAL_MS;
+  // Recheck inside the atomic batch in case another tick already cleaned up.
+  const due = "NOT EXISTS (SELECT 1 FROM schema_meta WHERE key = ? AND CAST(value AS INTEGER) > ?)";
+  const [messages, pushLogs, sessions, rates, tickets, marker] = await db.batch([
+    db.prepare(`DELETE FROM messages WHERE created_at < ? AND ${due}`).bind(messageCutoff, LAST_CLEANUP_KEY, dueBefore),
+    db.prepare(`DELETE FROM push_logs WHERE created_at < ? AND ${due}`).bind(messageCutoff, LAST_CLEANUP_KEY, dueBefore),
+    db.prepare(`DELETE FROM sessions WHERE expires_at < ? AND ${due}`).bind(now, LAST_CLEANUP_KEY, dueBefore),
+    db.prepare(`DELETE FROM rate_limits WHERE window_start < ? AND ${due}`).bind(rateCutoff, LAST_CLEANUP_KEY, dueBefore),
+    db.prepare(`DELETE FROM totp_tickets WHERE expires_at < ? AND ${due}`).bind(now, LAST_CLEANUP_KEY, dueBefore),
+    db.prepare(`INSERT INTO schema_meta (key, value) SELECT ?, ? WHERE ${due}
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+      .bind(LAST_CLEANUP_KEY, String(now), LAST_CLEANUP_KEY, dueBefore),
+  ]);
+  if (marker.meta.changes === 0) return false;
   logInfo({
     message: "retention_complete",
     retention_days: days,
@@ -1512,6 +1537,7 @@ export async function purgeExpired(db: D1Database, now: number, retention: strin
     rate_limits: rates.meta.changes,
     totp_tickets: tickets.meta.changes,
   });
+  return true;
 }
 
 async function revealRows(rows: MessageRecord[], key: ContentKey): Promise<MessageView[]> {

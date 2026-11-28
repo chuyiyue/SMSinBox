@@ -63,6 +63,8 @@ let revokeOthers;
 let translateState;
 let translateError;
 let translateToggle;
+let recoveryToggle;
+let recoveryError;
 let factVersion;
 let factDevices;
 let factSessions;
@@ -125,6 +127,9 @@ function startView() {
   translateState = document.querySelector("#translate-state");
   translateError = document.querySelector("#translate-error");
   translateToggle = document.querySelector("#translate-toggle");
+  recoveryToggle = document.querySelector("#recovery-toggle");
+  recoveryError = document.querySelector("#recovery-error");
+  recoveryToggle?.addEventListener("click", toggleRecovery);
   factVersion = document.querySelector("#fact-version");
   factDevices = document.querySelector("#fact-devices");
   factSessions = document.querySelector("#fact-sessions");
@@ -331,6 +336,7 @@ async function boot(token) {
   if (token !== viewToken) return;
   paintAccount();
   paintTranslate();
+  paintRecovery();
   await Promise.all([loadSessions(), loadDeviceCount(), loadSystemInfo()]);
 }
 
@@ -782,6 +788,40 @@ async function toggleTranslate() {
     toast(t("users.translateSaveRetry"), { tone: "danger" });
   } finally {
     translateToggle.disabled = false;
+  }
+}
+
+function paintRecovery() {
+  if (!recoveryToggle) return;
+  const enabled = me?.notify_outbox_recovery === true;
+  const key = enabled ? "users.recoveryDisable" : "users.recoveryEnable";
+  recoveryToggle.setAttribute("data-i18n", key);
+  recoveryToggle.textContent = t(key);
+  recoveryToggle.className = enabled ? "secondary" : "primary";
+  recoveryToggle.disabled = false;
+}
+
+async function toggleRecovery() {
+  const next = me?.notify_outbox_recovery !== true;
+  recoveryToggle.disabled = true;
+  showRaw(recoveryError, "");
+  try {
+    const { response, data } = await api("/api/v1/me/preferences", {
+      method: "PATCH",
+      body: JSON.stringify({ notify_outbox_recovery: next }),
+    });
+    if (!response.ok) {
+      showKeyed(recoveryError, "users.recoverySaveFailed");
+      return;
+    }
+    me = { ...me, notify_outbox_recovery: data.notify_outbox_recovery };
+    noteMe({ notify_outbox_recovery: data.notify_outbox_recovery });
+    paintRecovery();
+    toast(t(next ? "users.recoveryEnabled" : "users.recoveryDisabled"));
+  } catch (error) {
+    if (!isUnauthorized(error)) showKeyed(recoveryError, "users.recoverySaveFailed");
+  } finally {
+    recoveryToggle.disabled = false;
   }
 }
 

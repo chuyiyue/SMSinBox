@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, beforeEach, afterEach, expect, it, vi } from "vitest";
 import { bytesToBase64Url, sha256Hex } from "../src/auth";
-import { setNotifyChannelEnabled } from "../src/db";
+import { setNotifyChannelEnabled, setNotifyOutboxRecovery, writeSchemaMeta } from "../src/db";
 import worker from "../src/index";
 import { dispatchNotifications } from "../src/notify-outbox";
 
@@ -36,7 +36,8 @@ function send(overrides: Partial<Env> = {}, keepJobs = true) {
   }), env(overrides), ctx(keepJobs));
 }
 
-async function cron(overrides: Partial<Env> = {}) {
+async function cron(overrides: Partial<Env> = {}, recovery = true) {
+  if (recovery) await setNotifyOutboxRecovery(db, true);
   await worker.scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now() } as ScheduledController, env(overrides), ctx(true));
   await Promise.all(jobs);
 }
@@ -150,6 +151,31 @@ it("returns success and sends immediately when the presence update fails", async
   }
 });
 
+it.each([false, true])("runs daily cleanup with recovery off (explicit setting: %s)", async (explicit) => {
+  const fetch = mockFetch(async () => new Response(null, { status: 503 }));
+  if (explicit) await setNotifyOutboxRecovery(db, false);
+  expect((await send()).status).toBe(200);
+  await Promise.all(jobs);
+  expect(await task()).toMatchObject({ status: "pending", attempts: 1 });
+  const insertExpiredRate = (key: string) =>
+    sql("INSERT INTO rate_limits (token_hash, window_start, count) VALUES (?, ?, 1)")
+      .bind(key, NOW - 3 * 86_400_000).run();
+  const expiredRates = () => sql("SELECT count(*) AS n FROM rate_limits WHERE token_hash LIKE 'expired-%'").first("n");
+  await insertExpiredRate("expired-first");
+  vi.mocked(Date.now).mockReturnValue(NOW + 300_000);
+  await cron({}, false);
+  expect(await expiredRates()).toBe(0);
+  await insertExpiredRate("expired-second");
+  vi.mocked(Date.now).mockReturnValue(NOW + 600_000);
+  await cron({}, false);
+  expect(await expiredRates()).toBe(1);
+  vi.mocked(Date.now).mockReturnValue(NOW + 300_000 + 86_400_000);
+  await cron({}, false);
+  expect(await expiredRates()).toBe(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(await task()).toMatchObject({ status: "pending", attempts: 1 });
+});
+
 it("recovers on Cron when the Worker stops after commit and captures only channels enabled at receipt", async () => {
   const fetch = mockFetch();
   await channel("disabled", 0);
@@ -230,7 +256,11 @@ it.each(["delete-message", "disable-channel", "delete-channel", "retention"])("s
     await setNotifyChannelEnabled(db, "user", "a", false);
     await setNotifyChannelEnabled(db, "user", "a", true);
   }
-  if (reason === "retention") vi.mocked(Date.now).mockReturnValue(NOW + 91 * 86_400_000);
+  if (reason === "retention") {
+    const now = NOW + 91 * 86_400_000;
+    vi.mocked(Date.now).mockReturnValue(now);
+    await writeSchemaMeta(db, "last_cleanup_at", String(now));
+  }
   await cron();
   expect(fetch).not.toHaveBeenCalled();
   if (reason.startsWith("delete")) expect(await task()).toBeNull();

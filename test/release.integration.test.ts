@@ -1828,7 +1828,7 @@ describe("release storage edges", () => {
     ]);
 
     const ctx = executionContext();
-    await worker.scheduled({ scheduledTime: now, cron: "0 0 * * *" } as ScheduledController, env, ctx);
+    await worker.scheduled({ scheduledTime: now, cron: "*/5 * * * *" } as ScheduledController, env, ctx);
     await ctx.drain();
 
     expect(await countOf("SELECT COUNT(*) AS total FROM messages WHERE id = ?", [String(old.id)])).toBe(0);
@@ -1924,7 +1924,7 @@ describe("release storage edges", () => {
     const me = await expectStatus(await call("/api/v1/me", {}, cookie), 200);
     expect(me.user).toMatchObject({ username: ADMIN_USERNAME, locale: "zh-CN" });
     const authMe = await expectStatus(await call("/api/v1/auth/me", {}, cookie), 200);
-    expect(authMe.user).toMatchObject({ locale: "zh-CN" });
+    expect(authMe.user).toMatchObject({ locale: "zh-CN", notify_outbox_recovery: false });
 
     const preference = (body: unknown) =>
       call(
@@ -1941,6 +1941,15 @@ describe("release storage edges", () => {
       expect((await preference({ locale: bad })).status).toBe(400);
     }
     expect((await preference({})).status).toBe(400);
+    expect((await preference({ locale: "en", notify_outbox_recovery: "1" })).status).toBe(400);
+    for (const enabled of [true, false]) {
+      const updated = await expectStatus(await preference({ notify_outbox_recovery: enabled }), 200);
+      expect(updated).toEqual({ ok: true, notify_outbox_recovery: enabled });
+      expect(await env.DB.prepare("SELECT value FROM schema_meta WHERE key = 'notify_outbox_recovery'").first("value"))
+        .toBe(enabled ? "1" : "0");
+      const saved = await expectStatus(await call("/api/v1/auth/me", {}, cookie), 200);
+      expect(saved.user).toMatchObject({ locale: "zh-CN", notify_outbox_recovery: enabled });
+    }
 
     const english = await expectStatus(await preference({ locale: "en" }), 200);
     expect(english).toEqual({ ok: true, locale: "en" });

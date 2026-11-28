@@ -35,6 +35,8 @@ import {
   findUserRecordById,
   getMessage,
   getProfileUsername,
+  readNotifyOutboxRecovery,
+  setNotifyOutboxRecovery,
   insertApiToken,
   insertDevice,
   insertMessage,
@@ -470,6 +472,7 @@ async function me(request: Request, env: Env): Promise<Response> {
       profile_username: profileUsername,
       ...extras,
       translate_enabled: user.translate_enabled === 1,
+      notify_outbox_recovery: await readNotifyOutboxRecovery(env.DB),
       locale: user.locale === "en" ? "en" : "zh-CN",
     },
   });
@@ -482,36 +485,49 @@ async function updatePreferences(request: Request, env: Env): Promise<Response> 
   if (!body.ok) return body.response;
   const parsed = readPreferences(body.value);
   if ("error" in parsed) return json({ ok: false, error: parsed.error }, 400);
-  const response: { ok: true; translate_enabled?: boolean; locale?: "zh-CN" | "en" } = { ok: true };
-  if (parsed.translateEnabled !== undefined) {
-    await setUserTranslateEnabled(env.DB, user.id, parsed.translateEnabled);
-    response.translate_enabled = parsed.translateEnabled;
-    logInfo({ message: "translate_pref_updated", user_id: user.id, translate_enabled: parsed.translateEnabled });
+  const response: { ok: true } & Preferences = { ok: true };
+  if (parsed.translate_enabled !== undefined) {
+    await setUserTranslateEnabled(env.DB, user.id, parsed.translate_enabled);
+    response.translate_enabled = parsed.translate_enabled;
+    logInfo({ message: "translate_pref_updated", user_id: user.id, translate_enabled: parsed.translate_enabled });
   }
   if (parsed.locale !== undefined) {
     await setUserLocale(env.DB, user.id, parsed.locale);
     response.locale = parsed.locale;
     logInfo({ message: "locale_pref_updated", user_id: user.id, locale: parsed.locale });
   }
+  if (parsed.notify_outbox_recovery !== undefined) {
+    await setNotifyOutboxRecovery(env.DB, parsed.notify_outbox_recovery);
+    response.notify_outbox_recovery = parsed.notify_outbox_recovery;
+  }
   return json(response);
 }
 
-function readPreferences(
-  value: unknown,
-): { translateEnabled?: boolean; locale?: "zh-CN" | "en" } | { error: string } {
+type Preferences = {
+  translate_enabled?: boolean;
+  locale?: "zh-CN" | "en";
+  notify_outbox_recovery?: boolean;
+};
+
+function readPreferences(value: unknown): Preferences | { error: string } {
   if (!value || typeof value !== "object" || Array.isArray(value)) return { error: "参数无效" };
   const body = value as Record<string, unknown>;
   const hasTranslate = Object.prototype.hasOwnProperty.call(body, "translate_enabled");
   const hasLocale = Object.prototype.hasOwnProperty.call(body, "locale");
-  if (!hasTranslate && !hasLocale) return { error: "参数无效" };
-  const parsed: { translateEnabled?: boolean; locale?: "zh-CN" | "en" } = {};
+  const hasRecovery = Object.prototype.hasOwnProperty.call(body, "notify_outbox_recovery");
+  if (!hasTranslate && !hasLocale && !hasRecovery) return { error: "参数无效" };
+  const parsed: Preferences = {};
   if (hasTranslate) {
     if (typeof body.translate_enabled !== "boolean") return { error: "参数无效" };
-    parsed.translateEnabled = body.translate_enabled;
+    parsed.translate_enabled = body.translate_enabled;
   }
   if (hasLocale) {
     if (body.locale !== "zh-CN" && body.locale !== "en") return { error: "参数无效" };
     parsed.locale = body.locale;
+  }
+  if (hasRecovery) {
+    if (typeof body.notify_outbox_recovery !== "boolean") return { error: "参数无效" };
+    parsed.notify_outbox_recovery = body.notify_outbox_recovery;
   }
   return parsed;
 }
