@@ -24,6 +24,8 @@ import type {
 export const RATE_LIMIT_PER_MINUTE = 60;
 export const MAX_DEVICES = 50;
 export const ENCRYPTED_SEARCH_LIMIT = 500;
+/** Minimum interval between last_used_at writes for an external API token. */
+export const API_TOKEN_LAST_USED_UPDATE_INTERVAL_MS = 60_000;
 
 const MESSAGE_COLUMNS = `m.id, m.device_id, d.name AS device_name, m.from_number, m.to_number,
               m.content, m.code, m.code_source, m.raw_payload, m.received_at, m.created_at, m.encrypted,
@@ -1673,10 +1675,18 @@ export async function deleteApiToken(db: D1Database, userId: string, tokenId: st
   return (result.meta.changes ?? 0) > 0;
 }
 
-export async function touchApiTokenLastUsed(db: D1Database, tokenId: string, lastUsedAt: number): Promise<void> {
-  // We update last_used_at on every request. This causes one DB write per request
-  // but is acceptable for external API usage (not on the hot ingest path).
-  await db.prepare("UPDATE api_tokens SET last_used_at = ? WHERE id = ?").bind(lastUsedAt, tokenId).run();
+export async function touchApiTokenLastUsed(db: D1Database, tokenId: string, lastUsedAt: number): Promise<boolean> {
+  // The staleness check and the write happen in a single conditional UPDATE so
+  // concurrent requests cannot both pass an application-level check and race to
+  // overwrite each other. The predicate matches the caller's strict ">" throttle
+  // (last_used_at < now - interval) and keeps timestamps monotonic: once a newer
+  // value is written, requests carrying an older threshold no longer match.
+  const staleBefore = lastUsedAt - API_TOKEN_LAST_USED_UPDATE_INTERVAL_MS;
+  const result = await db
+    .prepare("UPDATE api_tokens SET last_used_at = ?1 WHERE id = ?2 AND (last_used_at IS NULL OR last_used_at < ?3)")
+    .bind(lastUsedAt, tokenId, staleBefore)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
 }
 
 // External API queries with device_scope filtering at SQL level.
