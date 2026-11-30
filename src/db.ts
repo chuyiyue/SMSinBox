@@ -132,6 +132,7 @@ export const AVATAR_DATA_KEY = "avatar_data";
 // "1" means message content must be encrypted. Once set it is never cleared by
 // message cleanup, device deletion, or preference writes.
 export const CONTENT_ENCRYPTION_REQUIRED_KEY = "content_encryption_required";
+export const DEDUP_STATE_KEY = "message_dedup_keys";
 
 // The one admin may set a display-only username (a nickname). It lives in
 // schema_meta, never on the users row: the login stays password-only and the
@@ -1251,10 +1252,18 @@ export async function findMessageByHash(
     .first<{ id: string; code: string | null; encrypted: number }>();
 }
 
-// Returns false when the row was not written because protection was enabled
-// concurrently: the plaintext insert re-checks the marker atomically at write
-// time instead of trusting the state read before encryption. An encrypted row
-// (encrypted = 1) is always allowed. A unique content_hash still throws.
+export interface MessageDedupWrite {
+  marker: string | null;
+  hash: string | null;
+  version: number | null;
+  clientId: string | null;
+  bucketHashes: string[];
+  legacyHash: string | null;
+}
+
+// The insert checks both protection markers and matching bucket fingerprints
+// atomically. A false result means the caller should look for a concurrent
+// winner before reporting that a protection marker changed.
 export async function insertMessage(
   db: D1Database,
   message: {
@@ -1273,18 +1282,28 @@ export async function insertMessage(
     translatedContent: string | null;
     sourceLang: string | null;
   },
+  dedup?: MessageDedupWrite,
 ): Promise<boolean> {
   const result = await db
     .prepare(
       `INSERT INTO messages (
          id, device_id, from_number, to_number, content, content_hash, code, code_source, raw_payload,
          received_at, created_at, encrypted, translated_content, source_lang
+         ${dedup ? ", dedup_hash_v2, dedup_key_version, client_message_id" : ""}
        )
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE ? = 1
-          OR NOT EXISTS (
+         ${dedup ? ", ?, ?, ?" : ""}
+       WHERE (? = 1 OR NOT EXISTS (
             SELECT 1 FROM schema_meta WHERE key = ? AND value = '1'
-          )`,
+          ))
+       AND (SELECT value FROM schema_meta WHERE key = ?) IS ?
+       ${dedup ? `AND NOT EXISTS (
+           SELECT 1 FROM messages
+           WHERE client_message_id IS NULL AND dedup_hash_v2 IN (SELECT value FROM json_each(?))
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM messages WHERE content_hash = ? AND dedup_hash_v2 IS NULL
+         )` : ""}`,
     )
     .bind(
       message.id,
@@ -1301,8 +1320,12 @@ export async function insertMessage(
       message.encrypted,
       message.translatedContent,
       message.sourceLang,
+      ...(dedup ? [dedup.hash, dedup.version, dedup.clientId] : []),
       message.encrypted,
       CONTENT_ENCRYPTION_REQUIRED_KEY,
+      DEDUP_STATE_KEY,
+      dedup?.marker ?? null,
+      ...(dedup ? [JSON.stringify(dedup.bucketHashes), dedup.legacyHash] : []),
     )
     .run();
   return (result.meta.changes ?? 0) > 0;

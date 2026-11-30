@@ -10,7 +10,7 @@ import {
   sha256Hex,
   verifyPassword,
 } from "../auth";
-import { ENCRYPTION_KEY_MISSING_ERROR, guardContentWrite } from "../content-guard";
+import { guardContentWrite } from "../content-guard";
 import { decryptString, ENCRYPTED_PREFIX, resolveContentKey, revealCode, sealMessage, sealString } from "../crypto";
 import {
   accountPasswordLimited,
@@ -28,7 +28,6 @@ import {
   deleteUserSessions,
   deleteUserTotpTickets,
   findDeviceForUser,
-  findMessageByHash,
   findNotifyChannel,
   findOwnedDevice,
   findTotpUser,
@@ -42,7 +41,6 @@ import {
   listPushLogs,
   updateNotifyChannelConfig,
   updateNotifyChannelNote,
-  isUniqueViolation,
   countPinnedDevices,
   createDeviceGroup,
   deleteDeviceGroup,
@@ -84,7 +82,8 @@ import {
   updateApiTokenRevoked,
   updatePasswordHash,
 } from "../db";
-import { dedupHash } from "../dedup";
+import { DEDUP_UNAVAILABLE, resolveDedupKeys } from "../dedup-keys";
+import { findDedupMatch, isDedupConstraint, planMessageDedup } from "../message-dedup";
 import { recognizeCode } from "../code-recognition";
 import { clientAddress, json, readCookie, readLimitedBytes, rejectsSensitiveWrite } from "../http";
 import { errorText, logError, logInfo } from "../log";
@@ -1200,9 +1199,18 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
   const nonce = crypto.randomUUID().slice(0, 8);
   const content = buildTestSms(nonce);
   const from = "SMSinBox";
+  const keys = await resolveDedupKeys(env, contentKey);
+  if (keys.state === "unavailable") return json({ ok: false, error: DEDUP_UNAVAILABLE }, 503);
+  const plan = await planMessageDedup(keys, { deviceId: device.id, from, content, receivedAt: now });
+  const findDuplicate = async (): Promise<Response | null> => {
+    const existing = await findDedupMatch(env.DB, plan, device.id, contentKey, keys);
+    if (!existing || existing === "conflict") return null;
+    const revealed = await revealCode(contentKey, existing.code, existing.encrypted === 1);
+    await touchDevice(env.DB, device.id, now);
+    return json({ ok: true, id: existing.id, code: revealed, duplicate: true });
+  };
   const recognized = await recognizeCode(env, content);
   const code = recognized.code;
-  const contentHash = await dedupHash({ deviceId: device.id, from, content, receivedAt: now });
   const sealed = await sealMessage(contentKey, {
     content,
     code,
@@ -1226,7 +1234,7 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
       from,
       to: "",
       content: sealed.content,
-      contentHash,
+      contentHash: plan.contentHash,
       code: sealed.code,
       codeSource: recognized.source,
       rawPayload: sealed.rawPayload,
@@ -1235,18 +1243,19 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
       encrypted: sealed.encrypted,
       translatedContent: sealed.translatedContent,
       sourceLang: null,
-    });
+    }, plan.write);
   } catch (error) {
-    if (!isUniqueViolation(error)) throw error;
-    const existing = await findMessageByHash(env.DB, contentHash);
-    if (!existing) throw error;
-    const revealed = await revealCode(contentKey, existing.code, existing.encrypted === 1);
-    await touchDevice(env.DB, device.id, now);
-    return json({ ok: true, id: existing.id, code: revealed, duplicate: true });
+    if (!isDedupConstraint(error, plan)) throw error;
+    const raced = await findDuplicate();
+    if (raced) return raced;
+    throw error;
   }
-  // Protection turned on between the guard read and this write: refuse instead
-  // of reporting a success for a row that was not stored.
-  if (!stored) return json({ ok: false, error: ENCRYPTION_KEY_MISSING_ERROR }, 503);
+  if (!stored) {
+    const raced = await findDuplicate();
+    if (raced) return raced;
+    const currentGuard = await guardContentWrite(env.DB, contentKey, env.CONTENT_ENCRYPTION_REQUIRED);
+    return json({ ok: false, error: currentGuard.ok ? DEDUP_UNAVAILABLE : currentGuard.error }, 503);
+  }
 
   await touchDevice(env.DB, device.id, now);
   logInfo({
