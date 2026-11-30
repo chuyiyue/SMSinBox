@@ -1,6 +1,6 @@
 import { dispatchNotifications } from "./notify-outbox";
 import { backfillDedupBatch } from "./dedup-backfill";
-import { purgeExpired } from "./db";
+import { purgeExpired, readNotifyOutboxRecovery } from "./db";
 import { json } from "./http";
 import { errorText, logError, logInfo } from "./log";
 import { handleApi } from "./routes/api";
@@ -63,18 +63,18 @@ export default {
     }
   },
   async scheduled(controller, env, ctx): Promise<void> {
-    if (controller.cron !== "0 0 * * *") {
-      ctx.waitUntil(dispatchNotifications(env).catch(() => logError({ message: "notify_outbox_recovery_failed" })));
-      return;
-    }
-    ctx.waitUntil(backfillDedupBatch(env).catch(() => logError({ message: "dedup_backfill_failed" })));
-    ctx.waitUntil(
-      purgeExpired(env.DB, Date.now(), env.RETENTION_DAYS).catch((error: unknown) => {
-        logError({
-          message: "retention_failed",
-          error: errorText(error),
+    ctx.waitUntil((async () => {
+      const cleaned = await purgeExpired(env.DB, controller.scheduledTime, env.RETENTION_DAYS)
+        .catch((error: unknown) => {
+          logError({ message: "retention_failed", error: errorText(error) });
+          return false;
         });
-      }),
-    );
+      if (cleaned) {
+        await backfillDedupBatch(env).catch(() => logError({ message: "dedup_backfill_failed" }));
+      }
+    })());
+    ctx.waitUntil((async () => {
+      if (await readNotifyOutboxRecovery(env.DB)) await dispatchNotifications(env);
+    })().catch(() => logError({ message: "notify_outbox_recovery_failed" })));
   },
 } satisfies ExportedHandler<Env>;

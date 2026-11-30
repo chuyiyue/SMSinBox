@@ -158,6 +158,14 @@
                 </div>
                 </div>
                 <div class="account-pair">
+                <div class="feature-item stack">
+                  <h3 data-i18n="users.recoveryTitle">通知恢复</h3>
+                  <p class="subtle" data-i18n="users.recoveryHint">开启后，每 5 分钟检查待发送的短信通知，并重试已到期的任务</p>
+                  <p id="recovery-error" class="callout danger" hidden></p>
+                  <div class="actions">
+                    <button id="recovery-toggle" class="secondary" type="button" disabled data-i18n="users.recoveryEnable">开启通知恢复</button>
+                  </div>
+                </div>
                 <div class="feature-item stack" id="pwa-setting">
                   <h3 data-i18n="users.pwaTitle">安装应用</h3>
                   <p class="subtle" data-i18n="users.pwaHint">把 SMSinBox 加到主屏幕</p>
