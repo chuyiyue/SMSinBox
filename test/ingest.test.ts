@@ -343,6 +343,12 @@ function createDb() {
             );
             return { meta: { changes: dropRates((hash) => hashes.has(hash)) } };
           }
+          if (sql.startsWith("UPDATE devices SET token_version = token_version + 1")) {
+            const device = state.devices.find((row) => row.id === args[0] && row.user_id === args[1]);
+            if (!device) return { meta: { changes: 0 } };
+            device.token_version += 1;
+            return { meta: { changes: 1 } };
+          }
           if (sql.includes("DELETE FROM devices") && sql.includes("id = ? AND user_id = ?")) {
             const before = state.devices.length;
             state.devices = state.devices.filter((device) => !(device.id === args[0] && device.user_id === args[1]));
@@ -1120,7 +1126,10 @@ describe("push ingest", () => {
     expect(created.token.startsWith("eyJ")).toBe(true);
     expect(created.token.split(".")).toHaveLength(3);
     expect(created.token_type).toBe("Bearer");
-    expect(created.token_expires_at).toBeGreaterThan(NOW);
+    const payload = created.token.split(".")[1]!;
+    const { iat, exp } = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    expect(exp - iat).toBe(90 * 24 * 60 * 60);
+    expect(created.token_expires_at).toBe(exp * 1000);
     expect(created.push_url).toMatch(/^https:\/\/sms\.example\/api\/v1\/ingest\/[0-9a-f]{32}$/);
     expect(created.device).toMatchObject({ push: "active", platform: "android" });
     const secret = created.push_url.split("/").pop() ?? "";
@@ -1162,8 +1171,12 @@ describe("push ingest", () => {
     expect(revoked.status).toBe(401);
     expect(await revoked.json()).toEqual({ ok: false, error: "设备 token 无效" });
 
-    harness.state.devices[0]!.token_version = 0;
-    harness.state.devices = [];
+    const device = harness.state.devices[0]!;
+    device.token_version = 0;
+    const removal = await handleApi(authed(`/api/v1/devices/${created.device.id}`, "DELETE"), envFor(harness.db));
+    expect(removal.status).toBe(200);
+    expect(device.token_version).toBe(1);
+    expect(harness.state.devices).toHaveLength(0);
     const deleted = await handleSms(
       smsRequest(created.token, smsBody("验证码 333333")),
       envFor(harness.db),
@@ -1171,7 +1184,7 @@ describe("push ingest", () => {
     );
     expect(deleted.status).toBe(401);
     expect(await deleted.json()).toEqual({ ok: false, error: "设备 token 无效" });
-    expect(harness.state.messages).toHaveLength(1);
+    expect(harness.state.messages).toHaveLength(0);
   });
 
   it("stores through the push URL and still accepts the old bearer", async () => {

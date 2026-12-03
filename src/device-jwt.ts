@@ -14,7 +14,7 @@
 import { base64UrlToBytes, bytesToBase64Url, equalBytes, sha256Hex } from "./auth";
 import { readSchemaMeta, writeSchemaMeta } from "./db";
 
-export const DEVICE_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60;
+export const DEVICE_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
 const JWT_ALG = "HS256";
 const JWT_AUDIENCE = "smsinbox-device";
 const HEADER = bytesToBase64Url(new TextEncoder().encode(JSON.stringify({ alg: JWT_ALG, typ: "JWT" })));
