@@ -821,10 +821,24 @@ function publicHttpsUrl(value: string): URL | null {
   return url;
 }
 
+// Hostnames the IP-literal checks cannot see. Loopback and mDNS names are not
+// public webhook targets. The cloud names are instance-metadata services;
+// their link-local or carrier-grade addresses are rejected by isPublicIpv4 /
+// isPublicIpv6. Azure, Alibaba, Huawei, and Oracle metadata endpoints are
+// IP-only, so they are not listed here. Trailing dots are stripped because
+// the URL parser keeps them and an exact match would miss.
+const BLOCKED_HOST_NAMES = new Set([
+  "localhost",
+  "metadata.google.internal",
+  "metadata.google.com",
+  "metadata.tencentyun.com",
+  "instance-data",
+  "instance-data.ec2.internal",
+]);
+
 function isBlockedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
-  if (host === "metadata.google.internal" || host === "metadata.google.com") return true;
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (BLOCKED_HOST_NAMES.has(host) || host.endsWith(".localhost") || host.endsWith(".local")) return true;
   if (/^\d+$/.test(host)) return true;
   if (host.includes(":")) return !isPublicIpv6(host);
   if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return !isPublicIpv4(host);
