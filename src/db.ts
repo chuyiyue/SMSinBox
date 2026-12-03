@@ -1585,7 +1585,7 @@ export async function insertApiToken(
     tokenEnc?: string | null;
     permissions: string; // JSON
     deviceScope: string; // JSON
-    expiresAt: number | null;
+    expiresAt: number;
     createdAt: number;
   },
 ): Promise<void> {

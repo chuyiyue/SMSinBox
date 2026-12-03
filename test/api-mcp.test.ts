@@ -247,6 +247,30 @@ describe("Admin API Token Management (/api/v1/api-tokens)", () => {
     expect(noPerms.ok).toBe(false);
   });
 
+  it("requires an explicit device scope and a valid future expiry", async () => {
+    const base = { name: "Required token fields", permissions: ["messages:read"] };
+    const invalid = [
+      { expires_in_days: 30 },
+      { device_scope: [] },
+      { device_scope: [], expires_at: null },
+      { device_scope: [], expires_at: 1 },
+      { device_scope: [], expires_in_days: 0 },
+      { device_scope: [], expires_in_days: 1e-12 },
+      { device_scope: [], expires_in_days: Number.MAX_VALUE },
+    ];
+    for (const fields of invalid) {
+      const response = await call("/api/v1/api-tokens", jsonInit({ ...base, ...fields }), adminCookie);
+      await expectStatus(response, 400);
+    }
+
+    const expiresAt = Date.now() + 86_400_000;
+    const response = await call("/api/v1/api-tokens", jsonInit({
+      ...base, device_scope: [deviceAId], expires_at: expiresAt,
+    }), adminCookie);
+    const created = await expectStatus(response, 200);
+    expect(created.record).toMatchObject({ device_scope: [deviceAId], expires_at: expiresAt });
+  });
+
   it("creates, lists, disables, enables, revokes, and deletes a token", async () => {
     // 1. Create token
     const created = await expectStatus(
@@ -381,6 +405,7 @@ describe("External REST API (/api/ext/v1)", () => {
           name: "Full Token",
           permissions: ["messages:read", "otp:read", "devices:read", "devices:status"],
           device_scope: [],
+          expires_in_days: 30,
         }),
         adminCookie,
       ),
@@ -396,6 +421,7 @@ describe("External REST API (/api/ext/v1)", () => {
           name: "Scoped Device A Token",
           permissions: ["messages:read", "otp:read", "devices:read", "devices:status"],
           device_scope: [deviceAId],
+          expires_in_days: 30,
         }),
         adminCookie,
       ),
@@ -411,6 +437,7 @@ describe("External REST API (/api/ext/v1)", () => {
           name: "No Messages Token",
           permissions: ["devices:read"],
           device_scope: [],
+          expires_in_days: 30,
         }),
         adminCookie,
       ),
@@ -450,6 +477,7 @@ describe("External REST API (/api/ext/v1)", () => {
           name: "Last Used Throttle Token",
           permissions: ["devices:read"],
           device_scope: [],
+          expires_in_days: 30,
         }),
         adminCookie,
       ),
@@ -478,7 +506,7 @@ describe("External REST API (/api/ext/v1)", () => {
       const created = await expectStatus(
         await call(
           "/api/v1/api-tokens",
-          jsonInit({ name, permissions: ["devices:read"], device_scope: [] }),
+          jsonInit({ name, permissions: ["devices:read"], device_scope: [], expires_in_days: 30 }),
           adminCookie,
         ),
         200,
@@ -738,6 +766,7 @@ describe("MCP Server (/mcp)", () => {
           name: "MCP Full Token",
           permissions: ["messages:read", "otp:read", "devices:read", "devices:status", "devices:create", "devices:push"],
           device_scope: [],
+          expires_in_days: 30,
         }),
         adminCookie,
       ),
@@ -752,6 +781,7 @@ describe("MCP Server (/mcp)", () => {
           name: "MCP Scoped Token",
           permissions: ["messages:read", "otp:read", "devices:read", "devices:status"],
           device_scope: [deviceAId],
+          expires_in_days: 30,
         }),
         adminCookie,
       ),
@@ -1101,7 +1131,7 @@ describe("MCP Server (/mcp)", () => {
     const created = await expectStatus(
       await call(
         "/api/v1/api-tokens",
-        jsonInit({ name: "MCP Wait No OTP", permissions: ["messages:read"], device_scope: [] }),
+        jsonInit({ name: "MCP Wait No OTP", permissions: ["messages:read"], device_scope: [], expires_in_days: 30 }),
         adminCookie,
       ),
       200,
@@ -1132,7 +1162,7 @@ describe("MCP Server (/mcp)", () => {
     const created = await expectStatus(
       await call(
         "/api/v1/api-tokens",
-        jsonInit({ name: "MCP Wait Rate Token", permissions: ["otp:read"], device_scope: [] }),
+        jsonInit({ name: "MCP Wait Rate Token", permissions: ["otp:read"], device_scope: [], expires_in_days: 30 }),
         adminCookie,
       ),
       200,
@@ -1225,6 +1255,7 @@ describe("MCP Server (/mcp)", () => {
           name: "MCP Only Messages",
           permissions: ["messages:read"],
           device_scope: [],
+          expires_in_days: 30,
         }),
         adminCookie,
       ),
@@ -1511,7 +1542,7 @@ describe("MCP Server (/mcp)", () => {
     const noDevices = await expectStatus(
       await call(
         "/api/v1/api-tokens",
-        jsonInit({ name: "MCP No Devices Read", permissions: ["messages:read"], device_scope: [] }),
+        jsonInit({ name: "MCP No Devices Read", permissions: ["messages:read"], device_scope: [], expires_in_days: 30 }),
         adminCookie,
       ),
       200,
@@ -1546,7 +1577,7 @@ describe("External device management (REST + MCP)", () => {
 
   async function makeToken(name: string, permissions: string[], deviceScope: string[]): Promise<string> {
     const res = await expectStatus(
-      await call("/api/v1/api-tokens", jsonInit({ name, permissions, device_scope: deviceScope }), adminCookie),
+      await call("/api/v1/api-tokens", jsonInit({ name, permissions, device_scope: deviceScope, expires_in_days: 30 }), adminCookie),
       200,
     );
     return res.token as string;
@@ -1897,6 +1928,7 @@ describe("SEC-01 strict scope parsing", () => {
           name: "SEC-01 All Devices",
           permissions: ["messages:read", "otp:read", "devices:read", "devices:status"],
           device_scope: [],
+          expires_in_days: 30,
         }),
         adminCookie,
       ),
@@ -1923,6 +1955,7 @@ describe("SEC-01 strict scope parsing", () => {
           name: "SEC-01 Scoped A",
           permissions: ["messages:read", "otp:read", "devices:read", "devices:status"],
           device_scope: [deviceAId],
+          expires_in_days: 30,
         }),
         adminCookie,
       ),
@@ -2015,7 +2048,7 @@ describe("SEC-01 strict scope parsing", () => {
       const res = await expectStatus(
         await call(
           "/api/v1/api-tokens",
-          jsonInit({ name: `SEC-01 bad ${label}`, permissions: ["messages:read"], device_scope: scope }),
+          jsonInit({ name: `SEC-01 bad ${label}`, permissions: ["messages:read"], device_scope: scope, expires_in_days: 30 }),
           adminCookie,
         ),
         400,
@@ -2026,22 +2059,12 @@ describe("SEC-01 strict scope parsing", () => {
     const scoped = await expectStatus(
       await call(
         "/api/v1/api-tokens",
-        jsonInit({ name: "SEC-01 valid scope", permissions: ["messages:read"], device_scope: [deviceAId] }),
+        jsonInit({ name: "SEC-01 valid scope", permissions: ["messages:read"], device_scope: [deviceAId], expires_in_days: 30 }),
         adminCookie,
       ),
       200,
     );
     expect((scoped.record as { device_scope: string[] }).device_scope).toEqual([deviceAId]);
-
-    const omitted = await expectStatus(
-      await call(
-        "/api/v1/api-tokens",
-        jsonInit({ name: "SEC-01 omitted scope", permissions: ["messages:read"] }),
-        adminCookie,
-      ),
-      200,
-    );
-    expect((omitted.record as { device_scope: string[] }).device_scope).toEqual([]);
   });
 
   it("flags damaged records in the admin list instead of showing all devices", async () => {
