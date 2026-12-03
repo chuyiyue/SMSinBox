@@ -6,7 +6,8 @@
   "compatibility_date": "2026-10-30",
   "compatibility_flags": ["nodejs_compat"],
   "upload_source_maps": true,
-  "workers_dev": true,
+  // Off so the deployment is not also published on a workers.dev origin.
+  "workers_dev": false,
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
