@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { handleApi } from "../src/routes/api";
 import {
@@ -338,6 +339,56 @@ describe("notification text and config", () => {
     expect(webhook.ok).toBe(true);
     if (webhook.ok) expect(webhook.config).toEqual({ url: "https://example.com/hook?token=abc123" });
     expect(parseChannelInput({ kind: "webhook", url: "ftp://example.com/hook" }).ok).toBe(false);
+  });
+
+  it("keeps the hostname denylist and rejects the names IP checks cannot see", () => {
+    const blocked = [
+      "https://localhost/hook",
+      "https://foo.localhost/hook",
+      "https://printer.local/hook",
+      "https://metadata.google.internal./computeMetadata/v1/",
+      "https://METADATA.GOOGLE.COM/",
+      "https://metadata.tencentyun.com/latest/meta-data/",
+      "https://instance-data.ec2.internal/latest/meta-data/",
+      "http://instance-data/latest/meta-data/",
+      "https://kubernetes.default.svc.cluster.local/",
+    ];
+    for (const url of blocked) {
+      expect(parseChannelInput({ kind: "webhook", url }).ok, url).toBe(false);
+    }
+    for (const url of [
+      "https://example.com/hook",
+      "https://metadata.example.com/hook",
+      "https://hooks.slack.com/services/T/B/x",
+      "http://example.com/hook",
+    ]) {
+      expect(parseChannelInput({ kind: "webhook", url }).ok, url).toBe(true);
+    }
+    expect(parseChannelInput({
+      kind: "email",
+      to: "you@example.com",
+      from: "sms@example.com",
+      smtp_host: "instance-data.ec2.internal",
+      smtp_username: "sms",
+      smtp_password: "secret",
+    }).ok).toBe(false);
+
+    const names = [
+      "localhost",
+      "metadata.google.internal",
+      "metadata.google.com",
+      "metadata.tencentyun.com",
+      "instance-data",
+      "instance-data.ec2.internal",
+    ];
+    const server = readFileSync("src/notify.ts", "utf8");
+    const client = readFileSync("public/notify.js", "utf8");
+    for (const name of names) {
+      expect(server, name).toContain(`"${name}"`);
+      expect(client, name).toContain(`"${name}"`);
+    }
+    expect(server).toContain('.endsWith(".local")');
+    expect(client).toContain('.endsWith(".local")');
   });
 
   it("masks secrets but keeps the address that the user needs to recognize", () => {
