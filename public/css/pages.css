@@ -344,6 +344,20 @@
    container's wrapping: one long unbroken URL would otherwise stretch
    the card past the viewport instead of wrapping inside it. */
 .preview a, .content a { overflow-wrap: anywhere; }
+/* Parsed destination of an auto-linked SMS URL. Outside the anchor so the
+   clickable text stays the original URL, and visible before hover or click. */
+.link-host {
+  margin-inline-start: 0.35em;
+  padding: 0 0.3em;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  user-select: none;
+  vertical-align: 0.05em;
+}
 
 /* Body cards in the detail drawer: translation first, then the original.
    Panel-style frame (border / radius / padding) sized for the drawer. */
