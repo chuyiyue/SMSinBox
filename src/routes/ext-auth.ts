@@ -64,9 +64,13 @@ export function deriveDeviceStatus(lastSeenAt: number | null, now = Date.now()):
 /**
  * Authenticate an incoming request using Bearer token.
  * Returns AuthedToken on success, or a Response (error) on failure.
- * Also rate-limits (120/min per token) and updates last_used_at on success.
+ * Rate-limits by default (120/min per token) and updates last_used_at on success.
  */
-export async function requireExtToken(request: Request, env: Env): Promise<AuthedToken | Response> {
+export async function requireExtToken(
+  request: Request,
+  env: Env,
+  { skipRateLimit = false }: { skipRateLimit?: boolean } = {},
+): Promise<AuthedToken | Response> {
   const authHeader = request.headers.get("Authorization");
   const plaintext = readBearer(authHeader);
   if (!plaintext) {
@@ -110,11 +114,13 @@ export async function requireExtToken(request: Request, env: Env): Promise<Authe
     (EXT_PERMISSIONS as readonly string[]).includes(p),
   );
 
-  // Rate limit by token hash, prefixed with "ext:" to avoid collisions with device tokens
-  const rateLimitKey = `ext:${tokenHash}`;
-  const count = await consumeRateLimit(env.DB, rateLimitKey, Date.now());
-  if (count > EXT_RATE_LIMIT) {
-    return extError(429, "RATE_LIMITED", "Too many requests, please slow down");
+  if (!skipRateLimit) {
+    // Rate limit by token hash, prefixed with "ext:" to avoid collisions with device tokens
+    const rateLimitKey = `ext:${tokenHash}`;
+    const count = await consumeRateLimit(env.DB, rateLimitKey, Date.now());
+    if (count > EXT_RATE_LIMIT) {
+      return extError(429, "RATE_LIMITED", "Too many requests, please slow down");
+    }
   }
 
   // Refresh last_used_at at most once per interval to avoid a DB write on
