@@ -5,7 +5,7 @@
 | Secret 名称 | 用途 |
 | --- | --- |
 | `CLOUDFLARE_API_TOKEN` | Wrangler 部署和应用 D1 迁移；令牌需要 Workers 和 D1 编辑权限。 |
-| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账号 ID：`df9099b08aefcec67ce14c18f00c7b52`。 |
+| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账号 ID，例如 `<cloudflare-account-id>`。在 Cloudflare 控制台的账号概览里复制，不要把真实值写进仓库。 |
 | `GH_CLIENT_ID` | GitHub OAuth App 的 Client ID。 |
 | `GH_CLIENT_SECRET` | GitHub OAuth App 的 Client Secret。 |
 | `AI_MODEL` | 统一 AI 模型名：翻译兜底与验证码识别共用这一个模型。部署时同步为同名 Worker secret，代码读到就用它；不设置时用代码内置默认值 `@cf/google/gemma-4-26b-a4b-it`。 |
@@ -14,17 +14,13 @@
 
 GitHub 登录不使用 `ADMIN_USERNAME`。能登录的只有系统设置里绑定的数字 GitHub ID；GitHub 登录仍然跳过两步验证。两个 `GH_` 机密缺一则 GitHub 登录关闭。
 
-GitHub OAuth App 的回调地址应为：
+GitHub OAuth App 的回调地址应为部署站点的 origin 加上固定路径，例如：
 
 ```text
-https://smsinbox.lokfu.workers.dev/api/v1/auth/github/callback
+https://<your-domain>/api/v1/auth/github/callback
 ```
 
-如果登录使用自定义域名 `sms.1791147.xyz`，回调地址应改为该域名对应的 origin：
-
-```text
-https://sms.1791147.xyz/api/v1/auth/github/callback
-```
+如果登录同时走 `*.workers.dev` 和自定义域名，两边都要配成各自 origin 的这条路径。回调地址必须和实际打开登录页的 origin 一致。
 
 部署工作流在推送到 `main` 或手动触发时运行：安装依赖、测试、将已设置的 OAuth secrets 同步到 Worker，再应用远程 D1 迁移并部署。部署之后，若 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD` 两个仓库机密都非空，流水线先把它们写成同名 Worker secret，再执行 `npm run sync-admin`，按「唯一一行」规则把用户名和密码哈希写入管理员行。任一为空则整段跳过，不报错，也不覆盖已有 Worker secret 或管理员行。OAuth 与 `AI_MODEL` 对应的 repository secret 为空或未设置时，工作流同样跳过该项，不会用空值覆盖已有 Worker secret。Cloudflare API token 和账号 ID 则必须配置，Wrangler 才能连接 Cloudflare。
 
