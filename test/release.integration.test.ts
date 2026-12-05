@@ -1591,42 +1591,52 @@ describe("two-factor login", () => {
       .bind(ADMIN_USERNAME)
       .first<{ id: string }>();
     const userId = String(user?.id);
-    const windowStart = Math.floor(Date.now() / TOTP_FAILURE_WINDOW_MS) * TOTP_FAILURE_WINDOW_MS;
-    await runSql(env.DB, "DELETE FROM rate_limits WHERE token_hash = ?", [`totp-login:${userId}`]);
-    await runSql(
-      env.DB,
-      "INSERT INTO rate_limits (token_hash, window_start, count) VALUES (?, ?, ?)",
-      [`totp-login:${userId}`, windowStart, TOTP_FAILURE_LIMIT + 1],
-    );
+    const accountKey = `totp-login:${userId}`;
+    await runSql(env.DB, "DELETE FROM rate_limits WHERE token_hash = ?", [accountKey]);
     await resetReplayGuard();
-    const good = await codeFor(state.secret);
+    const now = Math.floor(Date.now() / TOTP_FAILURE_WINDOW_MS) * TOTP_FAILURE_WINDOW_MS + 60_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const good = await codeFor(state.secret);
+      // Rotate before reaching the five-failure ticket limit.
+      let failures = 0;
+      while (failures < TOTP_FAILURE_LIMIT) {
+        const { ticket } = await challenge();
+        for (let attempt = 0; attempt < 4 && failures < TOTP_FAILURE_LIMIT; attempt += 1) {
+          failures += 1;
+          const response = await call("/api/v1/auth/totp/verify", jsonInit({ ticket, code: "wrong" }));
+          expect(response.status).toBe(failures === TOTP_FAILURE_LIMIT ? 429 : 401);
+        }
+      }
 
-    const locked = await call(
-      "/api/v1/auth/login",
-      jsonInit({ username: ADMIN_USERNAME, password: ADMIN_PASSWORD }),
-    );
-    expect(locked.headers.get("set-cookie")).toBeNull();
-    expect((await expectStatus(locked, 429)).error).toContain("尝试过多");
-    expect(await countOf("SELECT COUNT(*) AS total FROM totp_tickets")).toBe(0);
+      const locked = await call(
+        "/api/v1/auth/login",
+        jsonInit({ username: ADMIN_USERNAME, password: ADMIN_PASSWORD }),
+      );
+      expect(locked.headers.get("set-cookie")).toBeNull();
+      expect((await expectStatus(locked, 429)).error).toContain("尝试过多");
+      expect(await countOf("SELECT COUNT(*) AS total FROM totp_tickets")).toBe(0);
 
-    const ticket = `tot_${"b".repeat(43)}`;
-    const now = Date.now();
-    await runSql(
-      env.DB,
-      "INSERT INTO totp_tickets (id, user_id, expires_at, attempts, created_at) VALUES (?, ?, ?, 0, ?)",
-      [await sha256Hex(ticket), userId, now + 60_000, now],
-    );
-    const bypass = await call("/api/v1/auth/totp/verify", jsonInit({ ticket, code: good }));
-    expect((await expectStatus(bypass, 429)).error).toContain("尝试过多");
-    const counter = await env.DB.prepare("SELECT totp_last_counter FROM users WHERE id = ?")
-      .bind(userId)
-      .first<{ totp_last_counter: number | null }>();
-    expect(counter?.totp_last_counter).toBeNull();
+      const ticket = `tot_${"b".repeat(43)}`;
+      await runSql(
+        env.DB,
+        "INSERT INTO totp_tickets (id, user_id, expires_at, attempts, created_at) VALUES (?, ?, ?, 0, ?)",
+        [await sha256Hex(ticket), userId, now + 60_000, now],
+      );
+      const bypass = await call("/api/v1/auth/totp/verify", jsonInit({ ticket, code: good }));
+      expect((await expectStatus(bypass, 429)).error).toContain("尝试过多");
+      const counter = await env.DB.prepare("SELECT totp_last_counter FROM users WHERE id = ?")
+        .bind(userId)
+        .first<{ totp_last_counter: number | null }>();
+      expect(counter?.totp_last_counter).toBeNull();
 
-    await runSql(env.DB, "DELETE FROM rate_limits WHERE token_hash = ?", [`totp-login:${userId}`]);
-    const fresh = await challenge();
-    const verified = await call("/api/v1/auth/totp/verify", jsonInit({ ticket: fresh.ticket, code: good }));
-    await expectStatus(verified, 200);
+      await runSql(env.DB, "DELETE FROM rate_limits WHERE token_hash = ?", [accountKey]);
+      const fresh = await challenge();
+      const verified = await call("/api/v1/auth/totp/verify", jsonInit({ ticket: fresh.ticket, code: good }));
+      await expectStatus(verified, 200);
+    } finally {
+      clock.mockRestore();
+    }
   }, 20_000);
 
   it("throttles password guesses before turning two-factor off", async () => {

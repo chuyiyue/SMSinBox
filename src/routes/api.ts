@@ -1677,25 +1677,22 @@ async function createApiToken(request: Request, env: Env): Promise<Response> {
     return json({ ok: false, error: "请至少选择一项有效权限" }, 400);
   }
 
-  // Parse device_scope (empty array = all devices). SEC-01: an invalid
-  // value must be rejected, never silently filtered into [] (all devices).
-  let deviceScope: string[] = [];
-  if (input?.device_scope !== undefined) {
-    if (
-      !Array.isArray(input.device_scope) ||
-      input.device_scope.some((d) => typeof d !== "string" || d.trim().length === 0)
-    ) {
-      return json({ ok: false, error: "设备范围格式不正确" }, 400);
-    }
-    deviceScope = input.device_scope.map((d) => (d as string).trim());
+  // An explicit empty array authorizes all devices.
+  if (
+    !Array.isArray(input.device_scope) ||
+    input.device_scope.some((d) => typeof d !== "string" || d.trim().length === 0)
+  ) {
+    return json({ ok: false, error: "设备范围格式不正确" }, 400);
   }
+  const deviceScope = input.device_scope.map((d) => (d as string).trim());
 
-  // Parse expiry: support expires_in_days (number) or expires_at (timestamp)
-  let expiresAt: number | null = null;
-  if (typeof input?.expires_in_days === "number" && input.expires_in_days > 0) {
-    expiresAt = Date.now() + Math.floor(input.expires_in_days * 24 * 60 * 60 * 1000);
-  } else if (typeof input?.expires_at === "number" && input.expires_at > Date.now()) {
-    expiresAt = Math.floor(input.expires_at);
+  const createdAt = Date.now();
+  const { expires_in_days: days, expires_at: timestamp } = input;
+  const expiresAt = typeof days === "number" && days > 0
+    ? createdAt + Math.floor(days * 24 * 60 * 60 * 1000)
+    : typeof timestamp === "number" ? Math.floor(timestamp) : NaN;
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= createdAt) {
+    return json({ ok: false, error: "请填写有效的未来过期时间" }, 400);
   }
 
   // Generate random token with smsx_ prefix
@@ -1704,7 +1701,6 @@ async function createApiToken(request: Request, env: Env): Promise<Response> {
   const tokenPrefix = `${plaintext.slice(0, 10)}...`;
   const tokenHash = await sha256Hex(plaintext);
   const id = crypto.randomUUID();
-  const createdAt = Date.now();
 
   await insertApiToken(env.DB, {
     id,

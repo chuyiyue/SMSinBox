@@ -1047,6 +1047,7 @@ export async function deleteDevice(db: D1Database, userId: string, deviceId: str
   await db.batch([
     db.prepare("DELETE FROM messages WHERE device_id = ?").bind(deviceId),
     db.prepare("DELETE FROM rate_limits WHERE token_hash = ? OR token_hash = ?").bind(owned.token_hash, owned.push_token_hash),
+    db.prepare("UPDATE devices SET token_version = token_version + 1 WHERE id = ? AND user_id = ?").bind(deviceId, userId),
     db.prepare("DELETE FROM devices WHERE id = ? AND user_id = ?").bind(deviceId, userId),
   ]);
   return true;
@@ -1584,7 +1585,7 @@ export async function insertApiToken(
     tokenEnc?: string | null;
     permissions: string; // JSON
     deviceScope: string; // JSON
-    expiresAt: number | null;
+    expiresAt: number;
     createdAt: number;
   },
 ): Promise<void> {
