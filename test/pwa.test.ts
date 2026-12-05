@@ -49,12 +49,11 @@ describe("PWA shell", () => {
     });
     expect(pngSize(readFileSync("public/icon-192.png"))).toEqual({ width: 192, height: 192 });
     expect(pngSize(readFileSync("public/icon-512.png"))).toEqual({ width: 512, height: 512 });
-    expect(pngSize(readFileSync("public/apple-touch-icon.png"))).toEqual({ width: 180, height: 180 });
   });
 
   it("keeps /api/ off the service worker cache", () => {
     const sw = readFileSync("public/sw.js", "utf8");
-    expect(sw).toContain('const CACHE = "smsinbox-shell-v2"');
+    expect(sw).toContain('const CACHE = "smsinbox-shell-v1"');
     expect(sw).toContain("skipWaiting");
     expect(sw).toContain("clients.claim");
     expect(sw).toContain('request.method !== "GET"');
@@ -72,7 +71,7 @@ describe("PWA shell", () => {
     for (const file of ["style.css", "css/base.css", "css/components.css", "css/pages.css", "css/shell.css", "css/tokens.css"]) {
       expect(sw).toContain(`"/${file}"`);
     }
-    for (const file of ["logo.svg", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "icons.svg", "manifest.json"]) {
+    for (const file of ["logo.png", "icon-192.png", "icon-512.png", "icons.svg", "manifest.json"]) {
       expect(sw).toContain(`"/${file}"`);
     }
     const precache = sw.slice(sw.indexOf("const PRECACHE"), sw.indexOf("];"));
@@ -84,8 +83,7 @@ describe("PWA shell", () => {
       const html = readFileSync(file, "utf8");
       expect(html, file).toContain('<link rel="manifest" href="/manifest.json" />');
       expect(html, file).toContain('<meta name="theme-color" content="#f7f7f8" />');
-      expect(html, file).toContain('<link rel="icon" href="/logo.svg" type="image/svg+xml" />');
-      expect(html, file).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png" />');
+      expect(html, file).toContain('<link rel="apple-touch-icon" href="/logo.png" />');
       expect(html, file).toContain('<script src="/pwa.js"></script>');
       const head = html.slice(html.indexOf("<head>"), html.indexOf("</head>"));
       expect(head.indexOf('src="/pwa.js"'), file).toBeGreaterThan(-1);

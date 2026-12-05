@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./public/logo.svg" alt="SMSinBox" width="128" />
+  <img src="./public/logo.png" alt="SMSinBox" width="128" />
 </p>
 
 <h1 align="center">SMSinBox</h1>

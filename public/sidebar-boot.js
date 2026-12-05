@@ -30,7 +30,7 @@
   // account footer; renderNav() then fills the nav from the registry.
   var SIDEBAR_CHROME =
     '<a class="brand" href="/">' +
-    '<span class="mark" aria-hidden="true"><svg viewBox="0 0 256 256" aria-hidden="true" focusable="false"><path fill="currentColor" d="M62.00 52.00 H92.00 V76.00 H76.00 V180.00 H92.00 V204.00 H62.00 A10.00 10.00 0 0 1 52.00 194.00 V62.00 A10.00 10.00 0 0 1 62.00 52.00 Z M194.00 52.00 A10.00 10.00 0 0 1 204.00 62.00 V194.00 A10.00 10.00 0 0 1 194.00 204.00 H164.00 V180.00 H180.00 V76.00 H164.00 V52.00 H194.00 Z M85.00 128.00 A13.00 13.00 0 1 1 111.00 128.00 A13.00 13.00 0 1 1 85.00 128.00 Z M115.00 128.00 A13.00 13.00 0 1 1 141.00 128.00 A13.00 13.00 0 1 1 115.00 128.00 Z M145.00 128.00 A13.00 13.00 0 1 1 171.00 128.00 A13.00 13.00 0 1 1 145.00 128.00 Z"/></svg></span>' +
+    '<span class="mark" aria-hidden="true"><img src="/logo.png" width="18" height="18" alt="" /></span>' +
     '<span class="brand-name">SMSinBox</span>' +
     "</a>" +
     '<nav class="sidebar-nav" aria-label="主导航" data-i18n-attr="aria-label:nav.main"></nav>' +
