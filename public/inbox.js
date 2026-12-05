@@ -1020,6 +1020,26 @@ function logoImg(src) {
   return img;
 }
 
+// Brand symbol path, shared with the sidebar/login marks and public/logo.svg.
+const SYSTEM_SYMBOL_PATH =
+  "M62.00 52.00 H92.00 V76.00 H76.00 V180.00 H92.00 V204.00 H62.00 A10.00 10.00 0 0 1 52.00 194.00 V62.00 A10.00 10.00 0 0 1 62.00 52.00 Z M194.00 52.00 A10.00 10.00 0 0 1 204.00 62.00 V194.00 A10.00 10.00 0 0 1 194.00 204.00 H164.00 V180.00 H180.00 V76.00 H164.00 V52.00 H194.00 Z M85.00 128.00 A13.00 13.00 0 1 1 111.00 128.00 A13.00 13.00 0 1 1 85.00 128.00 Z M115.00 128.00 A13.00 13.00 0 1 1 141.00 128.00 A13.00 13.00 0 1 1 115.00 128.00 Z M145.00 128.00 A13.00 13.00 0 1 1 171.00 128.00 A13.00 13.00 0 1 1 145.00 128.00 Z";
+
+// The system avatar is an inline symbol so currentColor can follow the
+// theme (dark glyph on light disc, light glyph on dark disc).
+function symbolIcon() {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 256 256");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.classList.add("avatar-logo-symbol");
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("fill", "currentColor");
+  path.setAttribute("d", SYSTEM_SYMBOL_PATH);
+  svg.append(path);
+  return svg;
+}
+
 function avatarNode(message) {
   const node = document.createElement("div");
   node.className = "avatar";
@@ -1033,14 +1053,10 @@ function avatarNode(message) {
     return node;
   }
   // Internal test messages come from the system itself: use its logo.
-  // The full-bleed variant fills the avatar circle exactly like a flag
-  // does; the plain app icon is a squircle with transparent corners and
-  // would show the disc behind it at the diagonals.
+  // The symbol rides on a themed disc so it stays legible in both themes.
   if (String(from ?? "").trim().toLowerCase() === "smsinbox") {
-    node.classList.add("has-logo-fill");
-    const img = logoImg("/logo-full.png");
-    img.className = "avatar-logo-fill";
-    node.append(img);
+    node.classList.add("has-logo-symbol");
+    node.append(symbolIcon());
     return node;
   }
   const iso = flagCountryForNumber(from);
