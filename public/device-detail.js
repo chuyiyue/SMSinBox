@@ -16,6 +16,7 @@ import {
 } from "./common.js";
 import { deviceStateOf, getDevices, noteDeviceSeen, refreshDevices } from "./device-store.js";
 import { addFact, describeDevice, DEVICE_TYPES, deviceTypeOf, isStale, presenceDot, presenceLabel, pushConfirm, pushIdOf } from "./device-panel.js";
+import { buildEmailPanel } from "./email-setup.js";
 import { t } from "./i18n.js";
 
 function emitDevicesChanged() {
@@ -138,10 +139,13 @@ function buildDeviceDetailShell(device, entry = null) {
 
   const tabs = document.createElement("div");
   tabs.className = "tabs device-detail-tabs";
+  const isVoice = deviceTypeOf(device?.platform)?.value === "google-voice";
   const labels = [
     ["overview", t("devices.tabOverview")],
     ["messages", t("devices.tabMessages")],
     ["push", t("devices.tabPush")],
+    // Google Voice virtual devices get the email-intake tab.
+    ...(isVoice ? [["email", t("email.title")]] : []),
     ["advanced", t("devices.tabAdvanced")],
   ];
   for (const [key, label] of labels) {
@@ -177,7 +181,16 @@ function buildDeviceDetailShell(device, entry = null) {
   advanced.hidden = true;
   advanced.append(buildAdvancedPanel(device));
 
-  panels.append(overview, messages, push, advanced);
+  if (isVoice) {
+    const email = document.createElement("section");
+    email.className = "device-detail-panel";
+    email.dataset.devicePanel = "email";
+    email.hidden = true;
+    email.append(buildEmailPanel(device));
+    panels.append(overview, messages, push, email, advanced);
+  } else {
+    panels.append(overview, messages, push, advanced);
+  }
   detail.append(summary, tabs, panels);
   for (const tab of tabs.querySelectorAll("[data-device-tab]")) {
     tab.addEventListener("click", () => {

@@ -71,6 +71,9 @@ export interface DeviceView {
   // the owner-defined group the device is filed under (null = ungrouped).
   pinned_at: number | null;
   group_id: string | null;
+  // Optional Google Voice number for a virtual Voice device (0018 email
+  // intake). Null for every physical device.
+  voice_number?: string | null;
   push: PushState;
   // Plaintext push URL for the owner's session list (path form until the
   // handler absolutizes it); null when no secret is stored (legacy rows,

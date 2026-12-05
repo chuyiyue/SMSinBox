@@ -30,6 +30,7 @@
 - `0020_content_encryption_required.sql`
 - `0021_message_dedup.sql`
 - `0022_notify_outbox.sql`
+- `0023_email_ingest.sql`
 
 `0005_device_push.sql` 只追加 `push_token_hash`、`push_revoked_at` 和唯一索引。它不改已有 `token_hash`，不改短信，不删行。SQLite 的唯一索引允许多个 NULL，还没签发推送链接的旧设备可以共存。
 

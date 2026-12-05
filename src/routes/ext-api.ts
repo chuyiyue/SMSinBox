@@ -378,6 +378,7 @@ async function handleCreateDevice(request: Request, env: Env, token: AuthedToken
       id: created.id,
       name: created.name,
       platform: created.platform,
+      voice_number: created.voiceNumber,
       created_at: created.createdAt,
       last_seen_at: null,
       group_id: appliedGroupId,

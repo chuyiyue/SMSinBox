@@ -284,6 +284,7 @@
     windows: "/icons.svg#icon-type-windows",
     linux: "/icons.svg#icon-type-linux",
     openwrt: "/icons.svg#icon-type-openwrt",
+    "google-voice": "/icons.svg#icon-type-google-voice",
     other: "/icons.svg#icon-type-other",
     iphone: "/icons.svg#icon-type-ios",
     ipad: "/icons.svg#icon-type-ios",
@@ -293,6 +294,8 @@
     darwin: "/icons.svg#icon-type-macos",
     win: "/icons.svg#icon-type-windows",
     router: "/icons.svg#icon-type-openwrt",
+    googlevoice: "/icons.svg#icon-type-google-voice",
+    voice: "/icons.svg#icon-type-google-voice",
     phone: "/icons.svg#icon-type-other",
     computer: "/icons.svg#icon-type-other",
   };

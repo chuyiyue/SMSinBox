@@ -1287,3 +1287,21 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
   .endpoint-row { grid-template-columns: 1fr; gap: 4px; }
   .endpoint-path, .endpoint-desc { grid-column: 1; }
 }
+
+/* Email intake (Google Voice → Gmail → Email Routing) */
+.inline-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.inline-form input { flex: 1 1 220px; min-width: 0; }
+.email-address-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.email-address-item {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg);
+}
+.email-address-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.email-address-head code { overflow-wrap: anywhere; }
+.email-address-badges { display: flex; gap: 6px; align-items: center; }
+.email-address-item .subtle { margin: 4px 0 0; }
+.email-wizard-step { gap: 8px; }
+.email-wizard-address { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.email-wizard-nav { justify-content: space-between; }

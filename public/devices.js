@@ -188,6 +188,13 @@ function buildAddBody() {
     options: DEVICE_TYPES.map((type) => ({ value: type.value, label: type.label, icon: type.icon })),
   });
   section.querySelector("#device-platform-mount").replaceWith(platformField.root);
+  // The Voice number only applies to a Google Voice virtual device.
+  const voiceNumberField = section.querySelector("#device-voice-number");
+  const paintVoiceNumber = () => {
+    if (voiceNumberField) voiceNumberField.hidden = platformField.value !== "google-voice";
+  };
+  platformField.root.addEventListener("click", () => queueMicrotask(paintVoiceNumber));
+  paintVoiceNumber();
   return section;
 }
 
@@ -309,6 +316,8 @@ async function submitDevice(event) {
     return;
   }
   const body = { name, platform: String(payload.get("platform") || "other") };
+  const voiceNumber = String(payload.get("voice_number") || "").trim();
+  if (body.platform === "google-voice" && voiceNumber) body.voice_number = voiceNumber;
   const button = form.querySelector("button[type=submit]");
   button.disabled = true;
   const previous = button.textContent;
@@ -331,6 +340,8 @@ async function submitDevice(event) {
     // form.reset() cannot reset the custom picker (its value lives in a
     // hidden input), so return it to the default explicitly.
     if (platformField) platformField.value = "other";
+    const voiceField = form.querySelector("#device-voice-number");
+    if (voiceField) voiceField.hidden = true;
     await loadDevices({ refresh: true });
   } catch (error) {
     if (token !== viewToken || isUnauthorized(error)) return;

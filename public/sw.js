@@ -17,6 +17,7 @@ const PRECACHE = [
   "/device-panel.js",
   "/device-store.js",
   "/devices.js",
+  "/email-setup.js",
   "/i18n.js",
   "/inbox.js",
   "/login.js",

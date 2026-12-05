@@ -699,7 +699,7 @@ export async function listDevices(
 ): Promise<DeviceView[]> {
   const result = await db
     .prepare(
-      `SELECT id, name, platform, created_at, last_seen_at, push_token_hash, push_revoked_at, push_token_enc, pinned_at, group_id
+      `SELECT id, name, platform, created_at, last_seen_at, push_token_hash, push_revoked_at, push_token_enc, pinned_at, group_id, voice_number
        FROM devices WHERE user_id = ?
        ORDER BY created_at DESC`,
     )
@@ -715,6 +715,7 @@ export async function listDevices(
       push_token_enc: string | null;
       pinned_at: number | null;
       group_id: string | null;
+      voice_number: string | null;
     }>();
   return Promise.all(
     result.results.map(async (row) => {
@@ -732,6 +733,7 @@ export async function listDevices(
         last_seen_at: row.last_seen_at,
         pinned_at: row.pinned_at ?? null,
         group_id: row.group_id ?? null,
+        voice_number: row.voice_number ?? null,
         push,
         push_url: pushUrl,
       };
@@ -751,6 +753,7 @@ export async function insertDevice(
     createdAt: number;
     pushTokenHash?: string | null;
     pushSecretStored?: string | null;
+    voiceNumber?: string | null;
   },
 ): Promise<void> {
   // `devices.secret` is intentionally not written any more: per-device HMAC
@@ -759,8 +762,8 @@ export async function insertDevice(
     .prepare(
       `INSERT INTO devices (
          id, user_id, name, platform, token_hash, token_version, last_seen_at, created_at,
-         push_token_hash, push_revoked_at, push_token_enc
-       ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?)`,
+         push_token_hash, push_revoked_at, push_token_enc, voice_number
+       ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?, ?)`,
     )
     .bind(
       device.id,
@@ -772,6 +775,7 @@ export async function insertDevice(
       device.createdAt,
       device.pushTokenHash ?? null,
       device.pushSecretStored ?? null,
+      device.voiceNumber ?? null,
     )
     .run();
 }

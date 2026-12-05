@@ -1,0 +1,25 @@
+From: "Google Voice" <voice-noreply@google.com>
+To: gv-sample0000000000000000000@example.test
+Subject: New text message from +8613800000000
+Date: Mon, 01 Jun 2026 10:00:00 +0000
+Message-ID: <sample-multipart-2@mail.gmail.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="=_boundary_alt"
+
+--=_boundary_alt
+Content-Type: text/plain; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+New text message from +8613800000000:
+
+=E6=82=A8=E7=9A=84=E9=AA=8C=E8=AF=81=E7=A0=81=E6=98=AF 135791=EF=BC=8C=E8=
+=AF=B7=E5=8B=BF=E6=B3=84=E9=9C=B2=E3=80=82
+
+--=_boundary_alt
+Content-Type: text/html; charset="UTF-8"
+Content-Transfer-Encoding: base64
+
+PHA+TmV3IHRleHQgbWVzc2FnZSBmcm9tICs4NjEzODAwMDAwMDAwOjwvcD48cD7mgqjnmoTpqozo
+r4HnoIHmmK8gMTM1Nzkx77yM6K+35Yu/5rOE6Zyy44CCPC9wPg==
+
+--=_boundary_alt--

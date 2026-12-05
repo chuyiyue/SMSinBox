@@ -49,6 +49,7 @@ export const DEVICE_TYPES = [
   { value: "windows", label: "Windows", icon: "icon-type-windows" },
   { value: "linux", label: "Linux", icon: "icon-type-linux" },
   { value: "openwrt", label: "OpenWrt", icon: "icon-type-openwrt" },
+  { value: "google-voice", label: "Google Voice", icon: "icon-type-google-voice" },
   { value: "other", label: "Other", icon: "icon-type-other" },
 ];
 
@@ -64,6 +65,8 @@ const TYPE_ALIASES = {
   router: "openwrt",
   phone: "other",
   computer: "other",
+  googlevoice: "google-voice",
+  voice: "google-voice",
 };
 
 export function deviceTypeOf(value) {

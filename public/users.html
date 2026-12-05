@@ -176,6 +176,30 @@
                 </div>
               </section>
 
+              <section id="email-panel" class="settings-section panel stack" aria-labelledby="email-title">
+                <h2 id="email-title" data-i18n="users.emailTitle">邮件接入</h2>
+                <p class="subtle" data-i18n="users.emailIntro">通过 Google Voice → Gmail 定向转发 → Cloudflare Email Routing 接收短信。此功能默认关闭，开启前请先在 Cloudflare 配置收件域名的 MX 与 Catch-all</p>
+                <p id="email-error" class="callout danger" hidden></p>
+                <p id="email-status" class="callout ok" hidden></p>
+                <div class="feature-item stack">
+                  <h3 data-i18n="users.emailSwitchTitle">总开关</h3>
+                  <p id="email-switch-state" class="subtle" data-i18n="users.emailLoading">正在读取邮件接入设置…</p>
+                  <div class="actions">
+                    <button id="email-toggle" class="secondary" type="button" disabled data-i18n="users.emailEnable">开启邮件接入</button>
+                  </div>
+                </div>
+                <div class="feature-item stack">
+                  <h3 data-i18n="users.emailDomainsTitle">收件域名</h3>
+                  <p class="subtle" data-i18n="users.emailDomainsHint">添加域名不会自动配置 DNS，需在 Cloudflare 控制台手动设置 MX 与 Catch-all</p>
+                  <form id="email-domain-form" class="inline-form" novalidate>
+                    <input id="email-domain-input" name="domain" type="text" maxlength="253" placeholder="inbox.example.com" autocomplete="off" aria-label="收件域名" data-i18n-attr="aria-label:users.emailDomainsTitle" />
+                    <button type="submit" data-i18n="users.emailAddDomain">添加域名</button>
+                  </form>
+                  <p id="email-domain-error" class="field-error" hidden></p>
+                  <ul id="email-domain-list" class="session-list" aria-live="polite"></ul>
+                </div>
+              </section>
+
               <section id="system-panel" class="settings-section panel stack" aria-labelledby="system-title">
                 <h2 id="system-title" data-i18n="users.systemTitle">系统信息</h2>
                 <dl class="system-facts">

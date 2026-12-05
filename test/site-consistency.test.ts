@@ -425,6 +425,7 @@ describe("site consistency", () => {
       "public/sidebar-boot.js",
       "public/login.js",
       "public/totp-settings.js",
+      "public/email-setup.js",
     ];
     for (const page of pages) {
       // Strip comments first: sidebar-boot documents the shared helpers
@@ -550,7 +551,7 @@ describe("site consistency", () => {
     const sprite = readFileSync("public/icons.svg", "utf8");
     const defined = new Set([...sprite.matchAll(/<symbol id="(icon-[a-z-]+)"/g)].map((m) => m[1]));
     const referenced = new Set();
-    const sources = [...pages, "public/login.html", "public/registry.js", "public/sidebar-boot.js", "public/common.js", "public/ui.js", "public/inbox.js", "public/devices.js", "public/device-detail.js", "public/notify.js"];
+    const sources = [...pages, "public/login.html", "public/registry.js", "public/sidebar-boot.js", "public/common.js", "public/ui.js", "public/inbox.js", "public/devices.js", "public/device-detail.js", "public/device-panel.js", "public/notify.js"];
     for (const file of sources) {
       const text = readFileSync(file, "utf8");
       for (const m of text.matchAll(/icons\.svg#(icon-[a-z-]+)/g)) referenced.add(m[1]);
@@ -937,5 +938,44 @@ describe("site consistency", () => {
     const workerFirst = config.match(/"run_worker_first":\s*\[([^\]]*)\]/)?.[1] ?? "";
     expect(workerFirst).toContain('"/api/*"');
     expect(workerFirst).toContain('"/mcp"');
+  });
+
+  it("wires the Google Voice email intake UI consistently", () => {
+    // Device type + icon: the official Voice mark is one symbol, referenced
+    // from the shared device-type table and the sidebar icon map (never two
+    // different versions of the glyph).
+    const panel = readFileSync("public/device-panel.js", "utf8");
+    expect(panel).toContain('{ value: "google-voice", label: "Google Voice", icon: "icon-type-google-voice" }');
+    expect(readFileSync("public/sidebar-boot.js", "utf8")).toContain('"google-voice": "/icons.svg#icon-type-google-voice"');
+    expect(readFileSync("public/icons.svg", "utf8")).toContain('id="icon-type-google-voice"');
+
+    // System settings carries the master switch and domain management.
+    const users = readFileSync("public/users.html", "utf8");
+    const usersJs = readFileSync("public/users.js", "utf8");
+    expect(users).toContain('id="email-panel"');
+    expect(users).toContain('id="email-toggle"');
+    expect(users).toContain('id="email-domain-form"');
+    expect(users).toContain('id="email-domain-list"');
+    expect(usersJs).toContain("/api/v1/email/settings");
+    expect(usersJs).toContain("/api/v1/email/domains");
+
+    // The device drawer gets the email tab only for Voice devices, and the
+    // five-step wizard lives in its own module that never auto-fetches the
+    // confirmation link.
+    const detail = readFileSync("public/device-detail.js", "utf8");
+    expect(detail).toContain("buildEmailPanel");
+    expect(detail).toContain('deviceTypeOf(device?.platform)?.value === "google-voice"');
+    const wizard = readFileSync("public/email-setup.js", "utf8");
+    for (const step of ["email.step1Title", "email.step2Title", "email.step3Title", "email.step4Title", "email.step5Title"]) {
+      expect(wizard).toContain(step);
+    }
+    expect(wizard).not.toMatch(/fetch\(/);
+    expect(wizard).toContain("noopener noreferrer");
+
+    // The creation form offers an optional Voice number, shown only for the
+    // google-voice type.
+    const devices = readFileSync("public/devices.html", "utf8");
+    expect(devices).toContain('id="device-voice-number"');
+    expect(readFileSync("public/devices.js", "utf8")).toContain('voice_number');
   });
 });

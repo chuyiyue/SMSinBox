@@ -1,4 +1,7 @@
 node_modules/
+# A worktree may link node_modules from another checkout; the symlink itself
+# has no trailing slash, so ignore it explicitly too.
+node_modules
 .wrangler/
 .dev.vars
 .dev.vars.*

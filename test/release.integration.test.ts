@@ -39,6 +39,7 @@ const EXPECTED_MIGRATIONS = [
   "0020_content_encryption_required.sql",
   "0021_message_dedup.sql",
   "0022_notify_outbox.sql",
+  "0023_email_ingest.sql",
 ];
 const TABLES = [
   "api_tokens",
@@ -54,6 +55,11 @@ const TABLES = [
   "device_groups",
   "devices",
   "users",
+  "email_domains",
+  "device_email_addresses",
+  "email_setup_sessions",
+  "email_diagnostic_daily",
+  "email_delivery_keys",
 ];
 
 const LEGACY_USER = "11111111-1111-4111-8111-111111111111";
@@ -314,6 +320,7 @@ describe("release migrations", () => {
       "push_token_enc",
       "pinned_at",
       "group_id",
+      "voice_number",
     ]);
     const legacyIdentity = await env.DB.prepare("SELECT platform, token_version FROM devices WHERE id = ?")
       .bind(LEGACY_DEVICE)

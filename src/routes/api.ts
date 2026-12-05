@@ -766,6 +766,7 @@ export type CreateDeviceForUserResult =
       id: string;
       name: string;
       platform: string;
+      voiceNumber: string | null;
       createdAt: number;
       token: string;
       tokenExpiresAt: number;
@@ -820,6 +821,7 @@ export async function createDeviceForUser(
     pushTokenHash: await sha256Hex(pushToken),
     pushSecretStored: await sealSecret(env, pushToken),
     createdAt,
+    voiceNumber: parsed.voiceNumber,
   });
   logInfo({ message: "device_created", device_id: id, user_id: userId, platform: parsed.platform, auth: "jwt" });
   return {
@@ -827,6 +829,7 @@ export async function createDeviceForUser(
     id,
     name: parsed.name,
     platform: parsed.platform,
+    voiceNumber: parsed.voiceNumber,
     createdAt,
     token: issued.token,
     tokenExpiresAt: issued.expiresAt,
@@ -854,6 +857,7 @@ async function createDevice(request: Request, env: Env): Promise<Response> {
       id: created.id,
       name: created.name,
       platform: created.platform,
+      voice_number: created.voiceNumber,
       created_at: created.createdAt,
       last_seen_at: null,
       pinned_at: null,
@@ -1566,7 +1570,7 @@ function readProfileUsername(value: unknown): { username: string } | { error: st
 // Device types are operating systems. Aliases cover what reporters and
 // older clients send (an iPhone reports "iphone", routers ran OpenWrt,
 // the retired phone/computer presets fold into "other").
-const PLATFORMS = new Set(["ios", "android", "macos", "windows", "linux", "openwrt", "other"]);
+const PLATFORMS = new Set(["ios", "android", "macos", "windows", "linux", "openwrt", "google-voice", "other"]);
 const PLATFORM_ALIASES: Record<string, string> = {
   iphone: "ios",
   ipad: "ios",
@@ -1578,6 +1582,8 @@ const PLATFORM_ALIASES: Record<string, string> = {
   router: "openwrt",
   phone: "other",
   computer: "other",
+  googlevoice: "google-voice",
+  voice: "google-voice",
 };
 
 function canonicalPlatform(value: unknown): string | null {
@@ -1588,13 +1594,23 @@ function canonicalPlatform(value: unknown): string | null {
   return PLATFORMS.has(resolved) ? resolved : null;
 }
 
-function readDeviceBody(value: unknown): { name: string; platform: string } | { error: string } {
+function readDeviceBody(value: unknown): { name: string; platform: string; voiceNumber: string | null } | { error: string } {
   if (!value || typeof value !== "object" || Array.isArray(value)) return { error: "请求体无效" };
   const record = value as Record<string, unknown>;
   if (typeof record.name !== "string") return { error: "请填写设备名称" };
   const name = record.name.trim();
   if (!name || name.length > 64 || /[\u0000-\u001f]/.test(name)) return { error: "设备名称需要 1 到 64 个字符" };
-  return { name, platform: readPlatform(record.platform) };
+  // Optional Voice number: free-form but bounded; trimmed to empty -> null.
+  let voiceNumber: string | null = null;
+  if (record.voice_number !== undefined && record.voice_number !== null) {
+    if (typeof record.voice_number !== "string") return { error: "Voice 号码格式不正确" };
+    const trimmed = record.voice_number.trim();
+    if (trimmed.length > 40 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+      return { error: "Voice 号码格式不正确" };
+    }
+    voiceNumber = trimmed.length === 0 ? null : trimmed;
+  }
+  return { name, platform: readPlatform(record.platform), voiceNumber };
 }
 
 function readPlatform(value: unknown): string {

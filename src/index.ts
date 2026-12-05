@@ -1,9 +1,12 @@
 import { dispatchNotifications } from "./notify-outbox";
 import { backfillDedupBatch } from "./dedup-backfill";
 import { purgeExpired, readNotifyOutboxRecovery } from "./db";
+import { purgeOldDiagnostics, purgeDeliveryKeys } from "./db-email";
+import { handleEmailMessage } from "./sources/email/router";
 import { json } from "./http";
 import { errorText, logError, logInfo } from "./log";
 import { handleApi } from "./routes/api";
+import { handleEmailApi } from "./routes/email";
 import { handleExtApi } from "./routes/ext-api";
 import { handleMcp } from "./routes/mcp";
 import { handleIngest, handleSms } from "./routes/sms";
@@ -36,6 +39,10 @@ export default {
         response = await handleExtApi(request, env, ctx);
       } else if (url.pathname === "/mcp") {
         response = await handleMcp(request, env, ctx);
+      } else if (url.pathname === "/api/v1/email" || url.pathname.startsWith("/api/v1/email/") ||
+                 /\/email-(addresses|setup|diagnostics)(\/|$)/.test(url.pathname)) {
+        response = (await handleEmailApi(request, env, ctx, url.pathname, request.method.toUpperCase()))
+          ?? json({ ok: false, error: "未找到" }, 404);
       } else if (url.pathname.startsWith("/api/")) {
         response = await handleApi(request, env, ctx);
       } else {
@@ -72,9 +79,19 @@ export default {
       if (cleaned) {
         await backfillDedupBatch(env).catch(() => logError({ message: "dedup_backfill_failed" }));
       }
+      // Email intake housekeeping: 30-day diagnostics and expired transport
+      // dedup keys. Best-effort; a failure never stops retention above.
+      const beforeDay = new Date(controller.scheduledTime - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      await purgeOldDiagnostics(env.DB, beforeDay).catch(() => logError({ message: "email_diagnostics_purge_failed" }));
+      await purgeDeliveryKeys(env.DB, controller.scheduledTime - 30 * 24 * 60 * 60 * 1000)
+        .catch(() => logError({ message: "email_delivery_purge_failed" }));
     })());
     ctx.waitUntil((async () => {
       if (await readNotifyOutboxRecovery(env.DB)) await dispatchNotifications(env);
     })().catch(() => logError({ message: "notify_outbox_recovery_failed" })));
+  },
+  async email(message, env, ctx): Promise<void> {
+    // Cloudflare Email Routing entry. Fetches and crons above are untouched.
+    await handleEmailMessage(message, env, ctx);
   },
 } satisfies ExportedHandler<Env>;

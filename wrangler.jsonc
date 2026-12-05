@@ -33,7 +33,11 @@
   },
   "vars": {
     "RETENTION_DAYS": "90",
-    "CONTENT_KEY": ""
+    "CONTENT_KEY": "",
+    // Email intake is off unless an administrator enables it in the UI. These
+    // are tuning knobs, not the feature switch (that lives in D1 schema_meta).
+    "EMAIL_MAX_BYTES": "524288",
+    "EMAIL_TRUSTED_SIGNERS": "google.com,gmail.com,googlemail.com"
   },
   "secrets": {
     // Synced from repository secrets on deploy. Runtime login does not read them.

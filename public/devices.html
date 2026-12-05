@@ -49,6 +49,7 @@
                 <label class="sr-only" for="device-name" data-i18n="devices.deviceName">设备名称</label>
                 <input id="device-name" name="name" required maxlength="64" placeholder="设备名称，例如：我的 Pixel" autocomplete="off" data-i18n-attr="placeholder:devices.namePlaceholder" />
                 <div id="device-platform-mount"></div>
+                <input id="device-voice-number" name="voice_number" type="text" maxlength="40" placeholder="Voice 号码（可选）" autocomplete="off" hidden aria-label="Voice 号码" data-i18n-attr="placeholder:devices.voiceNumberPlaceholder;aria-label:devices.voiceNumber" />
                 <button type="submit" data-i18n="devices.addDevice">添加设备</button>
               </form>
               <p class="subtle" data-i18n="devices.typePreviewNote">设备类型以这里的选择为准，短信上报不会改变它</p>

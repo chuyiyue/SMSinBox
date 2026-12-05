@@ -73,6 +73,18 @@ let pageRetry;
 let pageRetryButton;
 let createPwaButton;
 
+// Email intake (Google Voice → Gmail → Email Routing) settings state.
+let emailEnabled = false;
+let emailDomains = [];
+let emailErrorEl;
+let emailStatusEl;
+let emailSwitchState;
+let emailToggle;
+let emailDomainForm;
+let emailDomainInput;
+let emailDomainError;
+let emailDomainList;
+
 function showKeyed(element, key) {
   if (!element) return;
   element.setAttribute("data-i18n", key);
@@ -137,6 +149,29 @@ function startView() {
   pageRetry = document.querySelector("#page-retry");
   pageRetryButton = document.querySelector("#page-retry-button");
   createPwaButton = document.querySelector("#create-pwa");
+
+  emailErrorEl = document.querySelector("#email-error");
+  emailStatusEl = document.querySelector("#email-status");
+  emailSwitchState = document.querySelector("#email-switch-state");
+  emailToggle = document.querySelector("#email-toggle");
+  emailDomainForm = document.querySelector("#email-domain-form");
+  emailDomainInput = document.querySelector("#email-domain-input");
+  emailDomainError = document.querySelector("#email-domain-error");
+  emailDomainList = document.querySelector("#email-domain-list");
+  emailToggle?.addEventListener("click", () => {
+    void toggleEmailIntake();
+  });
+  emailDomainForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void addEmailDomain();
+  });
+  emailDomainList?.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target.closest("[data-email-domain-action]") : null;
+    if (!target) return;
+    const id = target.getAttribute("data-email-domain-id") || "";
+    const action = target.getAttribute("data-email-domain-action") || "";
+    void emailDomainAction(id, action);
+  });
 
   initShell({
     onLogout: () => logout().catch(() => setAccountError("", "users.logoutFailed")),
@@ -222,6 +257,7 @@ function startView() {
     if (profileSubmit?.dataset.busy) profileSubmit.textContent = t("users.saving");
     if (passwordSubmit?.dataset.busy) passwordSubmit.textContent = t("users.saving");
     paintPwa();
+    paintEmailSettings();
   };
   document.addEventListener("smsinbox:locale", onLocale);
 
@@ -337,7 +373,7 @@ async function boot(token) {
   paintAccount();
   paintTranslate();
   paintRecovery();
-  await Promise.all([loadSessions(), loadDeviceCount(), loadSystemInfo()]);
+  await Promise.all([loadSessions(), loadDeviceCount(), loadSystemInfo(), loadEmailSettings()]);
 }
 
 function hideRetry() {
@@ -1037,6 +1073,164 @@ function setSessionsError(message, key) {
 function setSessionsStatus(message, key) {
   if (key) showKeyed(sessionsStatus, key);
   else showRaw(sessionsStatus, message);
+}
+
+// ─── Email intake settings (Google Voice → Gmail → Email Routing) ────────────
+
+async function loadEmailSettings() {
+  try {
+    const result = await api("/api/v1/email/settings");
+    if (!result.response.ok) return;
+    emailEnabled = result.data.enabled === true;
+    emailDomains = Array.isArray(result.data.domains) ? result.data.domains : [];
+    paintEmailSettings();
+  } catch (error) {
+    if (isUnauthorized(error)) return;
+  }
+}
+
+function paintEmailSettings() {
+  if (!emailSwitchState || !emailToggle) return;
+  const stateKey = emailEnabled ? "users.emailOnDetail" : "users.emailOffDetail";
+  emailSwitchState.setAttribute("data-i18n", stateKey);
+  emailSwitchState.textContent = t(stateKey);
+  emailToggle.disabled = false;
+  const toggleKey = emailEnabled ? "users.emailDisable" : "users.emailEnable";
+  emailToggle.setAttribute("data-i18n", toggleKey);
+  emailToggle.textContent = t(toggleKey);
+  emailToggle.className = emailEnabled ? "secondary" : "primary";
+  renderEmailDomains();
+}
+
+function renderEmailDomains() {
+  if (!emailDomainList) return;
+  emailDomainList.replaceChildren();
+  if (emailDomains.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "subtle";
+    empty.textContent = t("users.emailDomainEmpty");
+    emailDomainList.append(empty);
+    return;
+  }
+  for (const domain of emailDomains) {
+    const item = document.createElement("li");
+    item.className = "session-row";
+    const main = document.createElement("div");
+    main.className = "session-main";
+    const title = document.createElement("div");
+    title.className = "session-title";
+    const name = document.createElement("strong");
+    name.textContent = domain.domain;
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = domain.enabled ? t("users.emailDomainEnabled") : t("users.emailDomainDisabled");
+    title.append(name, badge);
+    main.append(title);
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "ghost";
+    toggle.textContent = domain.enabled ? t("users.emailDomainDisable") : t("users.emailDomainEnable");
+    toggle.dataset.emailDomainAction = "toggle";
+    toggle.dataset.emailDomainId = domain.id;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ghost danger";
+    remove.textContent = t("users.emailDomainDelete");
+    remove.dataset.emailDomainAction = "delete";
+    remove.dataset.emailDomainId = domain.id;
+    actions.append(toggle, remove);
+    item.append(main, actions);
+    emailDomainList.append(item);
+  }
+}
+
+async function toggleEmailIntake() {
+  const next = !emailEnabled;
+  emailToggle.disabled = true;
+  showRaw(emailErrorEl, "");
+  try {
+    const result = await api("/api/v1/email/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: next }),
+    });
+    if (!result.response.ok) {
+      const message = result.data.error || t("users.emailSaveFailed");
+      showRaw(emailErrorEl, message);
+      toast(message, { tone: "danger" });
+      return;
+    }
+    emailEnabled = result.data.enabled === true;
+    emailDomains = Array.isArray(result.data.domains) ? result.data.domains : emailDomains;
+    paintEmailSettings();
+    toast(t(emailEnabled ? "users.emailOnDetail" : "users.emailOffDetail"));
+  } catch (error) {
+    if (isUnauthorized(error)) return;
+    showKeyed(emailErrorEl, "users.emailSaveFailed");
+    toast(t("users.emailSaveFailed"), { tone: "danger" });
+  } finally {
+    emailToggle.disabled = false;
+  }
+}
+
+async function addEmailDomain() {
+  const domain = (emailDomainInput?.value || "").trim();
+  emailDomainError.hidden = true;
+  if (!domain) return;
+  const submit = emailDomainForm?.querySelector("button[type=submit]");
+  if (submit) submit.disabled = true;
+  try {
+    const result = await api("/api/v1/email/domains", {
+      method: "POST",
+      body: JSON.stringify({ domain }),
+    });
+    if (!result.response.ok) {
+      emailDomainError.textContent = result.data.error || t("users.emailDomainAddFailed");
+      emailDomainError.hidden = false;
+      return;
+    }
+    if (emailDomainInput) emailDomainInput.value = "";
+    toast(t("users.emailDomainAdded"));
+    await loadEmailSettings();
+  } catch (error) {
+    if (isUnauthorized(error)) return;
+    emailDomainError.textContent = t("users.emailDomainAddFailed");
+    emailDomainError.hidden = false;
+  } finally {
+    if (submit) submit.disabled = false;
+  }
+}
+
+async function emailDomainAction(id, action) {
+  const domain = emailDomains.find((item) => item.id === id);
+  if (!domain) return;
+  try {
+    if (action === "toggle") {
+      const result = await api(`/api/v1/email/domains/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled: !domain.enabled }),
+      });
+      if (!result.response.ok) {
+        toast(result.data.error || t("users.emailToggleFailed"), { tone: "danger" });
+        return;
+      }
+      await loadEmailSettings();
+      return;
+    }
+    if (action === "delete") {
+      const result = await api(`/api/v1/email/domains/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!result.response.ok) {
+        toast(result.data.error || t("users.emailDomainRemoveFailed"), { tone: "danger" });
+        return;
+      }
+      toast(t("users.emailDomainRemoved"));
+      await loadEmailSettings();
+    }
+  } catch (error) {
+    if (isUnauthorized(error)) return;
+    toast(t("users.emailToggleFailed"), { tone: "danger" });
+  }
 }
 
 registerView("/users.html", startView);
