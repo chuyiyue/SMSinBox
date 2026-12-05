@@ -66,6 +66,8 @@
 | 账号安全 | 单管理员密码登录；可选 TOTP 两步验证（含恢复码）；可选 GitHub OAuth（绑定后可跳过两步验证） |
 | 数据控制 | 可选 `CONTENT_KEY` 对正文等做 AES-GCM 加密；默认保留约 90 天，由定时任务清理 |
 
+短信内容会发送到 Workers AI 做翻译与验证码识别。
+
 <p align="center">
   <img src="images/login.png" alt="SMSinBox 登录页" width="800" />
 </p>
