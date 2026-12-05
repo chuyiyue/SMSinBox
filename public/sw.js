@@ -1,7 +1,7 @@
 // Shell cache. Bump the version when the precache list changes so activate
 // drops the previous cache. Content images (flags, sender logos) are not
 // part of the shell; a later GET still fills them via stale-while-revalidate.
-const CACHE = "smsinbox-shell-v2";
+const CACHE = "smsinbox-shell-v1";
 
 const PRECACHE = [
   "/style.css",
@@ -30,8 +30,8 @@ const PRECACHE = [
   "/ui.js",
   "/users.js",
   "/vendor/qrcode.mjs",
-  "/logo.svg",
-  "/apple-touch-icon.png",
+  "/logo.png",
+  "/logo-full.png",
   "/icon-192.png",
   "/icon-512.png",
   "/icons.svg",
