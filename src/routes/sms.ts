@@ -4,25 +4,16 @@ import {
   resolveDeviceJwtSecret,
   verifyDeviceToken,
 } from "../device-jwt";
-import { guardContentWrite } from "../content-guard";
-import { resolveContentKey, revealCode, sealMessage } from "../crypto";
-import { DEDUP_UNAVAILABLE, IDEMPOTENCY_UNAVAILABLE, resolveDedupKeys } from "../dedup-keys";
-import { findDedupMatch, isDedupConstraint, planMessageDedup } from "../message-dedup";
 import {
   consumeRateLimit,
   findDeviceById,
   findDeviceByPushTokenHash,
   findDeviceByTokenHash,
-  insertMessage,
   RATE_LIMIT_PER_MINUTE,
-  readAdminTranslatePrefs,
 } from "../db";
-import { recognizeCode } from "../code-recognition";
 import { json, MAX_BODY_BYTES, readLimitedBytes } from "../http";
-import { logError, logInfo } from "../log";
-import { translateSmsContent } from "../translate";
-import { scheduleSmsNotifications, touchSmsDevice } from "../notify-outbox";
-import { buildRawPayload, parseSmsPayload, validMessageId } from "../parse";
+import { storeIngestMessage } from "../ingest-service";
+import { parseSmsPayload, validMessageId } from "../parse";
 import type { DeviceRecord } from "../types";
 
 const INGEST_PREFIX = "/api/v1/ingest/";
@@ -147,122 +138,14 @@ async function storeSms(
       (parsed.messageId !== undefined && parsed.messageId !== headerId))) {
     return json({ ok: false, error: "短信标识无效或不一致" }, 400);
   }
-  const clientId = headerId ?? parsed.messageId;
-  const contentKey = resolveContentKey(env.CONTENT_KEY);
-  const keys = await resolveDedupKeys(env, contentKey);
-  if (keys.state === "unavailable") {
-    const guard = await guardContentWrite(env.DB, contentKey, env.CONTENT_ENCRYPTION_REQUIRED);
-    return json({ ok: false, error: !guard.ok && guard.status === 503 ? guard.error : DEDUP_UNAVAILABLE }, 503);
-  }
-  if (clientId !== undefined && keys.state === "legacy") {
-    return json({ ok: false, error: IDEMPOTENCY_UNAVAILABLE }, 503);
-  }
-  const plan = await planMessageDedup(keys, { ...parsed.sms, deviceId: device.id }, clientId === undefined
-    ? undefined
-    : { id: clientId, to: parsed.sms.to, sim: parsed.sms.sim, timestamp: parsed.clientTimestamp ?? null });
-  const findDuplicate = async () => duplicateResponse(
-    env, device.id, await findDedupMatch(env.DB, plan, device.id, contentKey, keys), now, contentKey,
-  );
-  const duplicate = await findDuplicate();
-  if (duplicate) return duplicate;
-
-  // A missing or invalid key is refused before any AI call or write. The first
-  // usable key persists the protection marker; the insert re-checks it.
-  const guard = await guardContentWrite(env.DB, contentKey, env.CONTENT_ENCRYPTION_REQUIRED);
-  if (!guard.ok) return json({ ok: false, error: guard.error }, guard.status);
-
-  const recognized = await recognizeCode(env, parsed.sms.content);
-  const code = recognized.code;
-  const { translation, locale } = await loadTranslation(env, parsed.sms.content);
-  const sealed = await sealMessage(contentKey, {
-    content: parsed.sms.content,
-    code,
-    rawPayload: buildRawPayload(bodyText, parsed.sms),
-    translatedContent: translation?.translated ?? null,
+  const result = await storeIngestMessage(env, ctx, {
+    device,
+    bodyText,
+    sms: parsed.sms,
+    clientId: headerId ?? parsed.messageId,
+    clientIdPolicy: "enforce",
+    clientTimestamp: parsed.clientTimestamp ?? null,
   });
-  if ("error" in sealed) return json({ ok: false, error: "内容加密密钥无效" }, 500);
-  const id = crypto.randomUUID();
-  let stored: boolean;
-  try {
-    stored = await insertMessage(env.DB, {
-      id,
-      deviceId: device.id,
-      from: parsed.sms.from,
-      to: parsed.sms.to,
-      content: sealed.content,
-      contentHash: plan.contentHash,
-      code: sealed.code,
-      codeSource: recognized.source,
-      rawPayload: sealed.rawPayload,
-      receivedAt: parsed.sms.receivedAt,
-      createdAt: now,
-      encrypted: sealed.encrypted,
-      translatedContent: sealed.translatedContent,
-      sourceLang: translation?.sourceLang ?? null,
-    }, plan.write, locale);
-  } catch (error) {
-    if (!isDedupConstraint(error, plan)) throw error;
-    const raced = await findDuplicate();
-    if (raced) return raced;
-    throw error;
-  }
-  // The atomic insert can lose a bucket race or see a newer protection marker.
-  if (!stored) {
-    const raced = await findDuplicate();
-    if (raced) return raced;
-    const currentGuard = await guardContentWrite(env.DB, contentKey, env.CONTENT_ENCRYPTION_REQUIRED);
-    return json({ ok: false, error: currentGuard.ok ? DEDUP_UNAVAILABLE : currentGuard.error }, 503);
-  }
-
-  scheduleSmsNotifications(ctx, env, id);
-  await touchSmsDevice(env, device.id, now);
-  logInfo({
-    message: "sms_stored",
-    device_id: device.id,
-    message_id: id,
-    has_code: code !== null,
-    code_source: recognized.source,
-    translated: translation !== null,
-    source_lang: translation?.sourceLang ?? null,
-  });
-  return json({ ok: true, id, code });
-}
-
-// Preference lookup and the model call both fail closed. A throw, a timeout,
-// or a rejected translation leaves the two columns null and still stores the SMS.
-// The admin's UI locale doubles as the translation target and is returned
-// alongside so the push render can speak the same language.
-async function loadTranslation(
-  env: Env,
-  content: string,
-): Promise<{ translation: { translated: string; sourceLang: string } | null; locale: "zh-CN" | "en" }> {
-  try {
-    const prefs = await readAdminTranslatePrefs(env.DB);
-    if (!prefs.enabled) return { translation: null, locale: prefs.locale };
-    const translation = await translateSmsContent(env, content, prefs.locale);
-    return { translation, locale: prefs.locale };
-  } catch {
-    logError({ message: "sms_translate_failed" });
-    return { translation: null, locale: "zh-CN" };
-  }
-}
-
-async function duplicateResponse(
-  env: Env,
-  deviceId: string,
-  existing: Awaited<ReturnType<typeof findDedupMatch>>,
-  now: number,
-  contentKey: ReturnType<typeof resolveContentKey>,
-): Promise<Response | null> {
-  if (existing === "conflict") return json({ ok: false, error: "短信标识已用于不同的载荷" }, 409);
-  if (!existing) return null;
-  const code = await revealCode(contentKey, existing.code, existing.encrypted === 1);
-  await touchSmsDevice(env, deviceId, now);
-  logInfo({
-    message: "sms_duplicate",
-    device_id: deviceId,
-    message_id: existing.id,
-    has_code: code !== null,
-  });
-  return json({ ok: true, id: existing.id, code, duplicate: true });
+  if (!result.ok) return json({ ok: false, error: result.error }, result.status);
+  return json({ ok: true, id: result.id, code: result.code, ...(result.duplicate ? { duplicate: true } : {}) });
 }

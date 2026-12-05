@@ -46,6 +46,7 @@
 - [配置说明](#配置说明)
 - [设备端怎么接](#设备端怎么接)
 - [部署之后建议做的事](#部署之后建议做的事)
+- [插件框架 v3](#插件框架-v3)
 - [常见问题](#常见问题)
 - [本地开发（简短）](#本地开发简短)
 - [相关文档](#相关文档)
@@ -451,6 +452,20 @@ npm run dev
 | `npm run cf-typegen` | 按 `wrangler.jsonc` 重新生成类型 |
 
 提交前建议：`npm test` 与 `npx tsc --noEmit`。
+
+---
+
+## 插件框架 v3
+
+插件与主程序共同构建、共同部署（取消运行时挂载、远程 Worker 插件、RPC、在线安装市场、动态代码执行）。唯一构建变量是小写 `plugin`：
+
+```bash
+plugin=none npm run build                      # 纯核心
+plugin=google-voice,sms-activation npm run build
+plugin=all npm run build                        # 默认
+```
+
+未设置 / 空 / 纯空白 / `all` = 全部稳定插件；`none` = 零插件；未知 ID、空列表项、保留字混用 → 构建失败（不静默回退）。新安装插件默认停用；停用/未就绪返回 `PLUGIN_DISABLED`，未构建返回 404。详见 [docs/PLUGINS.md](docs/PLUGINS.md)。
 
 ---
 

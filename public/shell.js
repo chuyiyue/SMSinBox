@@ -14,8 +14,11 @@ import { closeMenu } from "./ui.js";
 // The route map is generated from the single module registry in
 // public/registry.js (imported above and also loaded before sidebar-boot.js
 // on every page): href -> the view script the shell lazy-loads for it.
+// Compiled plugins from the build-generated manifest are unioned in; a build
+// without a plugin simply has no route for its page.
 const VIEWS = Object.fromEntries(
-  (globalThis.SMSINBOX_MODULES || []).map((item) => [canonicalPath(item.href), item.script]),
+  [...(globalThis.SMSINBOX_MODULES || []), ...(globalThis.SMSINBOX_PLUGIN_MODULES || [])]
+    .map((item) => [canonicalPath(item.href), item.script]),
 );
 
 // Exported so tests can assert the generated route map without a DOM.
