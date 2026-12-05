@@ -49,6 +49,7 @@ let githubAvatar;
 let githubLoginName;
 let githubUnboundNote;
 let githubBind;
+let githubRebind;
 let githubUnbind;
 let passwordForm;
 let passwordCurrent;
@@ -113,6 +114,7 @@ function startView() {
   githubLoginName = document.querySelector("#github-login-name");
   githubUnboundNote = document.querySelector("#github-unbound-note");
   githubBind = document.querySelector("#github-bind");
+  githubRebind = document.querySelector("#github-rebind");
   githubUnbind = document.querySelector("#github-unbind");
   passwordForm = document.querySelector("#password-form");
   passwordCurrent = document.querySelector("#password-current");
@@ -183,6 +185,9 @@ function startView() {
   });
   avatarRemove.addEventListener("click", () => {
     void removeAvatar();
+  });
+  githubRebind.addEventListener("click", () => {
+    void rebindGithub();
   });
   githubUnbind.addEventListener("click", () => {
     void unbindGithub();
@@ -685,12 +690,60 @@ function paintGithub() {
   githubBound.hidden = !login;
   githubUnboundNote.hidden = Boolean(login);
   githubBind.hidden = Boolean(login);
+  githubRebind.hidden = !login;
   githubUnbind.hidden = !login;
   if (login) {
     githubLoginName.textContent = login;
     const avatarUrl = typeof github.avatar_url === "string" ? github.avatar_url : "";
     githubAvatar.hidden = !avatarUrl;
     if (avatarUrl) githubAvatar.src = avatarUrl;
+  }
+}
+
+async function rebindGithub() {
+  const input = document.createElement("input");
+  input.type = "password";
+  input.autocomplete = "current-password";
+  input.maxLength = 256;
+  const label = document.createElement("label");
+  label.append(document.createTextNode(t("users.currentPassword")), input);
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    input.closest(".modal")?.querySelector(".modal-actions .primary")?.click();
+  });
+  const confirmed = await openModal({
+    title: t("users.githubRebindTitle"),
+    text: t("users.githubRebindText"),
+    confirmLabel: t("users.githubRebind"),
+    body: label,
+    beforeClose: () => (input.value ? "" : t("auth.passwordRequired")),
+  });
+  if (!confirmed) return;
+  setGithubError("");
+  setGithubStatus("");
+  githubRebind.disabled = true;
+  let navigating = false;
+  try {
+    const result = await api("/api/v1/auth/github/rebind", {
+      method: "POST",
+      body: JSON.stringify({ current_password: input.value }),
+      allowUnauthorized: true,
+    });
+    if (!result.response.ok) {
+      const message = result.data.error || t("users.githubRebindFailed");
+      if (result.data.error) setGithubError(result.data.error);
+      else setGithubError("", "users.githubRebindFailed");
+      toast(message, { tone: "danger" });
+      return;
+    }
+    navigating = true;
+    location.assign("/api/v1/auth/github/start?intent=bind");
+  } catch (error) {
+    if (isUnauthorized(error)) return;
+    setGithubError("", "users.githubRebindFailed");
+  } finally {
+    if (!navigating) githubRebind.disabled = false;
   }
 }
 

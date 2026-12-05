@@ -937,9 +937,19 @@ function httpUrlOk(value) {
     const url = new URL(value);
     if (!("http:" === url.protocol || "https:" === url.protocol)) return false;
     if (url.username || url.password) return false;
-    const host = url.hostname.toLowerCase();
+    // Same hostname denylist as isBlockedHost in src/notify.ts. The server
+    // check is authoritative; this only stops the form from accepting a name
+    // the server will reject. Trailing dots and IPv6 brackets are stripped
+    // first so the exact names still match.
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
     if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false;
-    if (host === "metadata.google.internal" || host === "metadata.google.com") return false;
+    if (
+      host === "metadata.google.internal" ||
+      host === "metadata.google.com" ||
+      host === "metadata.tencentyun.com" ||
+      host === "instance-data" ||
+      host === "instance-data.ec2.internal"
+    ) return false;
     if (host === "127.0.0.1" || host === "::1") return false;
     if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("ff")) return false;
     return true;

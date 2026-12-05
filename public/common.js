@@ -20,12 +20,11 @@ import {
 } from "./ui.js";
 import { selectSidebarDevices, sidebarDeviceIcon } from "./device-panel.js";
 import { applyI18n, currentLocale, formatAbsoluteStamp, formatMinuteStamp, formatRelative, setLocale, t } from "./i18n.js";
+import { linkifySegments } from "./link-host.js";
 
 export { api, isUnauthorized, openEventStream } from "./api-client.js";
 export { applyI18n, currentLocale, setLocale, t };
 export { mountSelect, openHelp, openMenu, openModal, passwordScore, generatePassword, selectContents, toast } from "./ui.js";
-
-const URL_RE = /https?:\/\/[^\s<>"']+/gi;
 
 export function safeNext(value) {
   if (typeof value !== "string" || value.length === 0) return "/";
@@ -455,26 +454,29 @@ function appendRich(parent, content, code) {
 }
 
 function appendLinked(parent, text) {
-  let last = 0;
-  for (const match of text.matchAll(new RegExp(URL_RE.source, "gi"))) {
-    const index = match.index ?? 0;
-    if (index > last) parent.append(document.createTextNode(text.slice(last, index)));
-    let href = match[0];
-    let trailing = "";
-    while (/[.,);:，。、]$/.test(href)) {
-      trailing = href.slice(-1) + trailing;
-      href = href.slice(0, -1);
+  for (const segment of linkifySegments(text)) {
+    if (segment.type === "text") {
+      parent.append(document.createTextNode(segment.text));
+      continue;
     }
     const link = document.createElement("a");
-    link.href = href;
-    link.textContent = href;
+    link.href = segment.href;
+    link.textContent = segment.href;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
+    if (segment.host) link.title = segment.host;
     parent.append(link);
-    if (trailing) parent.append(document.createTextNode(trailing));
-    last = index + match[0].length;
+    if (segment.host) parent.append(linkHostNote(segment.host));
   }
-  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+}
+
+function linkHostNote(host) {
+  const note = document.createElement("span");
+  note.className = "link-host";
+  note.textContent = host;
+  note.title = host;
+  note.translate = false;
+  return note;
 }
 
 // ─── Shared UI components ────────────────────────────────────────────────────

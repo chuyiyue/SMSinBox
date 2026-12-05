@@ -19,6 +19,7 @@ const PRECACHE = [
   "/devices.js",
   "/i18n.js",
   "/inbox.js",
+  "/link-host.js",
   "/login.js",
   "/notify.js",
   "/pwa.js",
