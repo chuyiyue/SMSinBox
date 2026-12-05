@@ -1,0 +1,6 @@
+flowchart LR
+  phone["手机 / 路由器<br/>短信上报"] -->|HTTPS POST| worker["Cloudflare Worker<br/>API + 静态页面"]
+  browser["浏览器<br/>收件箱 / 管理"] -->|HTTPS| worker
+  worker --> d1["Cloudflare D1<br/>短信与配置"]
+  worker --> ai["Workers AI<br/>验证码 / 翻译"]
+  worker --> push["推送渠道<br/>Telegram / 企微 / Bark 等"]

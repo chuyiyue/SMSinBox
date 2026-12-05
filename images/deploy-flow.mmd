@@ -1,0 +1,10 @@
+flowchart TD
+  A["1. 准备：Node 20+、Cloudflare 账号"] --> B["2. 克隆仓库并 npm ci"]
+  B --> C["3. wrangler login"]
+  C --> D["4. 创建 D1：wrangler d1 create smsinbox"]
+  D --> E["5. 应用迁移：migrations apply --remote"]
+  E --> F["6. 设置机密：ADMIN_* / DEVICE_JWT_SECRET / 可选 CONTENT_KEY"]
+  F --> G["7. wrangler deploy"]
+  G --> H["8. npm run sync-admin 写入管理员"]
+  H --> I["9. 打开网站登录"]
+  I --> J["10. 添加设备并接手机"]
