@@ -51,7 +51,8 @@ describe("site consistency", () => {
     const boot = readFileSync("public/sidebar-boot.js", "utf8");
     expect(boot).toContain("SIDEBAR_CHROME");
     expect(boot).toContain("renderSidebarChrome()");
-    expect(boot).toContain('src="/logo.png"');
+    expect(boot).toContain('viewBox="0 0 256 256"');
+    expect(boot).toContain('fill="currentColor"');
     expect(boot).toContain("SMSinBox");
     expect(boot).toContain('id="sidebar-devices"');
     // The device section is a plain capped list now: no collapse toggle.
@@ -81,7 +82,8 @@ describe("site consistency", () => {
       expect(html).toContain('class="auth-body"');
       expect(html).toContain('class="auth-card"');
       expect(html).toContain('class="brand"');
-      expect(html).toContain('src="/logo.png"');
+      expect(html).toContain('viewBox="0 0 256 256"');
+      expect(html).toContain('fill="currentColor"');
     }
   });
 
@@ -558,10 +560,13 @@ describe("site consistency", () => {
     }
     // The sprite is the single icon source: no referenced id may be missing,
     // and pages/scripts must not carry inline hand-drawn icon geometry.
+    // The brand mark is the one deliberate exception: it is an inline
+    // currentColor logo (not a sprite icon) so it can follow the theme, so
+    // only svg.icon elements are checked here.
     expect([...referenced].sort()).toEqual([...defined].sort());
     for (const file of [...pages, "public/login.html"]) {
       const html = readFileSync(file, "utf8");
-      expect(html).not.toMatch(/<svg[^>]*>\s*<(path|circle|rect|polyline|line)/);
+      expect(html).not.toMatch(/<svg[^>]*class="icon"[^>]*>\s*<(path|circle|rect|polyline|line)/);
     }
   });
 
@@ -785,7 +790,7 @@ describe("site consistency", () => {
     const inbox = readFileSync("public/inbox.js", "utf8");
     expect(inbox).toContain("senderLogoSlug");
     expect(inbox).toContain("/logos/");
-    expect(inbox).toContain('"/logo-full.png"');
+    expect(inbox).toContain("has-logo-symbol");
 
     // Every brand the sender table can produce ships its logo file.
     const tableStart = inbox.indexOf("SENDER_LOGOS");
@@ -806,7 +811,7 @@ describe("site consistency", () => {
     const avatarStart = inbox.indexOf("function avatarNode");
     const avatar = inbox.slice(avatarStart, inbox.indexOf("\n}", avatarStart));
     const brandAt = avatar.indexOf("senderLogoSlug");
-    const systemAt = avatar.indexOf('"/logo-full.png"');
+    const systemAt = avatar.indexOf("has-logo-symbol");
     const flagAt = avatar.indexOf("flagCountryForNumber");
     expect(brandAt).toBeGreaterThan(-1);
     expect(systemAt).toBeGreaterThan(brandAt);
@@ -816,6 +821,8 @@ describe("site consistency", () => {
     const css = readFileSync("public/css/pages.css", "utf8");
     expect(css).toContain(".avatar.has-logo");
     expect(css).toContain(".avatar .avatar-logo");
+    expect(css).toContain(".avatar.has-logo-symbol");
+    expect(css).toContain(".avatar .avatar-logo-symbol");
   });
 
   it("wires manual message deletion into the inbox manage mode and detail drawer", () => {
