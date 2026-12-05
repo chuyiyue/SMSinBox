@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "modules": [
+    {
+      "id": "google-voice",
+      "nameKey": "plugin.googleVoice",
+      "menu": {
+        "key": "google-voice",
+        "href": "/google-voice.html",
+        "icon": "icon-inbox"
+      },
+      "version": "1.0.0"
+    },
+    {
+      "id": "sms-activation",
+      "nameKey": "plugin.smsActivation",
+      "menu": {
+        "key": "sms-activation",
+        "href": "/sms-activation.html",
+        "icon": "icon-bell"
+      },
+      "version": "1.0.0"
+    }
+  ]
+}

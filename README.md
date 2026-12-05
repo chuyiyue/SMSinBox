@@ -45,6 +45,7 @@
   - [方式 A：命令行（Wrangler CLI）](#方式-a命令行wrangler-cli)
   - [方式 B：GitHub Actions 自动部署](#方式-bgithub-actions-自动部署)
   - [方式 C：AI Agent 代部署](#方式-cai-agent-代部署)
+- [插件框架 v3](#插件框架-v3)
 - [数据模型（D1）](#数据模型d1)
 - [目录结构](#目录结构)
 - [生产加固建议](#生产加固建议)
@@ -263,6 +264,20 @@ Agent 执行的步骤与方式 A 相同，只是它来敲命令。
 
 ---
 
+## 插件框架 v3
+
+插件与主程序共同构建、共同部署（取消运行时挂载、远程 Worker 插件、RPC、在线安装市场、动态代码执行）。唯一构建变量是小写 `plugin`：
+
+```bash
+plugin=none npm run build                      # 纯核心
+plugin=google-voice,sms-activation npm run build
+plugin=all npm run build                        # 默认
+```
+
+未设置 / 空 / 纯空白 / `all` = 全部稳定插件；`none` = 零插件；未知 ID、空列表项、保留字混用 → 构建失败（不静默回退）。新安装插件默认停用；停用/未就绪返回 `PLUGIN_DISABLED`，未构建返回 404。详见 [docs/PLUGINS.md](docs/PLUGINS.md)。
+
+---
+
 ## 数据模型（D1）
 
 | 表 | 内容 |
@@ -294,7 +309,8 @@ src/                 # Worker 源码（TypeScript）
   extract.ts         # 验证码正则提取
   code-recognition.ts # 验证码 Workers AI 兜底识别
 public/              # 静态页面（原生 HTML/CSS/JS）、图标与双语字典
-migrations/          # D1 迁移（0001–0019，按文件名顺序执行）
+src/plugins/         # 插件（core SDK + google-voice + sms-activation）
+migrations/          # D1 迁移（0001–0025，按文件名顺序执行）
 docs/                # 部署机密、iOS 接入与发布文档
 shortcuts/           # iOS 快捷指令模板
 test/                # Vitest 测试（含本地 D1 集成测试）

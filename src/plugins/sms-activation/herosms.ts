@@ -1,0 +1,191 @@
+// HeroSMS provider adapter (buyer / account API).
+//
+// VERIFIED (2026-12-05) against the live endpoint and the official partner
+// protocol docs + the maintained SMS-Activate-compatible reference client:
+//   - transport: HTTP GET, query params, base https://hero-sms.com/stubs/handler_api.php
+//   - auth: `api_key` query param. Missing -> UNPROCESSABLE_ENTITY; bad -> BAD_KEY
+//   - actions: getBalance, getNumberV2 / getNumber, getStatusV2 / getStatus,
+//     setStatus(id,status: 1|3|6|8), getActiveActivations, getHistory,
+//     getAllSms, finishActivation, cancelActivation, getServicesList,
+//     getCountries, getOperators, getPrices, serviceCountRent, getRentNumber
+//
+// NOT VERIFIED, therefore NOT enabled here:
+//   - any buyer-side inbound webhook. The public buyer docs are JS-rendered and
+//     document no signature scheme for an inbound push, so the plugin polls.
+//
+// The provider URL is a fixed allowlist; a user can never inject an arbitrary
+// proxy. The buyer API and the partner/protocol API are kept strictly apart:
+// this file speaks only to the buyer handler_api.php endpoint.
+const BUYER_BASE = "https://hero-sms.com/stubs/handler_api.php";
+
+/** Anything else is refused before a fetch is built. */
+export const PROVIDER_ORIGIN_ALLOWLIST: readonly string[] = ["https://hero-sms.com"];
+
+export type HeroSmsAction =
+  | "getBalance"
+  | "getNumberV2"
+  | "getStatusV2"
+  | "getStatus"
+  | "setStatus"
+  | "getActiveActivations"
+  | "getHistory"
+  | "getAllSms"
+  | "cancelActivation"
+  | "finishActivation";
+
+export class ProviderError extends Error {
+  constructor(
+    public readonly kind:
+      | "bad_key"
+      | "no_numbers"
+      | "insufficient_funds"
+      | "rate_limited"
+      | "transient"
+      | "permanent"
+      | "invalid",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface ProviderResponse {
+  status: number;
+  text: string;
+  json: unknown;
+}
+
+/** A single GET with a hard timeout. Callers add retry policy. */
+export async function heroSmsGet(apiKey: string, action: HeroSmsAction, params: Record<string, string | number | undefined>): Promise<ProviderResponse> {
+  const url = new URL(BUYER_BASE);
+  if (!PROVIDER_ORIGIN_ALLOWLIST.includes(url.origin)) throw new ProviderError("invalid", "provider origin not allowed");
+  url.searchParams.set("api_key", apiKey);
+  url.searchParams.set("action", action);
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    url.searchParams.set(key, String(value));
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  let response: Response;
+  try {
+    response = await fetch(url.toString(), {
+      method: "GET",
+      headers: { accept: "application/json", "user-agent": "SMSinBox/plugin-sms-activation" },
+      signal: controller.signal,
+    });
+  } catch {
+    clearTimeout(timer);
+    throw new ProviderError("transient", "provider network error");
+  }
+  clearTimeout(timer);
+  const text = (await response.text()).slice(0, 16 * 1024);
+  let json: unknown = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return { status: response.status, text, json };
+}
+
+/**
+ * Interpret the provider's error envelope. HeroSMS answers HTTP 200 with a JSON
+ * error body like {"title":"BAD_KEY","details":"Unauthorized"}.
+ */
+export function classifyProviderError(res: ProviderResponse): ProviderError | null {
+  const body = res.json as Record<string, unknown> | null;
+  const title = typeof body?.title === "string" ? body.title : "";
+  if (title === "BAD_KEY") return new ProviderError("bad_key", "api key rejected");
+  if (title === "NO_NUMBERS" || /NO_NUMBERS/.test(res.text)) return new ProviderError("no_numbers", "no numbers available");
+  if (/NO_BALANCE|INSUFFICIENT/i.test(title) || /NO_BALANCE/.test(res.text)) {
+    return new ProviderError("insufficient_funds", "insufficient balance");
+  }
+  if (res.status === 429) return new ProviderError("rate_limited", "rate limited");
+  if (res.status >= 500) return new ProviderError("transient", "provider unavailable");
+  if (res.status >= 400 && res.status !== 200) return new ProviderError("permanent", `provider status ${res.status}`);
+  if (title === "UNPROCESSABLE_ENTITY") return new ProviderError("invalid", "provider rejected the request");
+  return null;
+}
+
+export interface ActivationBought {
+  activationId: string;
+  phoneNumber: string;
+  cost: number | null;
+  currency: number | null;
+  countryCode: number | null;
+}
+
+const NUMERIC_ID_RE = /^\d{1,20}$/;
+
+/**
+ * Normalize the getNumberV2 object. Field names are camelCase; unknown extras
+ * are ignored. Returns null when the shape is not an activation (which the
+ * caller treats as an UNKNOWN purchase outcome — it must never blindly retry).
+ */
+export function parseActivation(json: unknown): ActivationBought | null {
+  if (!json || typeof json !== "object" || Array.isArray(json)) return null;
+  const record = json as Record<string, unknown>;
+  const id = record.activationId ?? record.id;
+  const phone = record.phoneNumber ?? record.phone ?? record.number;
+  if (id === undefined || typeof phone !== "string" || !phone.trim()) return null;
+  const activationId = String(id);
+  if (!NUMERIC_ID_RE.test(activationId)) return null;
+  return {
+    activationId,
+    phoneNumber: phone.trim(),
+    cost: numberOrNull(record.activationCost ?? record.cost),
+    currency: numberOrNull(record.currency),
+    countryCode: numberOrNull(record.countryCode ?? record.country),
+  };
+}
+
+function numberOrNull(value: unknown): number | null {
+  const number = typeof value === "string" ? Number(value) : value;
+  return typeof number === "number" && Number.isFinite(number) ? number : null;
+}
+
+export interface StatusSnapshot {
+  /** raw provider status token, e.g. STATUS_WAIT_CODE, STATUS_OK:<code> */
+  raw: string;
+  code: string | null;
+  text: string | null;
+  isFinal: boolean;
+  isCanceled: boolean;
+}
+
+/**
+ * Parse getStatusV2 (JSON) OR the legacy getStatus text (`STATUS_WAIT_CODE`,
+ * `STATUS_OK:1234`, `STATUS_CANCEL`) into one snapshot so the poller has one
+ * code path. Unknown shapes are treated as "still waiting" (never final).
+ */
+export function parseStatus(json: unknown, text: string): StatusSnapshot {
+  if (json && typeof json === "object" && !Array.isArray(json)) {
+    const record = json as Record<string, unknown>;
+    const sms = record.sms as Record<string, unknown> | undefined;
+    const call = record.call as Record<string, unknown> | undefined;
+    const code = typeof sms?.code === "string" ? sms.code : typeof call?.code === "string" ? call.code : null;
+    const body = typeof sms?.text === "string" ? sms.text : typeof call?.text === "string" ? call.text : null;
+    if (code || body) {
+      return { raw: "V2", code, text: body, isFinal: false, isCanceled: false };
+    }
+    return { raw: "V2_EMPTY", code: null, text: null, isFinal: false, isCanceled: false };
+  }
+  const trimmed = text.trim();
+  if (trimmed.startsWith("STATUS_OK:")) {
+    const code = trimmed.slice("STATUS_OK:".length).trim();
+    return { raw: trimmed, code: code || null, text: null, isFinal: true, isCanceled: false };
+  }
+  if (trimmed === "STATUS_CANCEL") return { raw: trimmed, code: null, text: null, isFinal: true, isCanceled: true };
+  if (trimmed.startsWith("STATUS_WAIT")) return { raw: trimmed, code: null, text: null, isFinal: false, isCanceled: false };
+  // `ACCESS_*`, error text, etc. are not a status transition.
+  return { raw: trimmed.slice(0, 40), code: null, text: null, isFinal: false, isCanceled: false };
+}
+
+/** setStatus is the only completion/cancel writer; values are fixed by API. */
+export const SET_STATUS = { SMS_SENT: 1, REQUEST_CODE: 3, COMPLETE: 6, CANCEL: 8 } as const;
+
+export function statusParamName(value: number): string | null {
+  for (const [name, code] of Object.entries(SET_STATUS)) if (code === value) return name;
+  return null;
+}

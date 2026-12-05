@@ -19,9 +19,13 @@
   // Only modules marked for the nav render here; a module with nav: false
   // (users / 系统管理) stays routable but is entered through the sidebar
   // account button, so SMSINBOX_NAV mirrors exactly what is rendered.
+  // Compiled plugins from the build-generated manifest are appended after the
+  // core entries; the core registry stays frozen and independent.
   var NAV_ITEMS = (window.SMSINBOX_MODULES || []).filter(function (item) {
     return item.nav !== false;
-  });
+  }).concat((window.SMSINBOX_PLUGIN_MODULES || []).filter(function (item) {
+    return item.nav !== false;
+  }));
   window.SMSINBOX_NAV = NAV_ITEMS;
 
   // The sidebar chrome is defined ONCE here and rendered into every page's
@@ -72,7 +76,9 @@
       var link = document.createElement("a");
       link.href = item.href;
       link.setAttribute("data-nav-key", item.key);
-      var labelKey = "nav." + item.key;
+      // Core modules derive the label from their key; compiled plugin entries
+      // carry an explicit i18n key in `title` (e.g. "plugin.googleVoice").
+      var labelKey = item.plugin ? item.title : "nav." + item.key;
       link.title = bootT(labelKey);
       link.setAttribute("data-i18n-attr", "title:" + labelKey);
       if (item.href === active) {
@@ -347,6 +353,8 @@
     "nav.users": "系统管理",
     "nav.collapse": "收起侧栏",
     "nav.expand": "展开侧栏",
+    "plugin.googleVoice": "Google Voice",
+    "plugin.smsActivation": "临时短信",
     "common.unnamedDevice": "未命名设备",
     "devices.sidebarEmpty": "还没有设备。",
     "devices.online": "在线",
@@ -368,6 +376,8 @@
     "nav.users": "Settings",
     "nav.collapse": "Collapse sidebar",
     "nav.expand": "Expand sidebar",
+    "plugin.googleVoice": "Google Voice",
+    "plugin.smsActivation": "Temporary SMS",
     "common.unnamedDevice": "Unnamed device",
     "devices.sidebarEmpty": "No devices yet.",
     "devices.online": "Online",

@@ -39,6 +39,9 @@ const EXPECTED_MIGRATIONS = [
   "0020_content_encryption_required.sql",
   "0021_message_dedup.sql",
   "0022_notify_outbox.sql",
+  "0023_plugin_framework.sql",
+  "0024_google_voice.sql",
+  "0025_sms_activation.sql",
 ];
 const TABLES = [
   "api_tokens",

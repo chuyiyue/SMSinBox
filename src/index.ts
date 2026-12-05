@@ -7,6 +7,10 @@ import { handleApi } from "./routes/api";
 import { handleExtApi } from "./routes/ext-api";
 import { handleMcp } from "./routes/mcp";
 import { handleIngest, handleSms } from "./routes/sms";
+import { handleEmail } from "./plugins/core/email";
+import { handlePluginManagement } from "./plugins/core/management";
+import { pluginRouteMatches, handlePluginRoute } from "./plugins/core/router";
+import { runScheduledPlugins } from "./plugins/core/scheduler";
 
 function pathForLog(pathname: string): string {
   if (pathname.startsWith("/api/v1/ingest/")) return "/api/v1/ingest/:secret";
@@ -36,6 +40,11 @@ export default {
         response = await handleExtApi(request, env, ctx);
       } else if (url.pathname === "/mcp") {
         response = await handleMcp(request, env, ctx);
+      } else if (pluginRouteMatches(url.pathname)) {
+        // Built-in management endpoints first (always present), then the fixed
+        // /api/plugins/{id}/... namespace owned by compiled plugins.
+        const managed = await handlePluginManagement(request, env, ctx);
+        response = managed ?? await handlePluginRoute(request, env, ctx);
       } else if (url.pathname.startsWith("/api/")) {
         response = await handleApi(request, env, ctx);
       } else {
@@ -76,5 +85,15 @@ export default {
     ctx.waitUntil((async () => {
       if (await readNotifyOutboxRecovery(env.DB)) await dispatchNotifications(env);
     })().catch(() => logError({ message: "notify_outbox_recovery_failed" })));
+    // Plugin tasks are isolated from the core cleanup above and from each
+    // other; a failing plugin never blocks retention or notifications.
+    ctx.waitUntil(runScheduledPlugins(env, ctx).catch((error) => {
+      logError({ message: "plugin_schedule_failed", error: errorText(error) });
+      return [];
+    }));
+  },
+  async email(message, env, ctx): Promise<void> {
+    await handleEmail(message, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
+
