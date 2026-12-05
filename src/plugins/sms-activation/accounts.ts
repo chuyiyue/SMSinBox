@@ -5,6 +5,8 @@ import { json } from "../../http";
 import { errorText, logError } from "../../log";
 import type { PluginContext } from "../core/types";
 import { insertAccount, listAccounts, updateAccount, findAccount } from "./store";
+import { parseMinor } from "./money";
+import { ensureAccountDevice } from "./purchase";
 
 const LABEL_MAX = 60;
 
@@ -21,22 +23,25 @@ export async function createAccount(ctx: PluginContext, body: Record<string, unk
     // Encryption must be enabled; never store a plaintext provider key.
     return json({ ok: false, error: "凭证加密未启用（需配置 CONTENT_KEY），拒绝保存 API Key" }, 503);
   }
-  let budgetLimit: number | null = null;
-  if (body.budget_limit !== undefined && body.budget_limit !== null) {
-    if (typeof body.budget_limit !== "number" || !Number.isFinite(body.budget_limit) || body.budget_limit < 0) {
-      return json({ ok: false, error: "预算上限无效" }, 400);
-    }
-    budgetLimit = body.budget_limit;
+  // Budget is integer minor units; omitting it means "not configured", which
+  // blocks purchases by default (03 §4) — it never means "unlimited".
+  let budgetLimitMinor: number | null = null;
+  if (body.budget_limit_minor !== undefined && body.budget_limit_minor !== null) {
+    budgetLimitMinor = parseMinor(body.budget_limit_minor);
+    if (budgetLimitMinor === null) return json({ ok: false, error: "预算上限必须是非负整数（最小货币单位）" }, 400);
   }
   const currency = typeof body.currency === "string" && /^[A-Z]{3}$/.test(body.currency) ? body.currency : "USD";
   const id = crypto.randomUUID();
   try {
-    await insertAccount(ctx.env.DB, { id, label, keyStored: sealed, budgetLimit, currency, now: ctx.now });
+    await insertAccount(ctx.env.DB, { id, label, keyStored: sealed, budgetLimitMinor, currency, deviceId: null, now: ctx.now });
   } catch (error) {
     logError({ message: "sa_account_create_failed", error: errorText(error) });
     return json({ ok: false, error: "服务器错误" }, 500);
   }
-  return json({ ok: true, account: { id, label, provider: "herosms", enabled: false, currency, budget_limit: budgetLimit } });
+  // Best effort: the virtual inbox device is also created lazily on first use.
+  const account = await findAccount(ctx.env.DB, id);
+  if (account) await ensureAccountDevice(ctx, account).catch(() => undefined);
+  return json({ ok: true, account: { id, label, provider: "herosms", enabled: false, currency, budget_limit_minor: budgetLimitMinor } });
 }
 
 export async function toggleAccount(
@@ -45,12 +50,15 @@ export async function toggleAccount(
   body: Record<string, unknown>,
 ): Promise<Response> {
   if (!/^[0-9a-f-]{36}$/i.test(accountId)) return json({ ok: false, error: "账号不存在" }, 404);
-  const patch: { enabled?: boolean; budgetLimit?: number | null } = {};
+  const patch: { enabled?: boolean; budgetLimitMinor?: number | null } = {};
   if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
-  if (body.budget_limit === null || typeof body.budget_limit === "number") {
-    patch.budgetLimit = body.budget_limit as number | null;
+  if (body.budget_limit_minor === null || body.budget_limit_minor !== undefined) {
+    patch.budgetLimitMinor = body.budget_limit_minor === null ? null : parseMinor(body.budget_limit_minor);
+    if (patch.budgetLimitMinor === null && body.budget_limit_minor !== null) {
+      return json({ ok: false, error: "预算上限必须是非负整数（最小货币单位）" }, 400);
+    }
   }
-  if (patch.enabled === undefined && patch.budgetLimit === undefined) {
+  if (patch.enabled === undefined && patch.budgetLimitMinor === undefined) {
     return json({ ok: false, error: "没有要更新的内容" }, 400);
   }
   // Enabling requires a decryptable key.

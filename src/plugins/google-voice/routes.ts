@@ -15,7 +15,8 @@ import {
   setPrimaryAddress,
 } from "./address-book";
 import { readDiagnostics } from "./diagnostics";
-import { createSession, findSession } from "./setup";
+import { createSession, deriveSetupStatus, findSession } from "./setup";
+import { createVirtualDevice, listVirtualDevices, ownedVirtualDevice, validateVirtualDeviceName, VirtualDeviceError, GV_PLATFORM } from "./virtual-device";
 import { routeParams } from "../core/router";
 
 export { manifest };
@@ -53,6 +54,36 @@ async function ownDevice(ctx: PluginContext, userId: string, deviceId: string): 
 }
 
 export const routes: readonly RouteDefinition[] = [
+  // ── Virtual devices (GV §4) ─────────────────────────────────────────────
+  {
+    path: "/devices",
+    method: "GET",
+    auth: "admin",
+    handler: async ({ plugin, user }) => {
+      if (!user) return json({ ok: false, error: "未登录" }, 401);
+      const devices = await listVirtualDevices(plugin.env.DB, user.id);
+      return json({ ok: true, devices });
+    },
+  },
+  {
+    path: "/devices",
+    method: "POST",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin, user }) => {
+      if (!user) return json({ ok: false, error: "未登录" }, 401);
+      const body = await readJson(request);
+      if (!body.ok) return body.response;
+      try {
+        const device = await createVirtualDevice(plugin.env.DB, user.id, validateVirtualDeviceName(body.value.name), Date.now());
+        return json({ ok: true, device });
+      } catch (error) {
+        if (error instanceof VirtualDeviceError) return json({ ok: false, error: error.message }, 400);
+        logError({ message: "gv_virtual_device_failed", error: errorText(error) });
+        return json({ ok: false, error: "服务器错误" }, 500);
+      }
+    },
+  },
+
   // ── Domains ─────────────────────────────────────────────────────────────
   {
     path: "/domains",
@@ -60,7 +91,30 @@ export const routes: readonly RouteDefinition[] = [
     auth: "admin",
     handler: async ({ plugin }) => {
       const domains = await listDomains(plugin.env.DB);
-      return json({ ok: true, domains });
+      const now = Date.now();
+      // §3: per-domain status is derived from evidence (bindings, probes,
+      // recent auth failures), never from a single successful receive.
+      const enriched = await Promise.all(domains.map(async (domain) => {
+        const bound = await plugin.env.DB
+          .prepare("SELECT COUNT(*) AS total FROM gv_device_addresses WHERE domain_id = ? AND revoked_at IS NULL")
+          .bind(domain.id)
+          .first<{ total: number }>();
+        const recentAuthFailures = await plugin.env.DB
+          .prepare(
+            `SELECT COALESCE(SUM(count), 0) AS total FROM gv_diagnostic_daily
+             WHERE reason = 'auth_failed' AND day >= ?`,
+          )
+          .bind(new Date(now - 24 * 60 * 60 * 1000).toISOString().slice(0, 10))
+          .first<{ total: number }>();
+        let status: string;
+        if (domain.enabled !== 1) status = "停用";
+        else if ((recentAuthFailures?.total ?? 0) > 0) status = "异常";
+        else if (domain.last_probe_at !== null && now - domain.last_probe_at < 7 * 24 * 60 * 60 * 1000) status = "已测试";
+        else if ((bound?.total ?? 0) > 0) status = "待测试";
+        else status = "待配置";
+        return { ...domain, bound_addresses: bound?.total ?? 0, status };
+      }));
+      return json({ ok: true, domains: enriched });
     },
   },
   {
@@ -243,7 +297,10 @@ export const routes: readonly RouteDefinition[] = [
       if (!user || !(await ownDevice(plugin, user.id, deviceId))) return json({ ok: false, error: "设备不存在" }, 404);
       const addresses = await listAddressesForDevice(plugin.env.DB, deviceId);
       const diagnostics = await Promise.all(addresses.map((address) => readDiagnostics(plugin.env.DB, address.id)));
-      return json({ ok: true, addresses, diagnostics });
+      // §5.2 evidence-based status model, derived per device.
+      const setupStatus = await deriveSetupStatus(plugin.env.DB, deviceId, Date.now());
+      const isVirtual = Boolean(await ownedVirtualDevice(plugin.env.DB, user.id, deviceId));
+      return json({ ok: true, addresses, diagnostics, setup_status: setupStatus, virtual: isVirtual, platform: isVirtual ? GV_PLATFORM : null });
     },
   },
 ];

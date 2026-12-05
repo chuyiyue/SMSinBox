@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   classifyProviderError,
   parseActivation,
+  parseBalance,
   parseStatus,
+  providerCapabilities,
   ProviderError,
   PROVIDER_ORIGIN_ALLOWLIST,
   SET_STATUS,
   statusParamName,
 } from "../src/plugins/sms-activation/herosms";
+import { parseMinor, toMinorUnits } from "../src/plugins/sms-activation/money";
 import { validatePurchaseInput as validate } from "../src/plugins/sms-activation/orders";
 import { orderStateForProviderError } from "../src/plugins/sms-activation/store";
 
@@ -27,7 +30,9 @@ describe("HeroSMS adapter (verified surface)", () => {
 
   it("normalizes an activation object and rejects garbage", () => {
     expect(parseActivation({ activationId: 777, phoneNumber: "79990001122", activationCost: 1.5, currency: 840 }))
-      .toEqual({ activationId: "777", phoneNumber: "79990001122", cost: 1.5, currency: 840, countryCode: null });
+      .toEqual({ activationId: "777", phoneNumber: "79990001122", costMinor: 150, currency: "840", countryCode: null });
+    expect(parseActivation({ activationId: 778, phoneNumber: "79990001123", activationCost: "0.25", currency: "USD" }))
+      .toMatchObject({ costMinor: 25, currency: "USD" });
     expect(parseActivation({ id: "12", phone: "+15550100" })?.activationId).toBe("12");
     expect(parseActivation({})).toBeNull();
     expect(parseActivation({ activationId: "abc", phoneNumber: "x" })).toBeNull();
@@ -62,6 +67,44 @@ describe("purchase input validation", () => {
     expect("error" in validate({ ...base, request_key: "" })).toBe(true);
     expect("error" in validate({ ...base, service: "BAD SERVICE" })).toBe(true);
     expect("error" in validate({ ...base, country: -1 })).toBe(true);
+  });
+});
+
+describe("money rules (03 §2/§3)", () => {
+  it("converts decimal amounts to integer minor units exactly once", () => {
+    expect(toMinorUnits(1.5)).toBe(150);
+    expect(toMinorUnits("0.25")).toBe(25);
+    expect(toMinorUnits(0)).toBe(0);
+    expect(toMinorUnits(-1)).toBeNull();
+    expect(toMinorUnits("abc")).toBeNull();
+    expect(toMinorUnits(Number.NaN)).toBeNull();
+  });
+
+  it("only accepts non-negative safe integers as API minor amounts", () => {
+    expect(parseMinor(150)).toBe(150);
+    expect(parseMinor(1.5)).toBeNull();
+    expect(parseMinor(-1)).toBeNull();
+    expect(parseMinor("150")).toBeNull();
+  });
+
+  it("parses the legacy text balance into minor units", () => {
+    expect(parseBalance("ACCESS_BALANCE:12.34")).toBe(1234);
+    expect(parseBalance("ACCESS_BALANCE: 0.5")).toBe(50);
+    expect(parseBalance("BAD_KEY")).toBeNull();
+  });
+});
+
+describe("capability matrix (03 §2)", () => {
+  it("keeps every unverified capability false", () => {
+    const caps = providerCapabilities();
+    expect(caps.supportsWebhook).toBe(false);
+    expect(caps.supportsPurchaseIdempotency).toBe(false);
+    expect(caps.supportsPriceCap).toBe(false);
+    expect(caps.supportsMultipleSms).toBe(false);
+    // Documented buyer actions that are actually used:
+    expect(caps.supportsOrderHistory).toBe(true);
+    expect(caps.supportsCancel).toBe(true);
+    expect(caps.supportsComplete).toBe(true);
   });
 });
 

@@ -99,6 +99,9 @@ it("labels SMS text as untrusted while preserving the structured content", async
     received_at_source: "server" as const,
     translated_content: null,
     source_lang: null,
+    source_type: "device",
+    source_ref: null,
+    source_external_id: null,
     received_at: 1,
     created_at: 2,
   };
@@ -124,6 +127,9 @@ it("labels SMS text as untrusted while preserving the structured content", async
     code: null,
     received_at: message.received_at,
     created_at: message.created_at,
+    source_type: "device",
+    source_ref: null,
+    source_external_id: null,
   });
 });
 

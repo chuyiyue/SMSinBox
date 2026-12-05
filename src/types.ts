@@ -10,7 +10,18 @@ export interface SmsInput {
 }
 
 // How messages.code was produced. NULL when the message has no code.
-export type CodeSource = "regex" | "workers-ai";
+// "provider" = the value was supplied explicitly by a plugin source (e.g. the
+// SMS-activation provider) and must not be overwritten by AI recognition.
+export type CodeSource = "regex" | "workers-ai" | "provider";
+
+// Unified-inbox source triple (GV §15 / SA §11). source_type is from the core
+// source catalog; source_ref ties the message to its origin object (device id
+// or order id); source_external_id is the source's stable dedup identifier.
+export interface MessageSource {
+  source_type: string;
+  source_ref: string | null;
+  source_external_id: string | null;
+}
 
 export interface MessageRecord {
   id: string;
@@ -27,6 +38,9 @@ export interface MessageRecord {
   encrypted: number;
   translated_content: string | null;
   source_lang: string | null;
+  source_type: string;
+  source_ref: string | null;
+  source_external_id: string | null;
 }
 
 export interface MessageView {
@@ -44,6 +58,9 @@ export interface MessageView {
   created_at: number;
   translated_content: string | null;
   source_lang: string | null;
+  source_type: string;
+  source_ref: string | null;
+  source_external_id: string | null;
 }
 
 export type PushState = "none" | "active" | "revoked";

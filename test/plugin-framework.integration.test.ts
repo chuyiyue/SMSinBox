@@ -129,6 +129,9 @@ beforeEach(async () => {
   await db.prepare("DELETE FROM gv_device_addresses").run();
   await db.prepare("DELETE FROM gv_email_domains").run();
   await db.prepare("DELETE FROM gv_setup_sessions").run();
+  await db.prepare("DELETE FROM gv_delivery_keys").run();
+  await db.prepare("DELETE FROM gv_address_tombstones").run();
+  await db.prepare("DELETE FROM gv_diagnostic_daily").run();
 });
 
 describe("plugin management API", () => {
@@ -330,10 +333,14 @@ describe("Google Voice email intake", () => {
     await db.prepare("DELETE FROM messages").run();
     const result = await deliver(mime(BODY));
     expect(result.stored).toBe(1);
-    const row = await db.prepare("SELECT from_number, code, encrypted FROM messages").first<{ from_number: string; code: string; encrypted: number }>();
+    const row = await db.prepare("SELECT from_number, code, encrypted, source_type, source_ref, source_external_id FROM messages").first<{ from_number: string; code: string; encrypted: number; source_type: string; source_ref: string | null; source_external_id: string | null }>();
     expect(row?.from_number).toContain("555");
     expect(row?.encrypted).toBe(1);
     expect(row?.code).not.toBeNull();
+    // Unified inbox contract (02 §15): the plugin tags its own source triple.
+    expect(row?.source_type).toBe("google-voice");
+    expect(row?.source_ref).toBe("11111111-1111-4111-8111-111111111111");
+    expect(row?.source_external_id).toBeTruthy();
   });
 
   it("rejects an unrelated email, a spoofed source, and a duplicate", async () => {
@@ -407,7 +414,7 @@ describe("SMS activation order lifecycle", () => {
       "fixture-herosms-key",
     );
     await db.prepare(
-      "INSERT INTO sa_accounts (id, provider, label, key_stored, budget_limit, budget_spent, currency, enabled, created_at, updated_at) VALUES (?, 'herosms', ?, ?, 100, 0, 'USD', 1, 1, 1)",
+      "INSERT INTO sa_accounts (id, provider, label, key_stored, budget_limit_minor, budget_spent_minor, currency, enabled, created_at, updated_at) VALUES (?, 'herosms', ?, ?, 10000, 0, 'USD', 1, 1, 1)",
     ).bind(id, ACCOUNT_LABEL, await sealed).run();
     return id;
   }
@@ -494,7 +501,7 @@ describe("SMS activation order lifecycle", () => {
   it("refuses a purchase over the account budget without a provider call", async () => {
     if (!hasSmsActivation) return;
     const accountId = await seedAccount();
-    await db.prepare("UPDATE sa_accounts SET budget_limit = 0").run();
+    await db.prepare("UPDATE sa_accounts SET budget_limit_minor = 0").run();
     mockProvider(() => ({ activationId: 1, phoneNumber: "1", activationCost: 1, currency: 840 }));
     const created = await call("/api/plugins/sms-activation/orders", post({
       account_id: accountId, service: "tg", country: 6, request_key: "req-budget-01",
@@ -504,5 +511,255 @@ describe("SMS activation order lifecycle", () => {
     const { status } = await call(`/api/plugins/sms-activation/orders/${orderId}/confirm`, post({ token }));
     expect(status).toBe(409);
     expect(providerCalls.filter((c) => c.action === "getNumberV2")).toHaveLength(0);
+  });
+});
+
+describe("unified inbox source contract (02 §15 / 03 §11)", () => {
+  it("exposes the static source catalog and a display-only hidden preference", async () => {
+    const catalog = await call("/api/v1/inbox/sources");
+    expect(catalog.status).toBe(200);
+    const types = (catalog.body.sources as Array<{ type: string; hidden: boolean }>).map((s) => s.type);
+    // Labels survive plugin trimming: the catalog is core-static.
+    expect(types).toEqual(["device", "google-voice", "sms-activation"]);
+    const saved = await call("/api/v1/inbox/sources", post({ hidden: ["sms-activation"] }));
+    expect(saved.status).toBe(200);
+    const reread = await call("/api/v1/inbox/sources");
+    const hidden = (reread.body.sources as Array<{ type: string; hidden: boolean }>).find((s) => s.type === "sms-activation");
+    expect(hidden?.hidden).toBe(true);
+    const bad = await call("/api/v1/inbox/sources", post({ hidden: ["nope"] }));
+    expect(bad.status).toBe(400);
+    await call("/api/v1/inbox/sources", post({ hidden: [] }));
+  });
+
+  it("filters the inbox by source without touching stored data", async () => {
+    if (!hasGoogleVoice) return;
+    await call("/api/plugins/google-voice/enable", post({ enabled: true }));
+    await db.prepare(
+      "INSERT INTO gv_email_domains (id, domain, enabled, created_at, updated_at) VALUES (?, ?, 1, 1, 1)",
+    ).bind(crypto.randomUUID(), DOMAIN).run();
+    await db.prepare(
+      "INSERT INTO gv_device_addresses (id, device_id, domain_id, address, is_primary, enabled, created_at, updated_at) VALUES (?, '11111111-1111-4111-8111-111111111111', (SELECT id FROM gv_email_domains WHERE domain = ?), ?, 1, 1, 1, 1)",
+    ).bind(crypto.randomUUID(), DOMAIN, ADDRESS).run();
+    await db.prepare("DELETE FROM messages").run();
+
+    const raw = [
+      "From: Google Voice <voice-noreply@google.com>",
+      `To: ${ADDRESS}`,
+      "Subject: SMS from +15550100000",
+      "Message-ID: <src-filter-1@mail.example>",
+      "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass header.from=gmail.com",
+      "",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nYour code is 771122\r\n",
+    ].join("\r\n");
+    let rejected: string | null = null;
+    await worker.email({
+      from: "forwarder@gmail.com",
+      to: ADDRESS,
+      headers: new Headers(),
+      rawSize: raw.length,
+      raw: new Blob([raw]).stream(),
+      setReject(reason: string) { rejected = reason; },
+    } as unknown as ForwardableEmailMessage, env(), ctx());
+    expect(rejected).toBeNull();
+
+    const all = await call("/api/v1/messages");
+    expect((all.body.total as number)).toBe(1);
+    const gvOnly = await call("/api/v1/messages?source=google-voice");
+    expect((gvOnly.body.total as number)).toBe(1);
+    const deviceOnly = await call("/api/v1/messages?source=device");
+    expect((deviceOnly.body.total as number)).toBe(0);
+    const message = (gvOnly.body.messages as Array<Record<string, unknown>>)[0];
+    expect(message.source_type).toBe("google-voice");
+    expect(message.source_external_id).toBeTruthy();
+    const badSource = await call("/api/v1/messages?source=evil");
+    expect(badSource.status).toBe(400);
+  });
+});
+
+describe("sms-activation detail alignment (03 §2/§4/§7/§9)", () => {
+  let originalFetch: typeof fetch | null = null;
+  let providerCalls: Array<{ action: string }> = [];
+
+  function mockProvider(handler: (action: string) => unknown): void {
+    if (!originalFetch) originalFetch = globalThis.fetch;
+    providerCalls = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof Request ? input.url : String(input));
+      if (url.origin !== "https://hero-sms.com") return originalFetch!(input as RequestInfo);
+      const action = url.searchParams.get("action") ?? "";
+      providerCalls.push({ action });
+      const body = handler(action);
+      return new Response(typeof body === "string" ? body : JSON.stringify(body), { status: 200 });
+    }) as typeof fetch;
+  }
+
+  async function seedAccount(budgetLimitMinor: number | null = 10000): Promise<string> {
+    const id = crypto.randomUUID();
+    const cryptoMod = await import("../src/crypto");
+    const sealed = await cryptoMod.sealString(cryptoMod.resolveContentKey(KEY), "fixture-herosms-key");
+    await db.prepare(
+      "INSERT INTO sa_accounts (id, provider, label, key_stored, budget_limit_minor, budget_spent_minor, currency, enabled, created_at, updated_at) VALUES (?, 'herosms', ?, ?, ?, 0, 'USD', 1, 1, 1)",
+    ).bind(id, "fixture", sealed, budgetLimitMinor).run();
+    return id;
+  }
+
+  async function buyOne(accountId: string, requestKey: string): Promise<{ orderId: string; token: string }> {
+    const created = await call("/api/plugins/sms-activation/orders", post({
+      account_id: accountId, service: "tg", country: 6, request_key: requestKey,
+    }));
+    expect(created.status).toBe(200);
+    return { orderId: (created.body.order as { id: string }).id, token: created.body.confirm_token as string };
+  }
+
+  beforeEach(async () => {
+    await db.prepare("DELETE FROM sa_quotes").run();
+    await db.prepare("DELETE FROM sa_orders").run();
+    await db.prepare("DELETE FROM sa_accounts").run();
+    await db.prepare("DELETE FROM sa_order_events").run();
+    await db.prepare("DELETE FROM messages").run();
+    await call("/api/plugins/sms-activation/enable", post({ enabled: true }));
+  });
+
+  afterEach(() => {
+    if (originalFetch) globalThis.fetch = originalFetch;
+    originalFetch = null;
+  });
+
+  it("refuses a purchase when NO budget is configured (default deny)", async () => {
+    if (!hasSmsActivation) return;
+    const accountId = await seedAccount(null);
+    mockProvider(() => ({ activationId: 1, phoneNumber: "15550009999", activationCost: 1, currency: "USD" }));
+    const { orderId, token } = await buyOne(accountId, "req-nobudget-01");
+    const { status } = await call(`/api/plugins/sms-activation/orders/${orderId}/confirm`, post({ token }));
+    expect(status).toBe(409);
+    expect(providerCalls.filter((c) => c.action === "getNumberV2")).toHaveLength(0);
+  });
+
+  it("ingests a received SMS into the unified inbox once, with the provider code", async () => {
+    if (!hasSmsActivation) return;
+    const accountId = await seedAccount();
+    mockProvider((action) => {
+      if (action === "getNumberV2") return { activationId: 4242, phoneNumber: "15550008888", activationCost: 1.5, currency: "USD" };
+      if (action === "getStatusV2") return { sms: { code: "424242", text: "Your verification code is 424242" } };
+      return {};
+    });
+    const { orderId, token } = await buyOne(accountId, "req-ingest-01");
+    const confirmed = await call(`/api/plugins/sms-activation/orders/${orderId}/confirm`, post({ token }));
+    expect(confirmed.status).toBe(200);
+    expect((confirmed.body.order as { cost_minor: number }).cost_minor).toBe(150);
+
+    await call(`/api/plugins/sms-activation/orders/${orderId}/refresh`, post({}));
+    const rows = await db.prepare(
+      "SELECT source_type, source_ref, source_external_id, code, code_source, encrypted FROM messages",
+    ).all<{ source_type: string; source_ref: string | null; source_external_id: string | null; code: string | null; code_source: string | null; encrypted: number }>();
+    expect(rows.results).toHaveLength(1);
+    expect(rows.results[0].source_type).toBe("sms-activation");
+    expect(rows.results[0].source_ref).toBe(orderId);
+    expect(rows.results[0].source_external_id).toBeTruthy();
+    // Provider code wins and is marked as provider-sourced.
+    expect(rows.results[0].code_source).toBe("provider");
+
+    // A repeated sync is a duplicate: still exactly one row.
+    await call(`/api/plugins/sms-activation/orders/${orderId}/refresh`, post({}));
+    const again = await db.prepare("SELECT COUNT(*) AS total FROM messages").first<{ total: number }>();
+    expect(Number(again?.total)).toBe(1);
+  });
+
+  it("exposes capabilities with unverified ones false", async () => {
+    if (!hasSmsActivation) return;
+    const res = await call("/api/plugins/sms-activation/capabilities");
+    expect(res.status).toBe(200);
+    const caps = (res.body.capabilities as Record<string, boolean>);
+    expect(caps.supportsWebhook).toBe(false);
+    expect(caps.supportsPurchaseIdempotency).toBe(false);
+    expect(caps.supportsOrderHistory).toBe(true);
+  });
+
+  it("pins a fresh quote and refuses a stale one", async () => {
+    if (!hasSmsActivation) return;
+    const accountId = await seedAccount();
+    mockProvider((action) => {
+      if (action === "getPrices") return [{ service: "tg", country: 6, price: 1.5 }];
+      if (action === "getNumberV2") return { activationId: 7, phoneNumber: "15550007777", activationCost: 1.5, currency: "USD" };
+      return {};
+    });
+    const quote = await call("/api/plugins/sms-activation/quotes", post({ account_id: accountId, service: "tg", country: 6 }));
+    expect(quote.status).toBe(200);
+    const quoteId = (quote.body.quote as { id: string }).id;
+    expect((quote.body.quote as { price_minor: number }).price_minor).toBe(150);
+
+    const created = await call("/api/plugins/sms-activation/orders", post({
+      account_id: accountId, service: "tg", country: 6, request_key: "req-quote-01", quote_id: quoteId,
+    }));
+    expect(created.status).toBe(200);
+    expect((created.body.order as { cost_minor: number }).cost_minor).toBe(150);
+
+    // A quote pinned to a different selection must not be reused.
+    const stale = await call("/api/plugins/sms-activation/orders", post({
+      account_id: accountId, service: "wa", country: 6, request_key: "req-quote-02", quote_id: quoteId,
+    }));
+    expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe("QUOTE_STALE");
+  });
+
+  it("cancels and completes an order through the persisted commands", async () => {
+    if (!hasSmsActivation) return;
+    const accountId = await seedAccount();
+    mockProvider((action) => {
+      if (action === "getNumberV2") return { activationId: 88, phoneNumber: "15550006666", activationCost: 1, currency: "USD" };
+      if (action === "getStatusV2") return { sms: null };
+      return "OK";
+    });
+    const { orderId, token } = await buyOne(accountId, "req-cmd-01");
+    await call(`/api/plugins/sms-activation/orders/${orderId}/confirm`, post({ token }));
+
+    const canceled = await call(`/api/plugins/sms-activation/orders/${orderId}/cancel`, post({}));
+    expect(canceled.status).toBe(200);
+    expect((canceled.body.order as { state: string }).state).toBe("canceled");
+    // Idempotent: repeating the command does not error.
+    const again = await call(`/api/plugins/sms-activation/orders/${orderId}/cancel`, post({}));
+    expect(again.status).toBe(200);
+    expect(providerCalls.filter((c) => c.action === "setStatus" && true)).toHaveLength(1);
+  });
+});
+
+describe("google-voice virtual devices and derived status (02 §4/§5.2)", () => {
+  beforeEach(async () => {
+    await db.prepare("DELETE FROM gv_device_addresses").run();
+    await db.prepare("DELETE FROM gv_email_domains").run();
+  });
+
+  it("creates a virtual google-voice device and derives setup status", async () => {
+    if (!hasGoogleVoice) return;
+    await call("/api/plugins/google-voice/enable", post({ enabled: true }));
+    const created = await call("/api/plugins/google-voice/devices", post({ name: "My Voice inbox" }));
+    expect(created.status).toBe(200);
+    const device = created.body.device as { id: string; platform: string };
+    expect(device.platform).toBe("google-voice");
+    const row = await db.prepare("SELECT platform, token_hash FROM devices WHERE id = ?").bind(device.id).first<{ platform: string; token_hash: string }>();
+    expect(row?.platform).toBe("google-voice");
+    expect(row?.token_hash).toBeTruthy();
+
+    const list = await call("/api/plugins/google-voice/devices");
+    expect((list.body.devices as Array<{ id: string }>).some((d) => d.id === device.id)).toBe(true);
+
+    const diag = await call(`/api/plugins/google-voice/devices/${device.id}/diagnostics`);
+    expect(diag.status).toBe(200);
+    const status = diag.body.setup_status as { overall: string; routing_status: string };
+    expect(status.routing_status).toBe("not_started");
+    expect(status.overall).toBe("待配置");
+    expect(diag.body.virtual).toBe(true);
+  });
+
+  it("lists domains with derived status", async () => {
+    if (!hasGoogleVoice) return;
+    await call("/api/plugins/google-voice/enable", post({ enabled: true }));
+    await call("/api/plugins/google-voice/domains", post({ domain: "gv.example.test" }));
+    const list = await call("/api/plugins/google-voice/domains");
+    const domain = (list.body.domains as Array<{ domain: string; status: string }>)[0];
+    expect(domain.domain).toBe("gv.example.test");
+    expect(domain.status).toBe("待配置");
   });
 });

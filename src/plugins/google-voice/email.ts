@@ -14,6 +14,7 @@ import { decodeMimeHeader } from "../core/email-limits";
 import { resolveIncomingAddress } from "./address-book";
 import { headerBlockOf, verifySource } from "./auth";
 import { bumpDiagnostic } from "./diagnostics";
+import { deliveryKeyDigest, recordDeliveryKey } from "./delivery";
 import { parseMime, primaryTextPart, type MimePart } from "./mime";
 import { classify } from "./parser";
 import { consumeSession, findOpenSessionForAddress, matchesChallenge, setConfirmation, isGoogleConfirmationLink } from "./setup";
@@ -22,6 +23,9 @@ import type { SmsInput } from "../../types";
 export const MAX_RAW_BYTES = 512 * 1024;
 /** Per-address, per-minute intake cap; Catch-all abuse must not become a DoS. */
 export const ADDRESS_RATE_LIMIT = 20;
+/** Per-device and global per-minute caps on top of the per-address one. */
+export const DEVICE_RATE_LIMIT = 60;
+export const GLOBAL_RATE_LIMIT = 300;
 
 export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promise<EmailDisposition> {
   const env = ctx.env;
@@ -42,6 +46,12 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
   if ((await consumeRateLimit(env.DB, `gv:${address.id}`, now)) > ADDRESS_RATE_LIMIT) {
     await bumpDiagnostic(env.DB, address.id, "rate_limited", now);
     event.setReject("Too many messages for this address");
+    return { action: "reject", reason: "rate_limited" };
+  }
+  if ((await consumeRateLimit(env.DB, `gv:device:${address.device_id}`, now)) > DEVICE_RATE_LIMIT ||
+      (await consumeRateLimit(env.DB, "gv:global", now)) > GLOBAL_RATE_LIMIT) {
+    await bumpDiagnostic(env.DB, address.id, "rate_limited", now);
+    event.setReject("Too many messages");
     return { action: "reject", reason: "rate_limited" };
   }
 
@@ -107,10 +117,18 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
   }
 
   // It is a real SMS. A matching open test consumes the session instead of
-  // being stored.
+  // being stored. A routing probe that matches also marks the domain as
+  // recently probed (the probe only proves that address's route is reachable).
   const probe = await matchProbe(ctx, address.id, classification.sms.content, now);
   if (probe) {
     await bumpDiagnostic(env.DB, address.id, probe === "negative_test" ? "irrelevant" : "valid_sms", now);
+    if (probe === "routing") {
+      try {
+        await env.DB.prepare("UPDATE gv_email_domains SET last_probe_at = ? WHERE id = ?").bind(now, address.domain_id).run();
+      } catch {
+        // Probe bookkeeping is best effort.
+      }
+    }
     return { action: "accept", detail: probe };
   }
 
@@ -142,21 +160,29 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
     receivedAt: now,
     receivedAtSource: "server",
   };
-  // Message-ID is transport-level only (it may repeat across forwards); it is
-  // used best-effort for dedup and scoped by deviceId inside the fingerprint.
+  // Message-ID is transport-level only (it may repeat across forwards); the
+  // delivery key scopes it to the device and is recorded in gv_delivery_keys.
+  // It becomes source_external_id, so the core's unique index makes the
+  // dedup atomic; the content fingerprint remains the P2 backstop.
   const transportId = scopedTransportId(topHeaders.get("message-id"));
+  const deliveryKey = await deliveryKeyDigest(device.id, transportId ?? null, classification.sms.from, classification.sms.content);
+  // The atomic dedup is the core's unique index on the source triple; the
+  // delivery-key table is only bookkeeping, recorded AFTER a successful (or
+  // duplicate) ingest so a DB failure never looks like a stored duplicate.
   const result = await ctx.ingest(env, { waitUntil: (p) => ctx.waitUntil(p) }, {
     device: device as never,
     bodyText: classification.sms.content,
     sms,
     clientId: transportId,
     clientIdPolicy: "best-effort",
+    source: { source_type: "google-voice", source_ref: device.id, source_external_id: deliveryKey },
   });
   if (!result.ok) {
     // A transient/DB failure must not look like success; throw so the SMTP
     // transaction fails and Gmail can retry per its own policy.
     throw new Error(`gv_ingest_failed:${result.error}`);
   }
+  if (!result.duplicate) await recordDeliveryKey(env.DB, device.id, deliveryKey, now);
   await bumpDiagnostic(env.DB, address.id, result.duplicate ? "duplicate" : "valid_sms", now);
   await touchAddressAddress(ctx, address.id, now);
   return { action: "accept", detail: result.duplicate ? "duplicate" : "stored" };

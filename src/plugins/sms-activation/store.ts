@@ -11,10 +11,13 @@ export interface AccountRow {
   provider: string;
   label: string;
   key_stored: string;
-  budget_limit: number | null;
-  budget_spent: number;
+  /** Integer minor units; NULL = budget not configured = purchases refused. */
+  budget_limit_minor: number | null;
+  budget_spent_minor: number;
   currency: string;
   enabled: number;
+  /** Virtual inbox device (platform 'sms-activation') that receives the codes. */
+  device_id: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -28,15 +31,19 @@ export interface OrderRow {
   service: string;
   country: number;
   operator: string | null;
+  /** CONTENT_KEY-sealed ciphertext, never plaintext (fail closed on missing key). */
   phone_number: string | null;
   provider_activation_id: string | null;
   status: string;
   state: OrderState;
-  cost: number | null;
+  /** Integer minor units. */
+  cost_minor: number | null;
   currency: string | null;
+  next_poll_at: number | null;
   request_key: string;
   confirm_token: string | null;
   confirmed_at: number | null;
+  /** CONTENT_KEY-sealed ciphertext. */
   sms_code: string | null;
   sms_text: string | null;
   last_synced_at: number | null;
@@ -60,24 +67,25 @@ export async function insertAccount(
     id: string;
     label: string;
     keyStored: string;
-    budgetLimit: number | null;
+    budgetLimitMinor: number | null;
     currency: string;
+    deviceId: string | null;
     now: number;
   },
 ): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO sa_accounts (id, provider, label, key_stored, budget_limit, budget_spent, currency, enabled, created_at, updated_at)
-       VALUES (?, 'herosms', ?, ?, ?, 0, ?, 0, ?, ?)`,
+      `INSERT INTO sa_accounts (id, provider, label, key_stored, budget_limit_minor, budget_spent_minor, currency, enabled, device_id, created_at, updated_at)
+       VALUES (?, 'herosms', ?, ?, ?, 0, ?, 0, ?, ?, ?)`,
     )
-    .bind(account.id, account.label, account.keyStored, account.budgetLimit, account.currency, account.now, account.now)
+    .bind(account.id, account.label, account.keyStored, account.budgetLimitMinor, account.currency, account.deviceId, account.now, account.now)
     .run();
 }
 
 export async function updateAccount(
   db: D1Database,
   id: string,
-  patch: { enabled?: boolean; keyStored?: string; budgetLimit?: number | null },
+  patch: { enabled?: boolean; keyStored?: string; budgetLimitMinor?: number | null },
   now: number,
 ): Promise<boolean> {
   const sets: string[] = ["updated_at = ?"];
@@ -90,37 +98,39 @@ export async function updateAccount(
     sets.unshift("key_stored = ?");
     binds.unshift(patch.keyStored);
   }
-  if (patch.budgetLimit !== undefined) {
-    sets.unshift("budget_limit = ?");
-    binds.unshift(patch.budgetLimit);
+  if (patch.budgetLimitMinor !== undefined) {
+    sets.unshift("budget_limit_minor = ?");
+    binds.unshift(patch.budgetLimitMinor);
   }
   const result = await db.prepare(`UPDATE sa_accounts SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, id).run();
   return Boolean(result.meta.changes);
 }
 
-/** Reserve budget BEFORE calling the provider; returns false if over limit. */
+/**
+ * Reserve budget BEFORE calling the provider (03 §4). Returns false when the
+ * reservation would exceed the limit OR when no budget is configured at all —
+ * an unconfigured budget blocks purchases by default, it never means "no cap".
+ */
 export async function reserveBudget(
   db: D1Database,
   accountId: string,
-  expectedCost: number,
+  expectedCostMinor: number,
   now: number,
 ): Promise<boolean> {
-  // Conditional update: only reserve when the reservation keeps us within the
-  // limit (NULL limit = no budget).
   const result = await db
     .prepare(
-      `UPDATE sa_accounts SET budget_spent = budget_spent + ?, updated_at = ?
-       WHERE id = ? AND (budget_limit IS NULL OR budget_spent + ? <= budget_limit)`,
+      `UPDATE sa_accounts SET budget_spent_minor = budget_spent_minor + ?, updated_at = ?
+       WHERE id = ? AND budget_limit_minor IS NOT NULL AND budget_spent_minor + ? <= budget_limit_minor`,
     )
-    .bind(expectedCost, now, accountId, expectedCost)
+    .bind(expectedCostMinor, now, accountId, expectedCostMinor)
     .run();
   return Boolean(result.meta.changes);
 }
 
-export async function releaseBudget(db: D1Database, accountId: string, amount: number, now: number): Promise<void> {
+export async function releaseBudget(db: D1Database, accountId: string, amountMinor: number, now: number): Promise<void> {
   await db
-    .prepare("UPDATE sa_accounts SET budget_spent = MAX(budget_spent - ?, 0), updated_at = ? WHERE id = ?")
-    .bind(amount, now, accountId)
+    .prepare("UPDATE sa_accounts SET budget_spent_minor = MAX(budget_spent_minor - ?, 0), updated_at = ? WHERE id = ?")
+    .bind(amountMinor, now, accountId)
     .run();
 }
 
@@ -132,16 +142,17 @@ export async function findOrder(db: D1Database, id: string): Promise<OrderRow | 
   return db.prepare("SELECT * FROM sa_orders WHERE id = ?").bind(id).first<OrderRow>();
 }
 
-/** Open orders that the poller should still settle. */
+/** Open orders that the poller should still settle (next_poll_at due first). */
 export async function listOpenOrders(db: D1Database, now: number, limit = 20): Promise<OrderRow[]> {
   const result = await db
     .prepare(
       `SELECT * FROM sa_orders
        WHERE state IN ('pending', 'purchased', 'unknown')
+         AND (next_poll_at IS NULL OR next_poll_at <= ?)
          AND (settle_after IS NULL OR settle_after <= ?)
-       ORDER BY created_at ASC LIMIT ?`,
+       ORDER BY COALESCE(next_poll_at, settle_after, created_at) ASC LIMIT ?`,
     )
-    .bind(now, limit)
+    .bind(now, now, limit)
     .all<OrderRow>();
   return result.results;
 }
@@ -171,7 +182,8 @@ export interface InsertOrderInput {
   operator: string | null;
   requestKey: string;
   confirmToken: string;
-  cost: number;
+  /** Estimated price in integer minor units. */
+  costMinor: number;
   now: number;
 }
 
@@ -182,9 +194,9 @@ export async function insertPendingOrder(db: D1Database, input: InsertOrderInput
       .prepare(
         `INSERT INTO sa_orders
          (id, account_id, provider, service, country, operator, phone_number, provider_activation_id, status,
-          state, cost, currency, request_key, confirm_token, confirmed_at, sms_code, sms_text, last_synced_at,
-          settle_after, created_at, updated_at)
-         VALUES (?, ?, 'herosms', ?, ?, ?, NULL, NULL, 'pending', 'pending', ?, NULL, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
+          state, cost_minor, currency, request_key, confirm_token, confirmed_at, sms_code, sms_text, last_synced_at,
+          settle_after, next_poll_at, created_at, updated_at)
+         VALUES (?, ?, 'herosms', ?, ?, ?, NULL, NULL, 'pending', 'pending', ?, NULL, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
       )
       .bind(
         input.id,
@@ -192,7 +204,7 @@ export async function insertPendingOrder(db: D1Database, input: InsertOrderInput
         input.service,
         input.country,
         input.operator,
-        input.cost,
+        input.costMinor,
         input.requestKey,
         input.confirmToken,
         input.now,
@@ -227,10 +239,10 @@ export async function recordPurchase(
   outcome: {
     state: OrderState;
     providerActivationId?: string | null;
-    phoneNumber?: string | null;
-    cost?: number | null;
+    /** Already sealed (CONTENT_KEY); stored as-is. */
+    phoneSealed?: string | null;
+    costMinor?: number | null;
     currency?: string | null;
-    smsText?: string | null;
     now: number;
   },
 ): Promise<void> {
@@ -238,17 +250,16 @@ export async function recordPurchase(
     .prepare(
       `UPDATE sa_orders SET
          state = ?, provider_activation_id = COALESCE(?, provider_activation_id),
-         phone_number = COALESCE(?, phone_number), cost = COALESCE(?, cost), currency = COALESCE(?, currency),
-         sms_text = COALESCE(?, sms_text), updated_at = ?
+         phone_number = COALESCE(?, phone_number), cost_minor = COALESCE(?, cost_minor), currency = COALESCE(?, currency),
+         updated_at = ?
        WHERE id = ?`,
     )
     .bind(
       outcome.state,
       outcome.providerActivationId ?? null,
-      outcome.phoneNumber ?? null,
-      outcome.cost ?? null,
+      outcome.phoneSealed ?? null,
+      outcome.costMinor ?? null,
       outcome.currency ?? null,
-      outcome.smsText ?? null,
       outcome.now,
       id,
     )
@@ -258,13 +269,13 @@ export async function recordPurchase(
 export async function recordSync(
   db: D1Database,
   id: string,
-  update: { smsCode?: string | null; smsText?: string | null; now: number },
+  update: { smsCodeSealed?: string | null; smsTextSealed?: string | null; now: number },
 ): Promise<void> {
   await db
     .prepare(
       "UPDATE sa_orders SET sms_code = COALESCE(?, sms_code), sms_text = COALESCE(?, sms_text), last_synced_at = ?, updated_at = ? WHERE id = ?",
     )
-    .bind(update.smsCode ?? null, update.smsText ?? null, update.now, update.now, id)
+    .bind(update.smsCodeSealed ?? null, update.smsTextSealed ?? null, update.now, update.now, id)
     .run();
 }
 
@@ -285,6 +296,40 @@ export async function settleOrder(
 
 export async function scheduleSettle(db: D1Database, id: string, settleAfter: number, now: number): Promise<void> {
   await db.prepare("UPDATE sa_orders SET settle_after = ?, updated_at = ? WHERE id = ?").bind(settleAfter, now, id).run();
+}
+
+/** Schedule the next provider poll for an order (03 §6 shared next_poll_at). */
+export async function scheduleNextPoll(db: D1Database, id: string, nextPollAt: number, now: number): Promise<void> {
+  await db.prepare("UPDATE sa_orders SET next_poll_at = ?, updated_at = ? WHERE id = ?").bind(nextPollAt, now, id).run();
+}
+
+// ── Quotes (03 §4): short-lived price snapshots; a purchase may pin one ────
+
+export interface QuoteRow {
+  id: string;
+  account_id: string;
+  service: string;
+  country: number;
+  operator: string | null;
+  price_minor: number;
+  currency: string;
+  expires_at: number;
+  selection_hash: string;
+  created_at: number;
+}
+
+export async function insertQuote(db: D1Database, quote: QuoteRow): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO sa_quotes (id, account_id, service, country, operator, price_minor, currency, expires_at, selection_hash, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(quote.id, quote.account_id, quote.service, quote.country, quote.operator, quote.price_minor, quote.currency, quote.expires_at, quote.selection_hash, quote.created_at)
+    .run();
+}
+
+export async function findQuote(db: D1Database, id: string): Promise<QuoteRow | null> {
+  return db.prepare("SELECT * FROM sa_quotes WHERE id = ?").bind(id).first<QuoteRow>();
 }
 
 export async function appendEvent(
@@ -314,4 +359,15 @@ export function orderStateForProviderError(error: ProviderError): OrderState {
 
 function isUniqueViolation(error: unknown): boolean {
   return error instanceof Error && error.message.includes("UNIQUE constraint failed");
+}
+
+// ── Per-account provider rate limit (03 §6): conservative 5 RPS, well below
+// the documented 50 RPS account ceiling; shared by every provider call. ──────
+import { consumeRateLimitWindow } from "../../db";
+
+export const PROVIDER_RPS_LIMIT = 5;
+
+/** Returns the hit count in the current 1-second window for this account. */
+export async function consumeProviderRate(db: D1Database, accountId: string, now: number): Promise<number> {
+  return consumeRateLimitWindow(db, `sa:${accountId}`, now, 1000);
 }

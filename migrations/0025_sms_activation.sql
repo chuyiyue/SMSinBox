@@ -1,14 +1,17 @@
 -- SMS activation plugin (HeroSMS provider adapter). Additive only.
 -- The provider key is stored encrypted with the core CONTENT_KEY envelope.
 -- A missing key refuses the purchase instead of falling back to plaintext.
+-- Money is ALWAYS integer minor units (e.g. cents); float amounts are forbidden
+-- (03 §3). phone_number / sms_code / sms_text hold CONTENT_KEY-sealed
+-- ciphertext, never plaintext; a missing key fails closed.
 
 CREATE TABLE IF NOT EXISTS sa_accounts (
   id TEXT PRIMARY KEY NOT NULL,
   provider TEXT NOT NULL DEFAULT 'herosms',
   label TEXT NOT NULL,
   key_stored TEXT NOT NULL,
-  budget_limit REAL,
-  budget_spent REAL NOT NULL DEFAULT 0,
+  budget_limit_minor INTEGER,
+  budget_spent_minor INTEGER NOT NULL DEFAULT 0,
   currency TEXT NOT NULL DEFAULT 'USD',
   enabled INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
@@ -27,7 +30,7 @@ CREATE TABLE IF NOT EXISTS sa_orders (
   status TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'pending'
     CHECK (state IN ('pending', 'purchased', 'settled', 'failed', 'unknown', 'canceled')),
-  cost REAL,
+  cost_minor INTEGER,
   currency TEXT,
   request_key TEXT NOT NULL UNIQUE,
   confirm_token TEXT,

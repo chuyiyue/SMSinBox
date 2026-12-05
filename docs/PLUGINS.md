@@ -77,6 +77,14 @@ node scripts/preflight-plugins.mjs   # 需要可访问生产 D1 时才有效
 
 预检活跃临时订单、未知购买结果、待结算任务；有则阻止移除该插件。无法访问生产状态时**不得声称安全**，需管理员完成预检。对邮件插件需确认 Gmail 已停止转发或接受拒收风险。
 
+## 统一收件箱来源契约（v3 detail）
+
+迁移 `0026_unified_inbox_sources.sql` 给 `messages` 增加 `source_type` / `source_ref` / `source_external_id`（历史行默认 `source_type='device'`），并建部分唯一索引 `(source_type, source_ref, source_external_id)` —— 插件重复投递同一条外部消息时由该索引原子去重，不再重复通知。
+
+- 设备 ingest 固定 `source_type=device`；Google Voice 写入 `source_type=google-voice`、`source_ref=虚拟设备 ID`、`source_external_id=投递键摘要`（`gv_delivery_keys` 留痕）；临时短信写入 `source_type=sms-activation`、`source_ref=订单 ID`、`source_external_id=供应商消息 ID 或加密指纹`。
+- `GET /api/v1/inbox/sources` 返回核心静态来源目录（插件被裁剪后标签仍在），`POST` 保存仅影响展示的隐藏偏好；`GET /api/v1/messages?source=device,google-voice` 按来源过滤，缺省为全部来源。隐藏来源**不影响**接收、通知与资金结算。
+- 外部 API（`/api/ext/v1/messages` 的 `source` 参数）与 MCP 消息工具同样透出来源三元组；验证码 `code_source` 新增 `provider`（供应商明确给出的值，AI 不覆盖）。
+
 ## 两个业务插件
 
 ### Google Voice
@@ -87,6 +95,8 @@ node scripts/preflight-plugins.mjs   # 需要可访问生产 D1 时才有效
 - 来源认证读取 raw 中**第一个** `Authentication-Results`，要求 `authserv-id` 为 `mx.cloudflare.net` 且 `dmarc=pass` 命中可信转发域；Gmail 转发证明的是**转发者**，不是原始 Voice 发件人。
 - 验证邮件与短信分离，确认链接**不会**被 Worker 自动访问。
 - 撤销地址保留墓碑，永不重新分配。
+- `POST /api/plugins/google-voice/devices` 创建 `platform=google-voice` 虚拟设备（无心跳、无可签发凭证，仅邮件路径经统一 ingest 写入）；诊断接口派生 §5.2 四维状态（routing / forwarding_confirmation / sms_test / 诊断）与域名状态（待配置/待测试/已测试/异常/停用）。
+- 邮件限流分三档：按地址 20/分钟、按设备 60/分钟、全局 300/分钟。
 
 ### 临时短信
 
@@ -96,5 +106,9 @@ HeroSMS 作为插件内供应商适配器，使用同一 Worker 的 fetch、Cron
 - 预算在调用供应商**之前**预留；购买需**明确确认**（每单确认令牌）。
 - 未知结果记为 `unknown` 并通过 `getActiveActivations` 对账，**禁止盲目重试**。
 - 供应商 URL 固定白名单；供应商 API 与购买者 API 严格分离（本适配器只访问买家 `handler_api.php`）。
+- **金额一律整数最小单位**（`*_minor`），禁止浮点金额；`0025` 起 `sa_accounts`/`sa_orders` 全部使用 INTEGER 列。**未配置预算（NULL）默认禁止购买**，不再是"不限"。
+- 号码与验证码以 `CONTENT_KEY` 密封存储，缺密钥 fail closed。
+- 受控路由：`GET /capabilities`（未验证能力一律 false）、`GET /accounts/:id/balance`、`GET /catalog`、`POST /quotes`（30 秒有效，购买可 pin，过期或选择变化 409）、`POST /orders/:id/refresh|cancel|complete|reconcile`；MCP 提供只读余额/目录/订单工具，验证码需显式 `otp:read`。
+- 轮询为 `next_poll_at` 调度 + 每账户 5 RPS 保守限速（低于已知 50 RPS 上限），429 退避 30 秒；收到短信经核心统一 ingest 入收件箱（见上）。
 
 **未验证项**（见 `REPORT-PLUGIN.md`）：买家侧入站 Webhook 未在官方文档中核实到签名/认证机制，因此**未启用**；仅使用轮询 + 服务端租约。

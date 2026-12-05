@@ -13,6 +13,7 @@ import {
 } from "../auth";
 import { guardContentWrite } from "../content-guard";
 import { decryptString, ENCRYPTED_PREFIX, resolveContentKey, revealCode, sealMessage, sealString } from "../crypto";
+import { isKnownSourceType, parseSourceFilter, readHiddenSources, SOURCE_CATALOG, SOURCE_TYPES, writeHiddenSources } from "../inbox-sources";
 import {
   accountPasswordLimited,
   clearAccountPasswordFailures,
@@ -238,6 +239,11 @@ export async function handleApi(request: Request, env: Env, ctx: WaitCtx = { wai
   if (path === "/api/v1/messages") {
     if (method !== "GET") return methodNotAllowed("GET");
     return list(request, env, url);
+  }
+  if (path === "/api/v1/inbox/sources") {
+    if (method === "GET") return inboxSources(request, env);
+    if (method === "POST") return setInboxSources(request, env);
+    return methodNotAllowed("GET, POST");
   }
   if (path === "/api/v1/notify/history") {
     if (method !== "GET") return methodNotAllowed("GET");
@@ -672,6 +678,10 @@ async function list(request: Request, env: Env, url: URL): Promise<Response> {
   }
   const like = compileLikeQuery(url.searchParams.get("q"));
   if (!like.ok) return json({ ok: false, error: like.error }, 400);
+  // ?source=device,google-voice — display filter only; absent means ALL
+  // sources. Hiding a source never affects receiving or notifications.
+  const sourceFilter = parseSourceFilter(url.searchParams.get("source"));
+  if (!sourceFilter.ok) return json({ ok: false, error: sourceFilter.error }, 400);
 
   const page = boundedInt(url.searchParams.get("page"), 1, 500);
   const pageSize = boundedInt(url.searchParams.get("page_size"), 20, 50);
@@ -685,6 +695,7 @@ async function list(request: Request, env: Env, url: URL): Promise<Response> {
     limit: pageSize,
     offset: (page - 1) * pageSize,
     contentKey: resolveContentKey(env.CONTENT_KEY),
+    sources: sourceFilter.sources,
   });
   return json({
     ok: true,
@@ -694,6 +705,35 @@ async function list(request: Request, env: Env, url: URL): Promise<Response> {
     total: result.total,
     search_truncated: result.searchTruncated,
   });
+}
+
+// The static source catalog (labels survive plugin trimming) plus the admin's
+// display-only hidden-source preference. GET is a plain read; POST is a
+// preference write with the same CSRF + auth bar as other console writes.
+async function inboxSources(request: Request, env: Env): Promise<Response> {
+  const user = await requireUser(request, env);
+  if (user instanceof Response) return user;
+  const hidden = await readHiddenSources(env.DB);
+  return json({
+    ok: true,
+    sources: SOURCE_CATALOG.map((entry) => ({ ...entry, hidden: hidden.includes(entry.type) })),
+    default_all: true,
+  });
+}
+
+async function setInboxSources(request: Request, env: Env): Promise<Response> {
+  if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
+  const user = await requireUser(request, env);
+  if (user instanceof Response) return user;
+  const body = await readJson(request);
+  if (!body.ok) return body.response;
+  const raw = (body.value as Record<string, unknown>).hidden;
+  if (!Array.isArray(raw) || raw.length > SOURCE_TYPES.length || raw.some((item) => typeof item !== "string" || !isKnownSourceType(item))) {
+    return json({ ok: false, error: "hidden 必须是已知来源类型数组" }, 400);
+  }
+  await writeHiddenSources(env.DB, raw as string[]);
+  logInfo({ message: "inbox_sources_updated", user_id: user.id, hidden: (raw as string[]).length });
+  return json({ ok: true, hidden: raw });
 }
 
 async function detail(request: Request, env: Env, rawId: string): Promise<Response> {
@@ -1257,6 +1297,9 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
       encrypted: sealed.encrypted,
       translatedContent: sealed.translatedContent,
       sourceLang: null,
+      sourceType: "device",
+      sourceRef: device.id,
+      sourceExternalId: null,
     }, plan.write, "zh-CN");
   } catch (error) {
     if (!isDedupConstraint(error, plan)) throw error;

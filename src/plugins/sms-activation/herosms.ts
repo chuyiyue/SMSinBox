@@ -16,6 +16,8 @@
 // The provider URL is a fixed allowlist; a user can never inject an arbitrary
 // proxy. The buyer API and the partner/protocol API are kept strictly apart:
 // this file speaks only to the buyer handler_api.php endpoint.
+import { toMinorUnits } from "./money";
+
 const BUYER_BASE = "https://hero-sms.com/stubs/handler_api.php";
 
 /** Anything else is refused before a fetch is built. */
@@ -31,7 +33,11 @@ export type HeroSmsAction =
   | "getHistory"
   | "getAllSms"
   | "cancelActivation"
-  | "finishActivation";
+  | "finishActivation"
+  | "getServicesList"
+  | "getCountries"
+  | "getOperators"
+  | "getPrices";
 
 export class ProviderError extends Error {
   constructor(
@@ -108,11 +114,53 @@ export function classifyProviderError(res: ProviderResponse): ProviderError | nu
   return null;
 }
 
+/**
+ * Capability matrix (03 §2). Everything not positively verified against the
+ * buyer documentation + a real account stays FALSE; the UI renders actions
+ * from this list and must not promise an unverified capability.
+ */
+export interface ProviderCapabilities {
+  supportsWebhook: boolean;
+  supportsPurchaseIdempotency: boolean;
+  supportsOrderHistory: boolean;
+  supportsPriceCap: boolean;
+  supportsMultipleSms: boolean;
+  supportsCancel: boolean;
+  supportsComplete: boolean;
+}
+
+export function providerCapabilities(): ProviderCapabilities {
+  return {
+    // No signed/authenticated buyer webhook exists in the verifiable docs.
+    supportsWebhook: false,
+    // The provider does not echo a client idempotency key; we keep a local
+    // request_key instead, so provider-side idempotency stays unverified.
+    supportsPurchaseIdempotency: false,
+    // getActiveActivations / getHistory are documented buyer actions and are
+    // used for reconciliation of `unknown` purchases.
+    supportsOrderHistory: true,
+    // maxPrice exists as a parameter but its enforcement is unverified.
+    supportsPriceCap: false,
+    supportsMultipleSms: false,
+    // setStatus 8 (cancel) / 6 (complete) are documented.
+    supportsCancel: true,
+    supportsComplete: true,
+  };
+}
+
+/** Parse the legacy text balance `ACCESS_BALANCE:12.34` into minor units. */
+export function parseBalance(text: string): number | null {
+  const match = /ACCESS_BALANCE[:\s]*([0-9]+(?:\.[0-9]+)?)/i.exec(text);
+  if (!match) return null;
+  return toMinorUnits(match[1]);
+}
+
 export interface ActivationBought {
   activationId: string;
   phoneNumber: string;
-  cost: number | null;
-  currency: number | null;
+  /** Integer minor units (converted once at this boundary); null if absent. */
+  costMinor: number | null;
+  currency: string | null;
   countryCode: number | null;
 }
 
@@ -131,11 +179,12 @@ export function parseActivation(json: unknown): ActivationBought | null {
   if (id === undefined || typeof phone !== "string" || !phone.trim()) return null;
   const activationId = String(id);
   if (!NUMERIC_ID_RE.test(activationId)) return null;
+  const currency = record.currency;
   return {
     activationId,
     phoneNumber: phone.trim(),
-    cost: numberOrNull(record.activationCost ?? record.cost),
-    currency: numberOrNull(record.currency),
+    costMinor: toMinorUnits(record.activationCost ?? record.cost),
+    currency: typeof currency === "string" && /^[A-Za-z]{3}$/.test(currency) ? currency.toUpperCase() : (typeof currency === "number" ? String(currency) : null),
     countryCode: numberOrNull(record.countryCode ?? record.country),
   };
 }

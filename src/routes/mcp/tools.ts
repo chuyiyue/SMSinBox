@@ -99,6 +99,9 @@ const messageSchema = objectSchema({
   code: nullableString,
   received_at: integerSchema,
   created_at: integerSchema,
+  source_type: stringSchema,
+  source_ref: nullableString,
+  source_external_id: nullableString,
 });
 const messagePageSchema = paginatedSchema("messages", messageSchema);
 
@@ -109,7 +112,7 @@ const otpProperties = {
   device_id: stringSchema,
   device_name: stringSchema,
   received_at: integerSchema,
-  code_source: { enum: ["regex", "workers-ai", null] },
+  code_source: { enum: ["regex", "workers-ai", "provider", null] },
   code_status: { enum: ["recognized", "none"] },
 };
 
@@ -121,7 +124,7 @@ const waitOtpFoundSchema = objectSchema({
   device_id: stringSchema,
   device_name: stringSchema,
   received_at: integerSchema,
-  code_source: { enum: ["regex", "workers-ai", null] },
+  code_source: { enum: ["regex", "workers-ai", "provider", null] },
   code_status: { const: "recognized" },
   waited_ms: integerSchema,
 });
@@ -669,6 +672,8 @@ async function toolGetLatestOtp(
         code_source: message.code_source,
         code_status: "expired",
         age_seconds: ageSeconds,
+        source_type: message.source_type,
+        source_ref: message.source_ref,
       },
     };
   }
@@ -693,6 +698,8 @@ async function toolGetLatestOtp(
       code_source: message.code_source,
       code_status: "recognized",
       age_seconds: ageSeconds,
+      source_type: message.source_type,
+      source_ref: message.source_ref,
     },
   };
 }
@@ -755,6 +762,8 @@ async function toolWaitForOtp(
           code_source: message.code_source,
           code_status: "recognized",
           waited_ms: Date.now() - startedAt,
+          source_type: message.source_type,
+          source_ref: message.source_ref,
         },
       };
     }
@@ -822,6 +831,8 @@ async function toolSearchOtp(
     received_at: m.received_at,
     code_source: m.code_source,
     code_status: m.code ? "recognized" : "none",
+    source_type: m.source_type,
+    source_ref: m.source_ref,
   }));
 
   const nextCursor = nextCursorOf(result.messages, result.hasMore);

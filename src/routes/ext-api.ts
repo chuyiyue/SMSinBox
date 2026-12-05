@@ -16,6 +16,7 @@ import {
 } from "../db";
 import { json } from "../http";
 import { compileLikeQuery } from "../search";
+import { parseSourceFilter } from "../inbox-sources";
 import type { MessageView } from "../types";
 import { APP_VERSION } from "../version";
 import { createDeviceForUser, rotateDevicePushForUser } from "./api";
@@ -45,6 +46,9 @@ export function formatExtMessage(m: MessageView) {
     code: m.code,
     received_at: m.received_at,
     created_at: m.created_at,
+    source_type: m.source_type,
+    source_ref: m.source_ref,
+    source_external_id: m.source_external_id,
   };
 }
 
@@ -152,6 +156,11 @@ async function handleListMessages(url: URL, env: Env, token: import("./ext-auth"
   const since = parseTimestamp(url.searchParams.get("since"));
   const until = parseTimestamp(url.searchParams.get("until"));
   const q = url.searchParams.get("q")?.trim() || null;
+  // ?source=device,google-voice — absent means ALL sources (the default).
+  const sourceFilter = parseSourceFilter(url.searchParams.get("source"));
+  if (!sourceFilter.ok) {
+    return extError(400, "BAD_REQUEST", sourceFilter.error);
+  }
 
   if (deviceId && !deviceInScope(token, deviceId)) {
     return extOkPaged([], { limit, offset, total: 0 });
@@ -175,6 +184,7 @@ async function handleListMessages(url: URL, env: Env, token: import("./ext-auth"
     limit,
     offset,
     contentKey,
+    sources: sourceFilter.sources,
   });
 
   return extOkPaged(result.messages.map(formatExtMessage), { limit, offset, total: result.total });
@@ -231,6 +241,8 @@ async function handleGetLatestOtp(url: URL, env: Env, token: import("./ext-auth"
     received_at: message.received_at,
     code_source: message.code_source,
     code_status: "recognized",
+    source_type: message.source_type,
+    source_ref: message.source_ref,
   });
 }
 
@@ -273,6 +285,8 @@ async function handleSearchOtp(url: URL, env: Env, token: import("./ext-auth").A
     received_at: m.received_at,
     code_source: m.code_source,
     code_status: m.code ? "recognized" : "none",
+    source_type: m.source_type,
+    source_ref: m.source_ref,
   }));
 
   return extOkPaged(items, { limit, offset, total: result.total });

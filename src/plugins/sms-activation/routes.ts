@@ -1,5 +1,6 @@
 import { json, readLimitedBytes } from "../../http";
 import { errorText, logError } from "../../log";
+import { sha256Hex } from "../../auth";
 import type { PluginContext, RouteDefinition } from "../core/types";
 import { routeParams } from "../core/router";
 import { manifest } from "./manifest";
@@ -7,13 +8,18 @@ import {
   confirmOrder,
   findOrder,
   findOrderByRequestKey,
+  findQuote,
   insertPendingOrder,
+  insertQuote,
   listAccounts,
   listOpenOrders,
 } from "./store";
+import type { OrderRow } from "./store";
 import { signConfirmToken, validatePurchaseInput } from "./orders";
-import { openAccountKey, purchaseConfirmedOrder, syncOrder } from "./purchase";
+import { commandOrder, openAccountKey, purchaseConfirmedOrder, reconcileUnknownOrder, syncOrder, providerRateAllows, PurchaseError } from "./purchase";
 import { createAccount, removeAccount, toggleAccount } from "./accounts";
+import { classifyProviderError, heroSmsGet, parseBalance, providerCapabilities, type ProviderResponse } from "./herosms";
+import { toMinorUnits } from "./money";
 
 export { manifest };
 
@@ -60,7 +66,79 @@ async function readJson(request: Request): Promise<{ ok: true; value: Record<str
   }
 }
 
+/** Read-only provider call helper: key + rate limit + error classification. */
+async function providerRead(
+  plugin: PluginContext,
+  accountId: string,
+  action: Parameters<typeof heroSmsGet>[1],
+  params: Record<string, string | number | undefined>,
+): Promise<{ error: Response } | { response: ProviderResponse }> {
+  const account = await plugin.env.DB.prepare("SELECT * FROM sa_accounts WHERE id = ?").bind(accountId).first();
+  if (!account) return { error: json({ ok: false, error: "账号不存在" }, 404) } as const;
+  const apiKey = await openAccountKey(plugin, account as never);
+  if (!apiKey) return { error: json({ ok: false, error: "凭证加密未启用或无法解密" }, 409) } as const;
+  if (!(await providerRateAllows(plugin, accountId))) {
+    return { error: json({ ok: false, error: "供应商请求过于频繁，请稍后再试" }, 429, { "retry-after": "5" }) } as const;
+  }
+  try {
+    const response = await heroSmsGet(apiKey, action, params);
+    const providerError = classifyProviderError(response);
+    if (providerError) return { error: json({ ok: false, error: `供应商错误: ${providerError.kind}` }, 502) } as const;
+    return { response } as const;
+  } catch (error) {
+    logError({ message: "sa_provider_read_failed", error: errorText(error) });
+    return { error: json({ ok: false, error: "供应商请求失败" }, 502) } as const;
+  }
+}
+
+/** Public order shape: never leaks plaintext phone or code in list responses. */
+function publicOrder(order: OrderRow) {
+  return {
+    id: order.id,
+    account_id: order.account_id,
+    provider: order.provider,
+    service: order.service,
+    country: order.country,
+    operator: order.operator,
+    state: order.state,
+    status: order.status,
+    cost_minor: order.cost_minor,
+    currency: order.currency,
+    has_phone: (order.phone_number ?? "").length > 0,
+    has_code: (order.sms_code ?? "").length > 0,
+    provider_activation_id: order.provider_activation_id,
+    created_at: order.created_at,
+    confirmed_at: order.confirmed_at,
+    last_synced_at: order.last_synced_at,
+    next_poll_at: order.next_poll_at,
+  };
+}
+
+/** Detail shape for the admin console: decrypts phone (never the code list). */
+async function detailOrder(plugin: PluginContext, order: OrderRow) {
+  const phone = await plugin.openSecret(order.phone_number);
+  return {
+    ...publicOrder(order),
+    phone_number: phone ? maskPhone(phone) : null,
+  };
+}
+
+function maskPhone(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length <= 4) return "****";
+  return `****${digits.slice(-4)}`;
+}
+
 export const routes: readonly RouteDefinition[] = [
+  {
+    path: "/capabilities",
+    method: "GET",
+    auth: "admin",
+    handler: async () => {
+      // §2: unverified capabilities stay false; the UI renders from this.
+      return json({ ok: true, provider: "herosms", capabilities: providerCapabilities() });
+    },
+  },
   {
     path: "/accounts",
     method: "GET",
@@ -75,10 +153,11 @@ export const routes: readonly RouteDefinition[] = [
           label: account.label,
           provider: account.provider,
           enabled: account.enabled === 1,
-          budget_limit: account.budget_limit,
-          budget_spent: account.budget_spent,
+          budget_limit_minor: account.budget_limit_minor,
+          budget_spent_minor: account.budget_spent_minor,
           currency: account.currency,
           has_key: account.key_stored.length > 0,
+          device_id: account.device_id,
         })),
       });
     },
@@ -111,6 +190,92 @@ export const routes: readonly RouteDefinition[] = [
       return removeAccount(plugin, routeParams(request).accountId ?? "");
     },
   },
+  // account.test + balance.get (read-only; never stores anything).
+  {
+    path: "/accounts/:accountId/balance",
+    method: "GET",
+    auth: "admin",
+    handler: async ({ request, plugin }) => {
+      const accountId = routeParams(request).accountId ?? "";
+      const result = await providerRead(plugin, accountId, "getBalance", {});
+      if ("error" in result) return result.error;
+      const balanceMinor = parseBalance(result.response.text);
+      const row = await plugin.env.DB.prepare("SELECT currency FROM sa_accounts WHERE id = ?").bind(accountId).first<{ currency: string }>();
+      return json({
+        ok: true,
+        account_id: accountId,
+        balance_minor: balanceMinor,
+        currency: row?.currency ?? "USD",
+        fetched_at: plugin.now,
+      });
+    },
+  },
+  // catalog.search (read-only): countries / services / prices.
+  {
+    path: "/catalog",
+    method: "GET",
+    auth: "admin",
+    handler: async ({ plugin, url }) => {
+      const accountId = url.searchParams.get("account_id") ?? "";
+      if (!accountId || !UUID_RE.test(accountId)) return json({ ok: false, error: "请提供有效的 account_id" }, 400);
+      const service = url.searchParams.get("service")?.trim() || undefined;
+      const countryRaw = url.searchParams.get("country");
+      const country = countryRaw !== null && /^\d+$/.test(countryRaw) ? Number(countryRaw) : undefined;
+      const kind = url.searchParams.get("kind") ?? "prices";
+      const action = kind === "countries" ? "getCountries" : kind === "services" ? "getServicesList" : "getPrices";
+      const params: Record<string, string | number | undefined> = {};
+      if (action === "getPrices") {
+        params.service = service;
+        params.country = country;
+      } else if (action === "getServicesList") {
+        params.country = country;
+      }
+      const result = await providerRead(plugin, accountId, action, params);
+      if ("error" in result) return result.error;
+      // Bound the payload: catalog lists can be large.
+      const text = result.response.text.slice(0, 64 * 1024);
+      return json({ ok: true, kind, raw: text, fetched_at: plugin.now });
+    },
+  },
+  // quote.create: a short-lived (30 s) price snapshot the purchase can pin.
+  {
+    path: "/quotes",
+    method: "POST",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin }) => {
+      const body = await readJson(request);
+      if (!body.ok) return body.response;
+      const accountId = typeof body.value.account_id === "string" ? body.value.account_id : "";
+      if (!UUID_RE.test(accountId)) return json({ ok: false, error: "供应商账号无效" }, 400);
+      const service = typeof body.value.service === "string" ? body.value.service.trim().toLowerCase() : "";
+      if (!/^[a-z0-9_-]{1,32}$/.test(service)) return json({ ok: false, error: "服务代码无效" }, 400);
+      const country = parseMinorCountry(body.value.country);
+      if (country === null) return json({ ok: false, error: "国家代码无效" }, 400);
+      const operator = typeof body.value.operator === "string" && body.value.operator.trim() ? body.value.operator.trim() : null;
+
+      const result = await providerRead(plugin, accountId, "getPrices", { service, country });
+      if ("error" in result) return result.error;
+      const priceMinor = extractPriceMinor(result.response.json, service, country);
+      if (priceMinor === null) return json({ ok: false, error: "未找到该服务/国家的价格，请调整后重试" }, 404);
+      const now = plugin.now;
+      const id = crypto.randomUUID();
+      const selectionHash = await sha256Hex(`${accountId}|${service}|${country}|${operator ?? ""}|${priceMinor}`);
+      const quote = {
+        id,
+        account_id: accountId,
+        service,
+        country,
+        operator,
+        price_minor: priceMinor,
+        currency: "USD",
+        expires_at: now + 30_000,
+        selection_hash: selectionHash,
+        created_at: now,
+      };
+      await insertQuote(plugin.env.DB, quote);
+      return json({ ok: true, quote: { ...quote, selection_hash: undefined } });
+    },
+  },
 
   // The purchase is two-step: create a pending, confirmed-nothing order and
   // return its token; the admin then POSTs /orders/:id/confirm.
@@ -123,6 +288,18 @@ export const routes: readonly RouteDefinition[] = [
       if (!body.ok) return body.response;
       const parsed = validatePurchaseInput(body.value);
       if ("error" in parsed) return json({ ok: false, error: parsed.error }, 400);
+      // A pinned quote must be fresh and match the selection; a price change or
+      // expiry forces a re-quote instead of a surprise charge.
+      let costMinor = parsed.estimatedCostMinor;
+      if (parsed.quoteId) {
+        const quote = await findQuote(plugin.env.DB, parsed.quoteId);
+        const expectedHash = await sha256Hex(`${parsed.accountId}|${parsed.service}|${parsed.country}|${parsed.operator ?? ""}|${quote?.price_minor ?? "x"}`);
+        if (!quote || quote.account_id !== parsed.accountId || quote.expires_at <= plugin.now ||
+            quote.selection_hash !== expectedHash || quote.service !== parsed.service || quote.country !== parsed.country) {
+          return json({ ok: false, error: "报价已过期或与选择不一致，请重新获取报价", code: "QUOTE_STALE" }, 409);
+        }
+        costMinor = quote.price_minor;
+      }
       const existing = await findOrderByRequestKey(plugin.env.DB, parsed.requestKey);
       if (existing) {
         // Idempotent: the same request_key returns the same order, never a
@@ -144,13 +321,11 @@ export const routes: readonly RouteDefinition[] = [
         operator: parsed.operator,
         requestKey: parsed.requestKey,
         confirmToken: digest,
-        cost: parsed.estimatedCost,
+        costMinor,
         now: plugin.now,
       });
       if (!order) {
         // Lost a concurrent insert race: return the winning order idempotently.
-        // Its confirm_token belongs to the other request; this caller must not
-        // receive a second token, but the order identity is the same.
         const winner = await findOrderByRequestKey(plugin.env.DB, parsed.requestKey);
         if (winner) return json({ ok: true, order: publicOrder(winner), duplicate: true });
         return json({ ok: false, error: "重复的购买请求" }, 409);
@@ -179,8 +354,8 @@ export const routes: readonly RouteDefinition[] = [
       } catch (error) {
         logError({ message: "sa_purchase_failed", order_id: orderId, error: errorText(error) });
         const current = await findOrder(plugin.env.DB, orderId);
-        const status = error instanceof Error && "status" in error ? Number((error as { status: number }).status) : 502;
-        return json({ ok: false, error: "购买失败，请核对订单状态", order: current ? publicOrder(current) : null }, status);
+        const status = error instanceof PurchaseError ? error.status : 502;
+        return json({ ok: false, error: error instanceof PurchaseError ? error.message : "购买失败，请核对订单状态", order: current ? publicOrder(current) : null }, status);
       }
     },
   },
@@ -211,9 +386,10 @@ export const routes: readonly RouteDefinition[] = [
       if (!UUID_RE.test(orderId)) return json({ ok: false, error: "订单不存在" }, 404);
       const order = await findOrder(plugin.env.DB, orderId);
       if (!order) return json({ ok: false, error: "订单不存在" }, 404);
-      // Viewing an order refreshes it once (page-open polling).
+      // Viewing an order refreshes it once (page-open polling, §6).
       if (order.provider_activation_id && order.state !== "unknown" &&
-          (order.state === "purchased" || order.state === "pending")) {
+          (order.state === "purchased" || order.state === "pending") &&
+          (order.next_poll_at === null || order.next_poll_at <= plugin.now)) {
         try {
           await syncOrder(plugin, order);
         } catch {
@@ -221,7 +397,65 @@ export const routes: readonly RouteDefinition[] = [
         }
       }
       const fresh = await findOrder(plugin.env.DB, orderId);
-      return json({ ok: true, order: publicOrder(fresh ?? order) });
+      return json({ ok: true, order: await detailOrder(plugin, fresh ?? order) });
+    },
+  },
+  // order.refresh: force a provider sync now (lease-free, but rate limited).
+  {
+    path: "/orders/:orderId/refresh",
+    method: "POST",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin }) => {
+      const orderId = routeParams(request).orderId ?? "";
+      if (!UUID_RE.test(orderId)) return json({ ok: false, error: "订单不存在" }, 404);
+      const order = await findOrder(plugin.env.DB, orderId);
+      if (!order) return json({ ok: false, error: "订单不存在" }, 404);
+      try {
+        const updated = await syncOrder(plugin, order);
+        return json({ ok: true, order: publicOrder(updated) });
+      } catch (error) {
+        const status = error instanceof PurchaseError ? error.status : 502;
+        return json({ ok: false, error: "同步失败，稍后由轮询重试", code: "SYNC_FAILED" }, status);
+      }
+    },
+  },
+  // order.cancel / order.complete: independent, idempotent persisted commands.
+  {
+    path: "/orders/:orderId/cancel",
+    method: "POST",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin }) => {
+      const result = await runCommand(plugin, routeParams(request).orderId ?? "", "cancel");
+      return json(result.ok ? { ok: true, order: result.order } : { ok: false, error: result.error }, result.status);
+    },
+  },
+  {
+    path: "/orders/:orderId/complete",
+    method: "POST",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin }) => {
+      const result = await runCommand(plugin, routeParams(request).orderId ?? "", "complete");
+      return json(result.ok ? { ok: true, order: result.order } : { ok: false, error: result.error }, result.status);
+    },
+  },
+  // reconcile.review: manual review of an `unknown` purchase outcome.
+  {
+    path: "/orders/:orderId/reconcile",
+    method: "POST",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin }) => {
+      const orderId = routeParams(request).orderId ?? "";
+      if (!UUID_RE.test(orderId)) return json({ ok: false, error: "订单不存在" }, 404);
+      const order = await findOrder(plugin.env.DB, orderId);
+      if (!order) return json({ ok: false, error: "订单不存在" }, 404);
+      if (order.state !== "unknown") return json({ ok: false, error: "仅未知结果订单需要对账", code: "NOT_UNKNOWN" }, 409);
+      try {
+        const updated = await reconcileUnknownOrder(plugin, order);
+        return json({ ok: true, order: publicOrder(updated) });
+      } catch (error) {
+        logError({ message: "sa_reconcile_failed", order_id: orderId, error: errorText(error) });
+        return json({ ok: false, error: "对账失败，请稍后重试或人工核对供应商后台" }, 502);
+      }
     },
   },
   {
@@ -239,34 +473,48 @@ export const routes: readonly RouteDefinition[] = [
   },
 ];
 
-function publicOrder(order: {
-  id: string;
-  service: string;
-  country: number;
-  operator: string | null;
-  phone_number: string | null;
-  provider_activation_id: string | null;
-  state: string;
-  status: string;
-  cost: number | null;
-  currency: string | null;
-  created_at: number;
-  confirmed_at: number | null;
-  sms_code: string | null;
-}) {
-  return {
-    id: order.id,
-    service: order.service,
-    country: order.country,
-    operator: order.operator,
-    phone_number: order.phone_number,
-    state: order.state,
-    cost: order.cost,
-    currency: order.currency,
-    has_code: (order.sms_code ?? "").length > 0,
-    created_at: order.created_at,
-    confirmed_at: order.confirmed_at,
+async function runCommand(plugin: PluginContext, orderId: string, action: "cancel" | "complete") {
+  if (!UUID_RE.test(orderId)) return { ok: false, error: "订单不存在", status: 404 };
+  const order = await findOrder(plugin.env.DB, orderId);
+  if (!order) return { ok: false, error: "订单不存在", status: 404 };
+  try {
+    const updated = await commandOrder(plugin, order, action);
+    return { ok: true, order: publicOrder(updated), status: 200 };
+  } catch (error) {
+    const status = error instanceof PurchaseError ? error.status : 502;
+    return { ok: false, error: error instanceof PurchaseError ? error.message : "操作失败", status };
+  }
+}
+
+function parseMinorCountry(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return null;
+  return value;
+}
+
+/** Best-effort price extraction from a getPrices payload (shapes vary; null = re-quote). */
+function extractPriceMinor(json: unknown, service: string, country: number): number | null {
+  const rows: Array<Record<string, unknown>> = [];
+  const collect = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) collect(item);
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    if (record.service !== undefined || record.price !== undefined || record.cost !== undefined) rows.push(record);
+    for (const value of Object.values(record)) {
+      if (value && typeof value === "object") collect(value);
+    }
   };
+  collect(json);
+  for (const row of rows) {
+    const rowService = String(row.service ?? row.serviceCode ?? "");
+    const rowCountry = Number(row.country ?? row.countryCode ?? -1);
+    if (rowService !== service || rowCountry !== country) continue;
+    const minor = toMinorUnits(row.price ?? row.cost ?? row.activationCost);
+    if (minor !== null) return minor;
+  }
+  return null;
 }
 
 function bounded(raw: string | null, fallback: number, max: number): number {

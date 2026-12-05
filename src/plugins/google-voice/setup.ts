@@ -118,6 +118,61 @@ export async function pruneSessions(db: D1Database, now: number): Promise<void> 
   await db.prepare("DELETE FROM gv_setup_sessions WHERE expires_at < ?").bind(now - 24 * 60 * 60 * 1000).run();
 }
 
+/** Latest session per purpose for a device (GV §5.2 status model). */
+export async function latestSessionsByPurpose(
+  db: D1Database,
+  deviceId: string,
+  now: number,
+): Promise<Record<SetupPurpose, SetupSession | null>> {
+  const rows = await db
+    .prepare(
+      `SELECT * FROM gv_setup_sessions
+       WHERE device_id = ? AND expires_at > ?
+       ORDER BY created_at DESC`,
+    )
+    .bind(deviceId, now)
+    .all<SetupSession>();
+  const out: Record<SetupPurpose, SetupSession | null> = { routing: null, sms_test: null, negative_test: null };
+  for (const row of rows.results) {
+    if (out[row.purpose] === null) out[row.purpose] = row;
+  }
+  return out;
+}
+
+export interface DeviceSetupStatus {
+  routing_status: "not_started" | "probe_passed" | "pending";
+  forwarding_confirmation_status: "none" | "received" | "consumed";
+  sms_test_status: "not_started" | "passed" | "pending";
+  negative_test_status: "not_started" | "observed" | "clear" | "skipped";
+  /** Derived overall state; never claims more than the evidence shows. */
+  overall: "待配置" | "待验证" | "已验证可收件" | "存在警告";
+}
+
+/**
+ * Derive the §5.2 evidence-based status. A consumed sms_test means a real,
+ * authenticated SMS arrived and matched the challenge; a confirmation payload
+ * on an open session means Gmail's confirmation mail was received (NOT that
+ * the admin completed the confirmation in Gmail).
+ */
+export async function deriveSetupStatus(db: D1Database, deviceId: string, now: number): Promise<DeviceSetupStatus> {
+  const sessions = await latestSessionsByPurpose(db, deviceId, now);
+  const routing = sessions.routing;
+  const smsTest = sessions.sms_test;
+  const negative = sessions.negative_test;
+  const status: DeviceSetupStatus = {
+    routing_status: routing ? (routing.consumed_at ? "probe_passed" : "pending") : "not_started",
+    forwarding_confirmation_status: "none",
+    sms_test_status: smsTest ? (smsTest.consumed_at ? "passed" : "pending") : "not_started",
+    negative_test_status: negative ? (negative.consumed_at ? "observed" : "skipped") : "not_started",
+    overall: "待配置",
+  };
+  if (routing?.encrypted_confirmation) status.forwarding_confirmation_status = "received";
+  if (routing?.consumed_at) status.forwarding_confirmation_status = "consumed";
+  if (status.sms_test_status === "passed") status.overall = "已验证可收件";
+  else if (status.routing_status === "probe_passed" || status.forwarding_confirmation_status !== "none") status.overall = "待验证";
+  return status;
+}
+
 /** A minimal, verified-looking HTTPS confirmation hint (never fetched). */
 export function isGoogleConfirmationLink(raw: string): boolean {
   // Only an exact Google mail-settings host + path is surfaced; anything else

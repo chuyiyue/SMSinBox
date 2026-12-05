@@ -4,14 +4,14 @@
 import { guardContentWrite } from "./content-guard";
 import { resolveContentKey, revealCode, sealMessage } from "./crypto";
 import { DEDUP_UNAVAILABLE, IDEMPOTENCY_UNAVAILABLE, resolveDedupKeys } from "./dedup-keys";
-import { insertMessage, readAdminTranslatePrefs } from "./db";
+import { findMessageBySourceExternalId, insertMessage, readAdminTranslatePrefs } from "./db";
 import { findDedupMatch, isDedupConstraint, planMessageDedup } from "./message-dedup";
 import { recognizeCode } from "./code-recognition";
 import { logError, logInfo } from "./log";
 import { scheduleSmsNotifications, touchSmsDevice } from "./notify-outbox";
 import { buildRawPayload } from "./parse";
 import { translateSmsContent } from "./translate";
-import type { DeviceRecord, SmsInput } from "./types";
+import type { DeviceRecord, MessageSource, SmsInput } from "./types";
 
 export interface IngestStoreInput {
   device: DeviceRecord;
@@ -31,6 +31,16 @@ export interface IngestStoreInput {
   clientTimestamp?: number | string | null;
   /** Opt out of translation for paths where a second AI call is unwelcome. */
   translate?: boolean;
+  /**
+   * Unified-inbox source triple (GV §15 / SA §11). Device ingest passes
+   * { sourceType: "device" }; plugins pass their own type + ref + external id.
+   */
+  source?: MessageSource;
+  /**
+   * A code supplied by the source itself (e.g. the SMS-activation provider).
+   * It wins over AI/regex recognition and is stored with code_source "provider".
+   */
+  providerCode?: string | null;
 }
 
 export type IngestStoreResult =
@@ -70,7 +80,9 @@ export async function storeIngestMessage(
   const guard = await guardContentWrite(env.DB, contentKey, env.CONTENT_ENCRYPTION_REQUIRED);
   if (!guard.ok) return { ok: false, status: guard.status, error: guard.error };
 
-  const recognized = await recognizeCode(env, sms.content);
+  // A provider-supplied code is authoritative for its message; recognition
+  // only runs when the source did not provide one (never overwrite it).
+  const recognized = input.providerCode ? { code: input.providerCode, source: "provider" as const } : await recognizeCode(env, sms.content);
   const code = recognized.code;
   const { translation, locale } = input.translate === false
     ? { translation: null as null, locale: "zh-CN" as const }
@@ -100,6 +112,9 @@ export async function storeIngestMessage(
       encrypted: sealed.encrypted,
       translatedContent: sealed.translatedContent,
       sourceLang: translation?.sourceLang ?? null,
+      sourceType: input.source?.source_type ?? "device",
+      sourceRef: input.source?.source_ref ?? null,
+      sourceExternalId: input.source?.source_external_id ?? null,
     }, plan.write, locale);
   } catch (error) {
     if (!isDedupConstraint(error, plan)) throw error;
@@ -110,6 +125,18 @@ export async function storeIngestMessage(
   if (!stored) {
     const raced = await duplicateResult(env, device.id, await findDedupMatch(env.DB, plan, device.id, contentKey, keys), now, contentKey);
     if (raced) return raced;
+    // The insert may have been refused by the (source_type, source_ref,
+    // source_external_id) unique guard instead: that is a duplicate delivery.
+    const source = input.source;
+    if (source?.source_external_id && source.source_ref) {
+      const existing = await findMessageBySourceExternalId(env.DB, source.source_type, source.source_ref, source.source_external_id);
+      if (existing) {
+        const code = await revealCode(contentKey, existing.code, existing.encrypted === 1);
+        await touchSmsDevice(env, device.id, now);
+        logInfo({ message: "sms_duplicate", device_id: device.id, message_id: existing.id, via: "source_external_id" });
+        return { ok: true, id: existing.id, code, duplicate: true };
+      }
+    }
     const currentGuard = await guardContentWrite(env.DB, contentKey, env.CONTENT_ENCRYPTION_REQUIRED);
     return { ok: false, status: 503, error: currentGuard.ok ? DEDUP_UNAVAILABLE : currentGuard.error };
   }

@@ -58,6 +58,9 @@ type MessageRow = {
   encrypted: number;
   translated_content: string | null;
   source_lang: string | null;
+  source_type?: string;
+  source_ref?: string | null;
+  source_external_id?: string | null;
 };
 
 type UserRow = {
@@ -230,12 +233,20 @@ function createDb() {
           if (sql.includes("INSERT INTO notify_outbox")) return { meta: { changes: 0 } };
           if (sql.includes("INSERT INTO messages")) {
             state.beforeMessageInsert?.();
+            // Bind layout (dedup present): 0-16 select values, 17-19 dedup,
+            // 20 encrypted guard, 21 encryption key, 22 dedup key, 23 marker,
+            // 24-27 source triple guard, 28-29 bucket/legacy hashes.
             // Conditional guarded insert: encrypted rows always land, plaintext
             // only while the protection marker is not "1".
             const encrypted = Number(args[11]);
-            const required = state.meta.get(String(args[18])) === "1";
+            const required = state.meta.get(String(args[21])) === "1";
             if (encrypted !== 1 && required) return { meta: { changes: 0 } };
-            if (args.length > 16 && (state.meta.get(String(args[19])) ?? null) !== args[20]) {
+            if ((state.meta.get(String(args[22])) ?? null) !== args[23]) {
+              return { meta: { changes: 0 } };
+            }
+            const sourceExternalId = args[24] == null ? null : String(args[24]);
+            if (sourceExternalId !== null && state.messages.some((row) =>
+              row.source_type === String(args[25]) && row.source_ref === String(args[26]) && row.source_external_id === sourceExternalId)) {
               return { meta: { changes: 0 } };
             }
             state.messages.push({
@@ -245,9 +256,9 @@ function createDb() {
               to_number: String(args[3]),
               content: String(args[4]),
               content_hash: String(args[5]),
-              dedup_hash_v2: args[14] == null ? null : String(args[14]),
-              dedup_key_version: args[15] == null ? null : Number(args[15]),
-              client_message_id: args[16] == null ? null : String(args[16]),
+              dedup_hash_v2: args[17] == null ? null : String(args[17]),
+              dedup_key_version: args[18] == null ? null : Number(args[18]),
+              client_message_id: args[19] == null ? null : String(args[19]),
               code: args[6] == null ? null : String(args[6]),
               code_source: args[7] == null ? null : String(args[7]),
               raw_payload: String(args[8]),
@@ -256,6 +267,9 @@ function createDb() {
               encrypted: Number(args[11]),
               translated_content: args[12] == null ? null : String(args[12]),
               source_lang: args[13] == null ? null : String(args[13]),
+              source_type: String(args[14]),
+              source_ref: args[15] == null ? null : String(args[15]),
+              source_external_id: args[16] == null ? null : String(args[16]),
             });
             return { meta: { changes: 1 } };
           }

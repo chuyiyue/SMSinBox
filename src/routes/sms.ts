@@ -145,6 +145,7 @@ async function storeSms(
     clientId: headerId ?? parsed.messageId,
     clientIdPolicy: "enforce",
     clientTimestamp: parsed.clientTimestamp ?? null,
+    source: { source_type: "device", source_ref: device.id, source_external_id: null },
   });
   if (!result.ok) return json({ ok: false, error: result.error }, result.status);
   return json({ ok: true, id: result.id, code: result.code, ...(result.duplicate ? { duplicate: true } : {}) });

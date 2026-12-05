@@ -51,6 +51,8 @@ const state = {
   read: loadReadSet(),
   manageMode: false,
   checked: new Set(),
+  sourceCatalog: [],
+  hiddenSources: new Set(),
 };
 
 let filters;
@@ -311,6 +313,8 @@ async function boot(token) {
   const preferred = params.get("device") || params.get("device_id") || "";
   await loadDevices(preferred);
   if (token !== viewToken) return;
+  await loadSourceCatalog();
+  if (token !== viewToken) return;
   await loadMessages();
   if (token !== viewToken) return;
   startRealtime();
@@ -551,6 +555,12 @@ function renderMessage(message) {
     device.textContent = message.device_name;
     senderLine.append(device);
   }
+  if (message.source_type && message.source_type !== "device") {
+    const badge = document.createElement("span");
+    badge.className = "message-source";
+    badge.textContent = t(`source.${message.source_type}`) || message.source_type;
+    senderLine.append(badge);
+  }
   if (hasTranslation(message)) {
     const tag = document.createElement("span");
     tag.className = "message-translated";
@@ -715,6 +725,7 @@ function buildDetail(message) {
   meta.append(
     detailRow(t("inbox.fromLabel"), message.from_number || t("inbox.unknownSender")),
     detailRow(t("inbox.device"), message.device_name || message.device_id || t("inbox.unknownDevice")),
+    detailRow(t("inbox.source"), (message.source_type && message.source_type !== "device" ? (t(`source.${message.source_type}`) || message.source_type) : t("source.device"))),
   );
   const stamp = receivedStamp(message.received_at);
   if (stamp) meta.append(detailRow(t("inbox.receivedLabel"), formatDateTime(message.received_at) || stamp));
@@ -1131,6 +1142,59 @@ function rangeSince() {
   return null;
 }
 
+function visibleSources() {
+  const types = state.sourceCatalog.map((entry) => entry.type);
+  if (types.length === 0) return null;
+  const visible = types.filter((type) => !state.hiddenSources.has(type));
+  if (visible.length === types.length) return null; // all sources = default
+  return visible;
+}
+
+async function loadSourceCatalog() {
+  try {
+    const result = await api("/api/v1/inbox/sources");
+    if (!result.response.ok) return;
+    state.sourceCatalog = result.data.sources || [];
+    state.hiddenSources = new Set((result.data.sources || []).filter((entry) => entry.hidden).map((entry) => entry.type));
+    paintSourceToggles();
+  } catch {
+    // Catalog is optional; without it the inbox shows all sources.
+  }
+}
+
+function paintSourceToggles() {
+  const host = document.querySelector("#source-toggles");
+  if (!host) return;
+  host.replaceChildren();
+  for (const entry of state.sourceCatalog) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "segment source-toggle";
+    button.dataset.source = entry.type;
+    const hidden = state.hiddenSources.has(entry.type);
+    button.setAttribute("aria-pressed", String(!hidden));
+    button.classList.toggle("is-active", !hidden);
+    button.textContent = t(entry.labelKey || "source.device");
+    button.addEventListener("click", () => {
+      if (state.hiddenSources.has(entry.type)) state.hiddenSources.delete(entry.type);
+      else state.hiddenSources.add(entry.type);
+      paintSourceToggles();
+      persistHiddenSources().catch(() => {});
+      state.page = 1;
+      loadMessages().catch(showError);
+    });
+    host.append(button);
+  }
+}
+
+async function persistHiddenSources() {
+  await api("/api/v1/inbox/sources", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ hidden: [...state.hiddenSources] }),
+  });
+}
+
 function queryParams(page) {
   const params = new URLSearchParams();
   if (deviceSelect.value) params.set("device_id", deviceSelect.value);
@@ -1140,6 +1204,8 @@ function queryParams(page) {
   if (query && !queryTooLong()) params.set("q", query);
   const since = rangeSince();
   if (since != null) params.set("since", String(since));
+  const visible = visibleSources();
+  if (visible !== null) params.set("source", visible.join(","));
   params.set("page", String(page));
   params.set("page_size", String(PAGE_SIZE));
   return params;

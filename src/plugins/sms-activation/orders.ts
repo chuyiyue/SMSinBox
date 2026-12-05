@@ -4,6 +4,7 @@
 // CONTENT_KEY when available) so a purchase cannot be triggered by a replayed
 // or guessed request. The stored value is what confirmOrder compares against.
 import { sha256Hex } from "../../auth";
+import { parseMinor } from "./money";
 
 export interface ValidPurchase {
   accountId: string;
@@ -11,7 +12,10 @@ export interface ValidPurchase {
   country: number;
   operator: string | null;
   requestKey: string;
-  estimatedCost: number;
+  /** Estimated price in integer minor units (float money is forbidden). */
+  estimatedCostMinor: number;
+  /** Optional pinned quote; verified for expiry + selection match at order time. */
+  quoteId: string | null;
 }
 
 const SERVICE_RE = /^[a-z0-9_-]{1,32}$/;
@@ -30,10 +34,11 @@ export function validatePurchaseInput(value: unknown): ValidPurchase | { error: 
   if (operator && !SERVICE_RE.test(operator)) return { error: "运营商无效" };
   const requestKey = typeof record.request_key === "string" ? record.request_key.trim() : "";
   if (!REQUEST_KEY_RE.test(requestKey)) return { error: "缺少有效的 request_key（用于防重复购买）" };
-  const estimatedCost = typeof record.estimated_cost === "number" && record.estimated_cost >= 0
-    ? record.estimated_cost
-    : 1;
-  return { accountId, service, country, operator, requestKey, estimatedCost };
+  // Money is integer minor units only; a float or missing estimate falls back
+  // to a conservative guess that still goes through the budget reservation.
+  const estimatedCostMinor = parseMinor(record.estimated_cost_minor) ?? 100;
+  const quoteId = typeof record.quote_id === "string" && /^[0-9a-f-]{36}$/i.test(record.quote_id) ? record.quote_id : null;
+  return { accountId, service, country, operator, requestKey, estimatedCostMinor, quoteId };
 }
 
 /** Generate the confirmation token; the stored value is its SHA-256 digest. */

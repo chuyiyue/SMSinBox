@@ -3,10 +3,12 @@ import { manifest } from "./manifest";
 import { routes, isReady, isDraining } from "./routes";
 import { runSettlement } from "./settle";
 import { pruneUnknownOrders } from "./prune";
+import { tools } from "./tools";
 
 const plugin: PluginModule = {
   manifest,
   routes,
+  tools,
   ready: isReady,
   draining: isDraining,
   scheduled: runSettlement,
