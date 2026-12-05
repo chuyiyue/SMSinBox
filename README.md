@@ -173,6 +173,7 @@ npx wrangler d1 migrations apply smsinbox --remote
 ```
 
 迁移文件在 `migrations/`，按文件名从 `0001_init.sql` 一直到 `0022_notify_outbox.sql`。  
+其中推送链接的字段与唯一索引由 `migrations/0005_device_push.sql` 引入，发布清单见 `docs/RELEASE_IOS_V2.md`。
 **一定要先跑完迁移，再部署 Worker**——新代码会读新列；库还没升级时部署会踩坑。
 
 ### 第 4 步：设置必填机密

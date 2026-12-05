@@ -206,17 +206,14 @@
   height: 62%;
   object-fit: contain;
 }
-/* The system (default) avatar shows the brand symbol as a glyph on a
-   themed disc. currentColor keeps the glyph readable in both themes. */
-.avatar.has-logo-symbol {
-  background: var(--surface);
-  border: 1px solid var(--border);
-}
-.avatar .avatar-logo-symbol {
+/* The system (default) avatar uses the app icon, a full-bleed design:
+   it fills the whole circle exactly like a flag. */
+.avatar .avatar-logo-fill {
   display: block;
-  width: 62%;
-  height: 62%;
-  color: var(--text);
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
 }
 .avatar .avatar-type-icon {
   width: 60%;
