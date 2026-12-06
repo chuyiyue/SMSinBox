@@ -1386,9 +1386,11 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
   display: grid;
   gap: var(--space-6);
 }
+/* Single measure between cards: the grid gap is the whole 24px and the
+   divider is the next card's top border, sitting at the edge of that
+   gap with no extra padding above the card content. */
 .plugin-card + .plugin-card {
   border-top: 1px solid var(--border);
-  padding-top: var(--space-6);
 }
 
 .plugin-panel {
