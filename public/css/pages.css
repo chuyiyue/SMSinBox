@@ -1491,8 +1491,9 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
 .plugin-disabled-hint { margin-top: 8px; }
 
 /* Wizard overlay reuses the modal chrome with a wider card and a step bar. */
-.plugin-wizard-root { position: fixed; inset: 0; z-index: 60; }
-.plugin-wizard-card { max-width: 640px; width: min(640px, calc(100vw - 24px)); max-height: min(86vh, 900px); overflow: auto; }
+.plugin-wizard-root { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 24px; }
+.plugin-wizard-root .modal { width: min(640px, 100%); }
+.plugin-wizard-card { max-width: 640px; width: 100%; max-height: min(86vh, 900px); overflow: auto; }
 .wizard-steps {
   list-style: none;
   display: flex;
@@ -1522,6 +1523,8 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
 .wizard-footer { justify-content: flex-end; }
 
 @media (max-width: 639px) {
+  .plugin-wizard-root { padding: 0; align-items: end; }
+  .plugin-wizard-root .modal { width: 100%; }
   .wizard-steps { flex-direction: column; gap: 8px; }
   .wizard-step + .wizard-step::before { content: none; }
   .wizard-step.is-active { position: relative; padding-left: 6px; border-left: 2px solid currentColor; }
