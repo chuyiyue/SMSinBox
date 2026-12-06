@@ -5,6 +5,8 @@ import {
   channelFromRow,
   defaultDeps,
   deliverChannels,
+  deliverOutboxChannel,
+  NotifyDeliveryError,
   type NotifyDeps,
   type NotifyResult,
   mergeChannelConfig,
@@ -602,6 +604,240 @@ describe("notification text and config", () => {
     expect(calls[0]?.[4]).toBe("webhook");
     expect(String(calls[0]?.[8])).toContain("正文");
     expect(JSON.stringify(calls[0])).not.toContain("abc123");
+  });
+});
+
+describe("meowpush", () => {
+  const PUSH_KEY = "mpdvSecretKey12345";
+  const noSmtp: NotifyDeps["openSmtp"] = async () => {
+    throw new Error("unused");
+  };
+
+  it("parses and masks push keys, rejecting invalid ones", () => {
+    const parsed = parseChannelInput({ kind: "meowpush", push_key: PUSH_KEY });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.config).toEqual({ push_key: PUSH_KEY });
+      expect(redactConfig(parsed.kind, parsed.config)).toEqual({ push_key: "****2345" });
+    }
+    expect(parseChannelInput({ kind: "meowpush", push_key: "" }).ok).toBe(false);
+    expect(parseChannelInput({ kind: "meowpush", push_key: "dvSecretKey12345" }).ok).toBe(false);
+    expect(parseChannelInput({ kind: "meowpush", push_key: "mp has space" }).ok).toBe(false);
+    expect(parseChannelInput({ kind: "meowpush", push_key: `mp${"a".repeat(256)}` }).ok).toBe(false);
+    expect(parseChannelInput({ kind: "meowpush", push_key: "mpab12" }).ok).toBe(true);
+  });
+
+  it("sends key in the JSON body to the fixed endpoint with no auth header", async () => {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const results = await deliverChannels(
+      [channel({ kind: "meowpush", config: { push_key: PUSH_KEY } })],
+      { title: "标".repeat(300), text: "正".repeat(5000) },
+      {
+        fetch: async (input, init) => {
+          calls.push({ url: String(input), init });
+          return Response.json({
+            notification_id: "n-1",
+            accepted: 1,
+            failed: 0,
+            results: [{ key: PUSH_KEY, source_keys: [PUSH_KEY], status: "accepted", transport: "apns", message_id: "m-1" }],
+          });
+        },
+        openSmtp: noSmtp,
+      },
+    );
+    expect(results[0]?.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://send.meowpush.com/");
+    expect(calls[0]?.init?.method).toBe("POST");
+    expect(calls[0]?.init?.redirect).toBe("manual");
+    const headers = calls[0]?.init?.headers as Record<string, string>;
+    expect(headers["content-type"]).toBe("application/json");
+    expect(Object.keys(headers)).toEqual(["content-type"]);
+    const body = JSON.parse(String(calls[0]?.init?.body ?? "{}"));
+    expect(body.key).toBe(PUSH_KEY);
+    expect(body.title).toHaveLength(256);
+    expect(body.body).toHaveLength(4000);
+  });
+
+  it("treats HTTP 200 with failed > 0 as a failure carrying the reason code", async () => {
+    const deps: NotifyDeps = {
+      fetch: async () => Response.json({
+        notification_id: "n-2",
+        accepted: 0,
+        failed: 1,
+        results: [{ key: PUSH_KEY, status: "failed", transport: null, reason: "quota_exceeded", retry_at: Date.now() + 60_000 }],
+      }),
+      openSmtp: noSmtp,
+    };
+    const results = await deliverChannels(
+      [channel({ kind: "meowpush", config: { push_key: PUSH_KEY } })],
+      { title: "t", text: "x" },
+      deps,
+    );
+    expect(results[0]?.ok).toBe(false);
+    expect(results[0]?.error).toContain("quota_exceeded");
+    await expect(deliverOutboxChannel(
+      channel({ kind: "meowpush", config: { push_key: PUSH_KEY } }),
+      { title: "t", text: "x" },
+      "task-1",
+      deps,
+    )).rejects.toMatchObject({ code: "quota_exceeded", retryable: true });
+  });
+
+  it("classifies 429 as retryable with the Retry-After delay and 401 as final", async () => {
+    const rateLimited: NotifyDeps = {
+      fetch: async () => Response.json(
+        { error: { code: "rate_limited", message: "rate limited" } },
+        { status: 429, headers: { "Retry-After": "7" } },
+      ),
+      openSmtp: noSmtp,
+    };
+    const rateLimitedError = await deliverOutboxChannel(
+      channel({ kind: "meowpush", config: { push_key: PUSH_KEY } }),
+      { title: "t", text: "x" },
+      "task-2",
+      rateLimited,
+    ).catch((error: unknown) => error);
+    expect(rateLimitedError).toBeInstanceOf(NotifyDeliveryError);
+    expect(rateLimitedError).toMatchObject({ code: "http_429", retryable: true, retryAfterMs: 7000 });
+    // Direct path (test-send) surfaces the server's error.code.
+    const direct = await deliverChannels(
+      [channel({ kind: "meowpush", config: { push_key: PUSH_KEY } })],
+      { title: "t", text: "x" },
+      rateLimited,
+    );
+    expect(direct[0]?.ok).toBe(false);
+    expect(direct[0]?.error).toContain("rate_limited");
+
+    const unauthorized: NotifyDeps = {
+      fetch: async () => Response.json(
+        { error: { code: "invalid_key", message: "invalid push key" } },
+        { status: 401 },
+      ),
+      openSmtp: noSmtp,
+    };
+    await expect(deliverOutboxChannel(
+      channel({ kind: "meowpush", config: { push_key: PUSH_KEY } }),
+      { title: "t", text: "x" },
+      "task-3",
+      unauthorized,
+    )).rejects.toMatchObject({ code: "http_401", retryable: false });
+    const directAuth = await deliverChannels(
+      [channel({ kind: "meowpush", config: { push_key: PUSH_KEY } })],
+      { title: "t", text: "x" },
+      unauthorized,
+    );
+    expect(directAuth[0]?.ok).toBe(false);
+    expect(directAuth[0]?.error).toContain("invalid_key");
+  });
+
+  it("never leaks the push key into results or logs on failure", async () => {
+    const errors: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((line) => {
+      errors.push(String(line));
+    });
+    try {
+      const transportFailed = await deliverChannels(
+        [channel({ kind: "meowpush", config: { push_key: PUSH_KEY } })],
+        { title: "t", text: "x" },
+        {
+          fetch: async () => {
+            throw new Error(`request body {"key":"${PUSH_KEY}","title":"t"} could not be sent`);
+          },
+          openSmtp: noSmtp,
+        },
+      );
+      expect(transportFailed[0]?.ok).toBe(false);
+      expect(transportFailed[0]?.error).not.toContain(PUSH_KEY);
+      expect(JSON.stringify(transportFailed)).not.toContain(PUSH_KEY);
+      expect(errors.join("")).not.toContain(PUSH_KEY);
+
+      const rejected = await deliverChannels(
+        [channel({ kind: "meowpush", config: { push_key: PUSH_KEY } })],
+        { title: "t", text: "x" },
+        {
+          fetch: async () => Response.json({
+            accepted: 0,
+            failed: 1,
+            results: [{ key: PUSH_KEY, status: "failed", reason: "key_revoked" }],
+          }),
+          openSmtp: noSmtp,
+        },
+      );
+      expect(rejected[0]?.ok).toBe(false);
+      expect(rejected[0]?.error).toBe("key_revoked");
+      expect(JSON.stringify(rejected)).not.toContain(PUSH_KEY);
+      expect(errors.join("")).not.toContain(PUSH_KEY);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("creates a MeowPush channel enabled by default and returns only the masked key", async () => {
+    const inserts: unknown[][] = [];
+    const db = {
+      prepare(sql: string) {
+        const statement = {
+          args: [] as unknown[],
+          bind(...args: unknown[]) { statement.args = args; return statement; },
+          async first() { return sessionUser(); },
+          async all() { return { results: [] }; },
+          async run() {
+            if (sql.includes("INSERT INTO notify_channels")) inserts.push(statement.args);
+            return { meta: { changes: 1 } };
+          },
+        };
+        return statement;
+      },
+    } as unknown as D1Database;
+    const created = await handleApi(
+      new Request("https://sms.example/api/v1/notifications", {
+        method: "POST",
+        headers: { cookie: "smsinbox_session=sms_session_token_value", "content-type": "application/json" },
+        body: JSON.stringify({ kind: "meowpush", push_key: PUSH_KEY }),
+      }),
+      authedEnv(db),
+    );
+    expect(created.status).toBe(200);
+    const body = await created.json() as { channel: { enabled: boolean; config: { push_key: string } } };
+    expect(body.channel.enabled).toBe(true);
+    expect(body.channel.config.push_key).toBe("****2345");
+    expect(inserts).toHaveLength(1);
+    // INSERT INTO notify_channels (id, user_id, kind, config, enabled, created_at, note)
+    expect(inserts[0]?.[2]).toBe("meowpush");
+    expect(inserts[0]?.[4]).toBe(1);
+    expect(JSON.stringify(body)).not.toContain(PUSH_KEY);
+  });
+
+  it("reports a clear error when testing a disabled channel", async () => {
+    const stored = row({ kind: "meowpush", config: JSON.stringify({ push_key: PUSH_KEY }), enabled: 0 });
+    const db = {
+      prepare(sql: string) {
+        const statement = {
+          bind() { return statement; },
+          async first() {
+            if (sql.includes("FROM sessions s")) return sessionUser();
+            if (sql.includes("FROM notify_channels")) return stored;
+            return null;
+          },
+          async all() { return { results: [] }; },
+          async run() { return { meta: { changes: 1 } }; },
+        };
+        return statement;
+      },
+    } as unknown as D1Database;
+    const response = await handleApi(
+      new Request("https://sms.example/api/v1/notifications/11111111-1111-4111-8111-111111111111/test", {
+        method: "POST",
+        headers: { cookie: "smsinbox_session=sms_session_token_value", "content-type": "application/json" },
+        body: "{}",
+      }),
+      authedEnv(db),
+    );
+    expect(response.status).toBe(409);
+    const body = await response.json() as { ok: boolean; error: string };
+    expect(body.ok).toBe(false);
+    expect(body.error).toContain("渠道未启用");
   });
 });
 

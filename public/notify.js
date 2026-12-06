@@ -52,6 +52,12 @@ const KINDS = [
     hint: () => t("notify.kindGroupBot"),
     icon: '<use href="/icons.svg#icon-message-square-text"/>',
   },
+  {
+    kind: "meowpush",
+    label: () => t("notify.kindMeowpush"),
+    hint: () => t("notify.kindMeowpushHint"),
+    icon: '<use href="/icons.svg#icon-bell"/>',
+  },
 ];
 
 let form;
@@ -80,6 +86,7 @@ const SECRET_FIELDS = {
   email: ["webhook_url", "smtp_password", "resend_api_key"],
   webhook: ["url"],
   notifyx: ["api_key"],
+  meowpush: ["push_key"],
   feishu: ["webhook_url", "secret"],
   dingtalk: ["webhook_url", "secret"],
 };
@@ -482,6 +489,13 @@ function renderFields() {
       secretField("API 密钥", "api_key"),
       field("群组 ID（可选）", "team", "1234567890", "off"),
       help("在哪里获取", "登录 NotifyX 控制台，先建好通道配置，再到「API 密钥管理」生成密钥。密钥关联一个通道；要发到群组时填群组 ID，不用群组可留空", "https://www.notifyx.cn/help"),
+    );
+    return;
+  }
+  if (selectedKind === "meowpush") {
+    fields.append(
+      secretField(t("notify.meowpushKey"), "push_key"),
+      help(t("notify.where"), t("notify.meowpushHelp"), "https://docs.meowpush.com/zh/api"),
     );
     return;
   }
@@ -898,6 +912,7 @@ function describe(channel) {
   if (channel.kind === "wecom") return hostOf(config.webhook_url);
   if (channel.kind === "webhook") return hostOf(config.url);
   if (channel.kind === "notifyx") return config.team ? `群组 ${config.team}` : "";
+  if (channel.kind === "meowpush") return maskTail(config.push_key);
   if (channel.kind === "bark") return maskTail(config.device_key);
   if (channel.kind === "feishu" || channel.kind === "dingtalk") return hostOf(config.webhook_url);
   if (channel.kind === "email") return config.to || "";
