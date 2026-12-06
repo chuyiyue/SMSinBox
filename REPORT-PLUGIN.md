@@ -45,9 +45,9 @@
 - Cron 结算使用 D1 条件租约，停用后仍收尾（draining）。
 
 ### 前端
-- `public/plugins.html`/`plugins.js`：已构建插件、版本、配置健康、启停/显示开关；未构建插件只读显示“未包含，需重新部署”，**无安装按钮**。
+- 设置页 `users.html` 功能设置内的插件小节（`users.js`；原独立页 `public/plugins.html`/`plugins.js` 已移除）：已构建插件、版本、启用开关；未构建插件只读显示“未包含，需重新部署”，**无安装按钮**。
 - `public/{google-voice,sms-activation}.html` + `public/plugin-page.js`：schema 驱动的通用配置表单（隐藏密钥字段）。
-- 菜单/路由按同一构建清单生成（`menu.js`），核心 `registry.js` 保持冻结、独立；i18n 补全 zh/en。
+- 路由按同一构建清单生成（`menu.js`），核心 `registry.js` 保持冻结、独立；i18n 补全 zh/en。
 
 ### CI / 文档
 - `.github/workflows/deploy.yml`：`plugin: ${{ secrets.PLUGIN || vars.PLUGIN || 'all' }}`（Secret 优先于 Variable，显式构建进程变量可覆盖），生成→校验→测试→迁移→部署。

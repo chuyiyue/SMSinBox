@@ -19,13 +19,12 @@
   // Only modules marked for the nav render here; a module with nav: false
   // (users / 系统管理) stays routable but is entered through the sidebar
   // account button, so SMSINBOX_NAV mirrors exactly what is rendered.
-  // Compiled plugins from the build-generated manifest are appended after the
-  // core entries; the core registry stays frozen and independent.
+  // Compiled plugin pages stay routable through the shell's route map (which
+  // still unions SMSINBOX_PLUGIN_MODULES), but they no longer get their own
+  // sidebar entries: plugin management lives in the settings page.
   var NAV_ITEMS = (window.SMSINBOX_MODULES || []).filter(function (item) {
     return item.nav !== false;
-  }).concat((window.SMSINBOX_PLUGIN_MODULES || []).filter(function (item) {
-    return item.nav !== false;
-  }));
+  });
   window.SMSINBOX_NAV = NAV_ITEMS;
 
   // The sidebar chrome is defined ONCE here and rendered into every page's
@@ -71,14 +70,29 @@
     if (!nav) return;
     var active = canonicalPath(location.pathname);
     nav.replaceChildren();
+    var section = "";
     for (var index = 0; index < NAV_ITEMS.length; index += 1) {
       var item = NAV_ITEMS[index];
+      // A module with a `section` starts a labelled group; the header key is
+      // "nav.section.<section>" in both the boot tables and public/i18n.js.
+      if (item.section) {
+        if (item.section !== section) {
+          section = item.section;
+          var header = document.createElement("div");
+          header.className = "sidebar-section";
+          var sectionKey = "nav.section." + section;
+          header.setAttribute("data-i18n", sectionKey);
+          header.textContent = bootT(sectionKey);
+          nav.append(header);
+        }
+      } else {
+        section = "";
+      }
       var link = document.createElement("a");
       link.href = item.href;
       link.setAttribute("data-nav-key", item.key);
-      // Core modules derive the label from their key; compiled plugin entries
-      // carry an explicit i18n key in `title` (e.g. "plugin.googleVoice").
-      var labelKey = item.plugin ? item.title : "nav." + item.key;
+      // Nav modules derive the label from their key.
+      var labelKey = "nav." + item.key;
       link.title = bootT(labelKey);
       link.setAttribute("data-i18n-attr", "title:" + labelKey);
       if (item.href === active) {
@@ -350,6 +364,7 @@
     "nav.devices": "设备列表",
     "nav.notify": "推送渠道",
     "nav.api-mcp": "API 与 MCP",
+    "nav.section.features": "功能",
     "nav.users": "系统管理",
     "nav.collapse": "收起侧栏",
     "nav.expand": "展开侧栏",
@@ -373,6 +388,7 @@
     "nav.devices": "Devices",
     "nav.notify": "Notifications",
     "nav.api-mcp": "API & MCP",
+    "nav.section.features": "Features",
     "nav.users": "Settings",
     "nav.collapse": "Collapse sidebar",
     "nav.expand": "Expand sidebar",

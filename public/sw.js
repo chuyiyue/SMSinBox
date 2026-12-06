@@ -23,7 +23,6 @@ const PRECACHE = [
   "/login.js",
   "/notify.js",
   "/plugin-page.js",
-  "/plugins.js",
   "/pwa.js",
   "/registry.js",
   "/shell.js",
