@@ -107,7 +107,7 @@ async function renderSaAccounts(panel) {
 }
 
 function saAccountRecord(account, panel) {
-  const record = el("div", "record plugin-record");
+  const record = el("div", "plugin-record");
   const head = el("div", "plugin-record-head");
   head.append(el("strong", null, account.label));
   head.append(badge(account.enabled ? t("gv.domains.enabled") : t("gv.domains.disabled"), account.enabled ? "is-ok" : "is-muted"));
@@ -304,7 +304,7 @@ async function renderSaOrders(panel) {
   }
 
   // Quote form (03 §4): a 30-second price snapshot the purchase must pin.
-  const quoteBox = el("div", "plugin-probe-box");
+  const quoteBox = el("div", "plugin-inline-form");
   const quoteForm = el("form", "plugin-form");
   const accountSelect = selectField(usable.map((account) => ({ value: account.id, label: account.label })), usable[0].id);
   const serviceInput = textField("", { placeholder: "tg", maxlength: 32 });
@@ -460,7 +460,7 @@ const SA_STATE_MAP = {
 };
 
 function saOrderRecord(order) {
-  const record = el("div", "record plugin-record");
+  const record = el("div", "plugin-record");
   const head = el("div", "plugin-record-head");
   head.append(el("strong", null, `${order.service || "—"} · ${order.country ?? "—"}`));
   const state = SA_STATE_MAP[order.state] ?? SA_STATE_MAP.pending;

@@ -128,7 +128,7 @@ async function renderGvAccounts(panel, plugin) {
 }
 
 function gvAccountRecord(account, panel) {
-  const record = el("div", "record plugin-record");
+  const record = el("div", "plugin-record");
   const head = el("div", "plugin-record-head");
   head.append(el("strong", null, account.name));
   if (account.voice_number) head.append(el("span", "subtle", account.voice_number));
@@ -394,7 +394,7 @@ async function renderGvDomains(panel) {
 }
 
 function gvDomainRecord(domain, panel) {
-  const record = el("div", "record plugin-record");
+  const record = el("div", "plugin-record");
   const head = el("div", "plugin-record-head");
   head.append(el("strong", "plugin-mono", domain.domain));
   if (domain.is_default === 1) head.append(badge(t("gv.domains.default"), "is-note"));
@@ -482,7 +482,7 @@ async function renderGvDiagnostics(panel) {
 }
 
 async function gvDiagnosticsRecord(account) {
-  const record = el("div", "record plugin-record");
+  const record = el("div", "plugin-record");
   const head = el("div", "plugin-record-head");
   head.append(el("strong", null, account.name));
   record.append(head);
