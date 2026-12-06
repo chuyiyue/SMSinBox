@@ -242,6 +242,20 @@
   color: var(--text);
 }
 .message-row.is-read .sender { color: var(--text-2); font-weight: 500; }
+.message-source {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--chip-bg, rgba(127, 127, 127, 0.14));
+  color: var(--text-muted, #888);
+  white-space: nowrap;
+}
+.plugin-icon { vertical-align: -4px; margin-right: 6px; }
+.source-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .message-device {
   flex: 0 1 auto;
   min-width: 0;

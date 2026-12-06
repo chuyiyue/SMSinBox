@@ -17,6 +17,7 @@
     <div class="app-layout">
       <aside class="sidebar" id="sidebar">
         <script src="/registry.js"></script>
+        <script src="/plugins/generated/menu.js"></script>
         <script src="/sidebar-boot.js"></script>
       </aside>
       <div class="main">
@@ -58,6 +59,10 @@
                 <span class="filter-label" data-i18n="inbox.number">号码</span>
                 <input name="from" placeholder="发件号码" maxlength="80" data-i18n-attr="placeholder:inbox.fromPlaceholder" />
               </label>
+              <div class="filter-field">
+                <span class="filter-label" data-i18n="inbox.source">来源</span>
+                <div id="source-toggles" class="source-toggles" role="group" data-i18n-attr="aria-label:inbox.source"></div>
+              </div>
               <div class="filter-range" role="group" aria-label="时间筛选" data-i18n-attr="aria-label:inbox.timeFilter">
                 <div class="segmented" aria-label="时间范围" data-i18n-attr="aria-label:inbox.timeRange">
                   <button class="segment" type="button" data-range="all" aria-pressed="true" data-i18n="inbox.rangeAll">全部</button>

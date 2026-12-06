@@ -39,6 +39,10 @@ const EXPECTED_MIGRATIONS = [
   "0020_content_encryption_required.sql",
   "0021_message_dedup.sql",
   "0022_notify_outbox.sql",
+  "0023_plugin_framework.sql",
+  "0024_google_voice.sql",
+  "0025_sms_activation.sql",
+  "0026_unified_inbox_sources.sql",
 ];
 const TABLES = [
   "api_tokens",
@@ -54,6 +58,10 @@ const TABLES = [
   "device_groups",
   "devices",
   "users",
+  "sa_accounts",
+  "sa_orders",
+  "sa_order_events",
+  "sa_quotes",
 ];
 
 const LEGACY_USER = "11111111-1111-4111-8111-111111111111";

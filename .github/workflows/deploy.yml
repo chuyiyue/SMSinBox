@@ -24,6 +24,10 @@ jobs:
       AI_MODEL_SECRET: ${{ secrets.AI_MODEL }}
       ADMIN_USERNAME_SECRET: ${{ secrets.ADMIN_USERNAME }}
       ADMIN_PASSWORD_SECRET: ${{ secrets.ADMIN_PASSWORD }}
+      # Plugin selection (lowercase `plugin`). Priority: an explicit build-process
+      # variable wins, then the repository Secret PLUGIN, then the Variable
+      # PLUGIN, then the default `all`. An empty repository value counts as unset.
+      plugin: ${{ secrets.PLUGIN || vars.PLUGIN || 'all' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,6 +40,12 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Generate plugin registry
+        run: npm run build:plugins
+
+      - name: Verify plugin trimming
+        run: npm run verify:plugins
 
       - name: Run tests
         run: npm test

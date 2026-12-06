@@ -29,7 +29,7 @@ export const API_TOKEN_LAST_USED_UPDATE_INTERVAL_MS = 60_000;
 
 const MESSAGE_COLUMNS = `m.id, m.device_id, d.name AS device_name, m.from_number, m.to_number,
               m.content, m.code, m.code_source, m.raw_payload, m.received_at, m.created_at, m.encrypted,
-              m.translated_content, m.source_lang`;
+              m.translated_content, m.source_lang, m.source_type, m.source_ref, m.source_external_id`;
 
 export function retentionDays(value: string | undefined): number {
   const parsed = Number(value);
@@ -1301,23 +1301,33 @@ export async function insertMessage(
     encrypted: number;
     translatedContent: string | null;
     sourceLang: string | null;
+    sourceType: string;
+    sourceRef: string | null;
+    sourceExternalId: string | null;
   },
   dedup?: MessageDedupWrite,
   notificationLocale?: "zh-CN" | "en",
 ): Promise<boolean> {
+  // The source triple only dedups when both ref and external id are present.
+  const sourceExternalId = message.sourceExternalId && message.sourceRef ? message.sourceExternalId : null;
   const insert = db
     .prepare(
       `INSERT INTO messages (
          id, device_id, from_number, to_number, content, content_hash, code, code_source, raw_payload,
-         received_at, created_at, encrypted, translated_content, source_lang
+         received_at, created_at, encrypted, translated_content, source_lang,
+         source_type, source_ref, source_external_id
          ${dedup ? ", dedup_hash_v2, dedup_key_version, client_message_id" : ""}
        )
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          ${dedup ? ", ?, ?, ?" : ""}
        WHERE (? = 1 OR NOT EXISTS (
             SELECT 1 FROM schema_meta WHERE key = ? AND value = '1'
           ))
        AND (SELECT value FROM schema_meta WHERE key = ?) IS ?
+       AND (? IS NULL OR NOT EXISTS (
+            SELECT 1 FROM messages
+            WHERE source_type = ? AND source_ref = ? AND source_external_id = ?
+          ))
        ${dedup ? `AND NOT EXISTS (
            SELECT 1 FROM messages
            WHERE client_message_id IS NULL AND dedup_hash_v2 IN (SELECT value FROM json_each(?))
@@ -1341,11 +1351,18 @@ export async function insertMessage(
       message.encrypted,
       message.translatedContent,
       message.sourceLang,
+      message.sourceType,
+      message.sourceRef,
+      sourceExternalId,
       ...(dedup ? [dedup.hash, dedup.version, dedup.clientId] : []),
       message.encrypted,
       CONTENT_ENCRYPTION_REQUIRED_KEY,
       DEDUP_STATE_KEY,
       dedup?.marker ?? null,
+      sourceExternalId,
+      message.sourceType,
+      message.sourceRef,
+      sourceExternalId,
       ...(dedup ? [JSON.stringify(dedup.bucketHashes), dedup.legacyHash] : []),
     );
   if (!notificationLocale) return (await insert.run()).meta.changes > 0;
@@ -1374,10 +1391,16 @@ export async function listMessages(
     limit: number;
     offset: number;
     contentKey: ContentKey;
+    /** Null = all sources (the default); otherwise only these source types. */
+    sources?: string[] | null;
   },
 ): Promise<{ total: number; messages: MessageView[]; searchTruncated: boolean }> {
   const where = ["d.user_id = ?"];
   const binds: Array<string | number> = [query.userId];
+  if (query.sources && query.sources.length > 0) {
+    where.push(`m.source_type IN (${query.sources.map(() => "?").join(", ")})`);
+    binds.push(...query.sources);
+  }
   if (query.deviceId) {
     where.push("m.device_id = ?");
     binds.push(query.deviceId);
@@ -1569,7 +1592,26 @@ async function revealMessage(row: MessageRecord, key: ContentKey): Promise<Messa
     translated_content:
       row.translated_content == null ? null : await revealText(key, row.translated_content, encrypted),
     source_lang: row.source_lang || null,
+    source_type: row.source_type,
+    source_ref: row.source_ref ?? null,
+    source_external_id: row.source_external_id ?? null,
   };
+}
+
+/** Find a message by its (source_type, source_ref, source_external_id) triple. */
+export async function findMessageBySourceExternalId(
+  db: D1Database,
+  sourceType: string,
+  sourceRef: string,
+  sourceExternalId: string,
+): Promise<{ id: string; code: string | null; encrypted: number } | null> {
+  return db
+    .prepare(
+      `SELECT id, code, encrypted FROM messages
+       WHERE source_type = ? AND source_ref = ? AND source_external_id = ?`,
+    )
+    .bind(sourceType, sourceRef, sourceExternalId)
+    .first<{ id: string; code: string | null; encrypted: number }>();
 }
 
 // ─── API Tokens ──────────────────────────────────────────────────────────────
@@ -1730,10 +1772,17 @@ export async function listExtMessages(
     offset: number;
     contentKey: ContentKey;
     cursor?: ExtPageCursor | null;
+    /** Null = all sources (the default); otherwise only these source types. */
+    sources?: string[] | null;
   },
 ): Promise<{ total: number; messages: MessageView[]; hasMore: boolean }> {
   const where = ["d.user_id = ?"];
   const binds: Array<string | number> = [query.userId];
+
+  if (query.sources && query.sources.length > 0) {
+    where.push(`m.source_type IN (${query.sources.map(() => "?").join(", ")})`);
+    binds.push(...query.sources);
+  }
 
   // Device scope: restrict to authorized devices at SQL level
   if (query.scopeDeviceIds.length > 0) {

@@ -38,7 +38,7 @@ async function apply(files: string[]): Promise<void> {
 
 const TABLES = ["api_tokens", "push_logs", "schema_meta", "totp_tickets", "totp_recovery_codes", "notify_channels", "messages", "rate_limits", "sessions", "device_groups", "devices", "users"];
 
-async function resetTo(until: string): Promise<void> {
+async function resetTo(until?: string): Promise<void> {
   for (const table of TABLES) await db.prepare(`DROP TABLE IF EXISTS ${table}`).run();
   await apply(migrationFiles(until));
 }
@@ -88,6 +88,9 @@ function messageFor(encrypted: number): Parameters<typeof insertMessage>[1] {
     encrypted,
     translatedContent: null,
     sourceLang: null,
+    sourceType: "device",
+    sourceRef: "device-sec02",
+    sourceExternalId: null,
   };
 }
 
@@ -181,8 +184,9 @@ describe("0020 content encryption migration", () => {
 
 describe("guarded insert against real D1", () => {
   beforeAll(async () => {
-    await resetTo("0019_user_locale.sql");
-    await apply([MIGRATION_0020]);
+    // Full current schema (0026 added the source columns insertMessage writes);
+    // the 0020-only migration tests above keep their isolated baseline.
+    await resetTo();
     await seedDevice();
   });
 
