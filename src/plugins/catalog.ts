@@ -10,6 +10,9 @@
 // routes     fixed namespace is /api/plugins/{id}; `prefixes` are display-only
 // permissions MCP/ext permission names the plugin may expose
 // events     capabilities the runtime may dispatch to this plugin
+// sources    unified-inbox source ids this plugin registers (04 §2). Core ids
+//            (device, unknown) cannot be overridden; icons must come from the
+//            core whitelist in src/inbox-sources.ts or render as text.
 
 export const SDK_VERSION = "3.0.0";
 
@@ -27,6 +30,7 @@ export const PLUGIN_CATALOG = [
     eventHandlers: ["email"],
     permissions: ["plugin:google-voice:manage"],
     migrations: ["0024_google_voice.sql"],
+    sources: [{ id: "google-voice", iconKey: "icon-mail" }],
   },
   {
     id: "sms-activation",
@@ -39,6 +43,7 @@ export const PLUGIN_CATALOG = [
     eventHandlers: ["scheduled"],
     permissions: ["plugin:sms-activation:manage"],
     migrations: ["0025_sms_activation.sql"],
+    sources: [{ id: "sms-activation", iconKey: "icon-message-square" }],
   },
 ];
 

@@ -60,8 +60,8 @@
                 <input name="from" placeholder="发件号码" maxlength="80" data-i18n-attr="placeholder:inbox.fromPlaceholder" />
               </label>
               <div class="filter-field">
-                <span class="filter-label" data-i18n="inbox.source">来源</span>
-                <div id="source-toggles" class="source-toggles" role="group" data-i18n-attr="aria-label:inbox.source"></div>
+                <span class="filter-label" data-i18n="inbox.sourcePicker">消息来源</span>
+                <button id="source-picker" class="source-picker" type="button" aria-haspopup="true" aria-expanded="false" data-i18n="inbox.sourceAll">全部来源</button>
               </div>
               <div class="filter-range" role="group" aria-label="时间筛选" data-i18n-attr="aria-label:inbox.timeFilter">
                 <div class="segmented" aria-label="时间范围" data-i18n-attr="aria-label:inbox.timeRange">
@@ -78,6 +78,11 @@
           <div id="search-note" class="callout warn" hidden>
             <span data-i18n="inbox.searchNote">已开启内容加密，仅搜索了最近 500 条。想查更早的短信，请先选择设备或号码缩小范围</span>
             <button id="search-note-close" class="ghost" type="button" data-i18n="common.close">关闭</button>
+          </div>
+          <div id="source-note" class="callout warn" hidden>
+            <span></span>
+            <button id="source-note-retry" class="ghost" type="button"></button>
+            <button id="source-note-close" class="ghost" type="button" data-i18n="common.close">关闭</button>
           </div>
           <button id="live-banner" class="new-pill" type="button" hidden>↑ 1 条新短信</button>
           <div id="inbox-error" class="callout danger" role="alert" hidden></div>

@@ -781,6 +781,41 @@ describe("site consistency", () => {
     expect(css).toContain(".avatar .avatar-type-icon");
   });
 
+  it("ships the 04 unified-inbox source picker with keyboard and mobile affordances", () => {
+    const html = readFileSync("public/index.html", "utf8");
+    const inbox = readFileSync("public/inbox.js", "utf8");
+    const css = readFileSync("public/css/pages.css", "utf8");
+
+    // Toolbar multi-select button (04 §4): default "全部来源", aria-expanded,
+    // and a filter-field label of its own.
+    expect(html).toMatch(/id="source-picker"[^>]*aria-haspopup="true"/);
+    expect(html).toContain('data-i18n="inbox.sourcePicker"');
+    // Checkbox rows with readable labels, plus select-all/clear/restore.
+    expect(inbox).toContain("openSourcePanel");
+    expect(inbox).toContain('input[type=checkbox][data-source]');
+    expect(inbox).toContain('"inbox.sourceSelectAll"');
+    expect(inbox).toContain('"inbox.sourceClear"');
+    expect(inbox).toContain('"inbox.sourceRestore"');
+    // Desktop dropdown panel + mobile bottom sheet share one body builder.
+    expect(inbox).toContain("buildSourcePanelBody");
+    expect(css).toContain(".source-panel {");
+    expect(css).toContain(".source-sheet");
+    // Keyboard: Escape closes the panel and returns focus to the trigger.
+    expect(inbox).toMatch(/closeSourcePanel\(\);\s*sourcePicker\.focus\(\)/);
+    // Preference semantics: all/custom over PATCH /api/v1/me/preferences, and
+    // the server is the only source of truth (no localStorage cache).
+    expect(inbox).toContain('"/api/v1/me/preferences"');
+    expect(inbox).toContain("inbox_sources");
+    expect(inbox).not.toContain("localStorage.setItem(\"inbox_sources\"");
+    // The empty-selection state is distinct from no-match and load failure.
+    expect(inbox).toContain('"inbox.sourceEmptyTitle"');
+    expect(inbox).toContain('"inbox.sourceEmptyRestore"');
+    expect(html).toContain('id="source-note"');
+    // Live arrivals respect the active source filter (04 §8).
+    const matches = inbox.match(/function matchesFilters\([\s\S]*?\n\}/)?.[0] ?? "";
+    expect(matches).toContain("visibleSources()");
+  });
+
   it("prefers brand logos, then the system logo, as inbox row avatars", () => {
     const inbox = readFileSync("public/inbox.js", "utf8");
     expect(inbox).toContain("senderLogoSlug");

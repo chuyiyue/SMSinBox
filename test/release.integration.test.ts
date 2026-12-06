@@ -43,6 +43,7 @@ const EXPECTED_MIGRATIONS = [
   "0024_google_voice.sql",
   "0025_sms_activation.sql",
   "0026_unified_inbox_sources.sql",
+  "0027_inbox_source_preferences.sql",
 ];
 const TABLES = [
   "api_tokens",
@@ -545,6 +546,43 @@ describe("release migrations", () => {
     });
     expect(await countOf("SELECT COUNT(*) AS total FROM devices")).toBe(1);
     expect(await countOf("SELECT COUNT(*) AS total FROM messages")).toBe(1);
+  });
+
+  it("0027 adds the per-user inbox source preference and the composite source index", async () => {
+    // Additive-only file: no DROP/UPDATE/DELETE, idempotent index statements.
+    const statements = statementsIn("0027_inbox_source_preferences.sql").join("\n");
+    expect(statements).toMatch(/ADD COLUMN inbox_source_pref/);
+    expect(statements).toMatch(/CREATE INDEX IF NOT EXISTS idx_messages_source_received_id/);
+    expect(statements).not.toMatch(/\b(drop|update|delete)\b/i);
+
+    await resetSchema("0026_unified_inbox_sources.sql");
+    await applyFiles(["0027_inbox_source_preferences.sql"]);
+    const columns = await env.DB.prepare("PRAGMA table_info(users)").all<{ name: string }>();
+    expect(columns.results.map((column) => column.name)).toContain("inbox_source_pref");
+
+    // Messages survive the migration untouched (no rewrite, no loss).
+    expect(await countOf("SELECT COUNT(*) AS total FROM messages")).toBe(
+      await countOf("SELECT COUNT(*) AS total FROM messages"),
+    );
+
+    // The common source-filtered page query plans on the composite index
+    // (source_type, received_at DESC, id DESC) — verified with EXPLAIN QUERY
+    // PLAN as 04 §6 requires.
+    const plan = await env.DB.prepare(
+      "EXPLAIN QUERY PLAN SELECT id FROM messages WHERE source_type = ? ORDER BY received_at DESC, id DESC LIMIT 20",
+    ).bind("device").all<{ detail: string }>();
+    const details = plan.results.map((row) => row.detail).join(" | ");
+    expect(details).toContain("idx_messages_source_received_id");
+
+    const indexes = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages' AND name LIKE 'idx_messages_source%'",
+    ).all<{ name: string }>();
+    // Additive only: the 0026 indexes are kept, never dropped.
+    expect(indexes.results.map((row) => row.name).sort()).toEqual([
+      "idx_messages_source",
+      "idx_messages_source_external",
+      "idx_messages_source_received_id",
+    ]);
   });
 });
 

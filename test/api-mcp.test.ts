@@ -670,6 +670,31 @@ describe("External REST API (/api/ext/v1)", () => {
     expect(devBMsgRes.status).toBe(404);
   });
 
+  it("supports the 04 §7 source filter on the external messages list", async () => {
+    // Old clients: no params at all.
+    const all = await expectStatus(await call("/api/ext/v1/messages", {}, undefined, fullToken), 200);
+    expect((all.data as unknown[]).length).toBe(3);
+    // Legacy comma form.
+    const device = await expectStatus(await call("/api/ext/v1/messages?source=device", {}, undefined, fullToken), 200);
+    expect((device.data as unknown[]).length).toBe(3);
+    // New contract: repeated params under custom mode.
+    const union = await expectStatus(
+      await call("/api/ext/v1/messages?sourceMode=custom&source=device&source=google-voice", {}, undefined, fullToken),
+      200,
+    );
+    expect((union.data as unknown[]).length).toBe(3);
+    // custom without values = explicit empty selection.
+    const none = await expectStatus(await call("/api/ext/v1/messages?sourceMode=custom", {}, undefined, fullToken), 200);
+    expect((none.data as unknown[]).length).toBe(0);
+    // all must not carry source; illegal mode is a 400.
+    expect((await call("/api/ext/v1/messages?sourceMode=all&source=device", {}, undefined, fullToken)).status).toBe(400);
+    expect((await call("/api/ext/v1/messages?sourceMode=some&source=device", {}, undefined, fullToken)).status).toBe(400);
+    expect((await call("/api/ext/v1/messages?source=NOT_LEGAL", {}, undefined, fullToken)).status).toBe(400);
+    // Format-legal unknown id matches nothing.
+    const evil = await expectStatus(await call("/api/ext/v1/messages?source=evil", {}, undefined, fullToken), 200);
+    expect((evil.data as unknown[]).length).toBe(0);
+  });
+
   it("supports pagination and search filters", async () => {
     const paged = await expectStatus(
       await call("/api/ext/v1/messages?limit=1&offset=0", {}, undefined, fullToken),
@@ -949,6 +974,35 @@ describe("MCP Server (/mcp)", () => {
       200,
     );
     expect((getCallB.result as { isError: boolean }).isError).toBe(true);
+  });
+
+  it("filters list/search tools by the optional sources argument (04 §9)", async () => {
+    // Omitted keeps the old behavior: every authorized message.
+    const omitted = await callMcpTool(mcpToken, "list_messages", { limit: 10 });
+    expect((omitted.structuredContent as { total: number }).total).toBe(3);
+    // A source filter narrows; format-legal unknown ids simply match nothing.
+    const device = await callMcpTool(mcpToken, "list_messages", { limit: 10, sources: ["device"] });
+    expect((device.structuredContent as { total: number }).total).toBe(3);
+    const gv = await callMcpTool(mcpToken, "list_messages", { limit: 10, sources: ["google-voice"] });
+    expect((gv.structuredContent as { total: number }).total).toBe(0);
+    // An empty array explicitly returns an empty result, never a fallback to all.
+    const empty = await callMcpTool(mcpToken, "list_messages", { limit: 10, sources: [] });
+    expect((empty.structuredContent as { total: number }).total).toBe(0);
+    expect(empty.content[0].text).toContain("共 0 条短信");
+    // Format-illegal values and non-array values are rejected.
+    const illegal = await callMcpTool(mcpToken, "list_messages", { limit: 10, sources: ["NOT_LEGAL"] });
+    expect(illegal.isError).toBe(true);
+    const notArray = await callMcpTool(mcpToken, "list_messages", { limit: 10, sources: "device" });
+    expect(notArray.isError).toBe(true);
+    // search_messages and search_otp take the same optional argument.
+    const search = await callMcpTool(mcpToken, "search_messages", { q: "验证码", sources: ["device"] });
+    expect((search.structuredContent as { total: number }).total).toBe(2);
+    const searchEmpty = await callMcpTool(mcpToken, "search_messages", { q: "验证码", sources: [] });
+    expect((searchEmpty.structuredContent as { total: number }).total).toBe(0);
+    const otp = await callMcpTool(mcpToken, "search_otp", { sources: ["device"] });
+    expect((otp.structuredContent as { total: number }).total).toBe(2);
+    const otpNone = await callMcpTool(mcpToken, "search_otp", { sources: [] });
+    expect((otpNone.structuredContent as { total: number }).total).toBe(0);
   });
 
   it("calls get_latest_otp, search_otp, list_devices, and get_device_status", async () => {
