@@ -1379,18 +1379,22 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
   .endpoint-path, .endpoint-desc { grid-column: 1; }
 }
 
-/* Plugin list and parameter panels (plugins page, 0.2.10): one flat column —
-   the section is a plain heading + list, plugin entries and panel records are
-   flat blocks separated by dividers, not bordered cards nested in cards. */
+/* Plugin list and parameter panels (plugins page, 0.2.13): one plugin, one
+   card — each plugin entry is the single bordered layer on this page, using
+   the shared card skin. Inside the card everything stays flat (0.2.10):
+   panels and records are plain rows divided by hairlines, no nested boxes.
+   Between cards there is only the single 24px grid gap; the card's own
+   border is the boundary, so no divider line is needed. */
 .plugin-grid {
   display: grid;
   gap: var(--space-6);
 }
-/* Single measure between cards: the grid gap is the whole 24px and the
-   divider is the next card's top border, sitting at the edge of that
-   gap with no extra padding above the card content. */
-.plugin-card + .plugin-card {
-  border-top: 1px solid var(--border);
+.plugin-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-1);
+  padding: 20px;
 }
 
 .plugin-panel {
