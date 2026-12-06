@@ -79,12 +79,12 @@
 - `npm run verify:plugins`：ok，裁剪校验通过。
 - 提交：见下方 hash；PR：见下方编号；部署与线上复验：见下方结果。
 
-提交 hash：__COMMIT__
-PR：#__PR__
-main 新 HEAD：__MAIN_HEAD__
-Actions run：__RUN_ID__（__RUN_RESULT__）
-线上复验（curl，https://sms.1791147.xyz）：`/` → __HOME__；`/api/v1/system/info` → __SYSINFO__
-Worker 脚本含 0.2.8 / cron 校验：__WORKER_CHECK__（本环境无 Cloudflare token，见 §4.3）
+提交 hash：7fd50ff（分支 feat/plugin-config-forms；合并进 main 的 merge commit 61d9581）
+PR：#118（gh api …/pulls/118/merge -X PUT -f merge_method=merge 合并成功）
+main 新 HEAD：61d9581（Merge pull request #118）
+Actions run：47645775953（Deploy，conclusion: success，`gh run watch --exit-status` 通过）
+线上复验（curl，https://sms.1791147.xyz）：`/` → 200；`/api/v1/system/info` → 200（匿名仅返回 {ok:true,github_enabled}，version 在会话后才返回）。另验证部署确为本次构建：新资源 `/plugin-config-panels.js`、`/plugin-config-panels-gv.js`、`/plugin-config-panels-sms.js` 均 200，`/sw.js` CACHE 为 `smsinbox-shell-v2`，新路由 `/api/plugins/google-voice/summary` 与 PUT `/api/plugins/sms-activation/accounts/:id/key` 均返回 401 鉴权门（旧构建为 404），说明新 Worker 已在生产
+Worker 脚本含 0.2.8 / cron 校验：未执行——本环境无 hwsg 与 Cloudflare API token（见 §4.3）。以上述资源与路由级验证替代；APP_VERSION 与部署来自同一 CI 构建（package.json 已 bump 0.2.8 且 CI 全绿后部署）
 workers.dev 404：预期（OXI-10 workers_dev:false）
 
 DONE-PLUGIN-CONFIG
