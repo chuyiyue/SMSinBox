@@ -13,12 +13,23 @@ import {
 } from "../auth";
 import { guardContentWrite } from "../content-guard";
 import { decryptString, ENCRYPTED_PREFIX, resolveContentKey, revealCode, sealMessage, sealString } from "../crypto";
-import { isKnownSourceType, parseSourceFilter, readHiddenSources, SOURCE_CATALOG, SOURCE_TYPES, writeHiddenSources } from "../inbox-sources";
+import {
+  hiddenToPref,
+  isKnownSourceType,
+  parseInboxSourcePref,
+  parseSourceSelection,
+  SOURCE_CATALOG,
+  SOURCE_TYPES,
+  type InboxSourcePref,
+} from "../inbox-sources";
+import { compiledIds } from "../plugins/core/registry";
+import { readSettingsRow } from "../plugins/core/settings";
 import {
   accountPasswordLimited,
   clearAccountPasswordFailures,
   clearLoginFailures,
   countDevices,
+  countMessagesBySource,
   countNotifyChannels,
   deleteApiToken,
   deleteDevice,
@@ -36,8 +47,10 @@ import {
   findUserRecordById,
   getMessage,
   getProfileUsername,
+  getUserInboxSourcePref,
   readNotifyOutboxRecovery,
   setNotifyOutboxRecovery,
+  setUserInboxSourcePref,
   insertApiToken,
   insertDevice,
   insertMessage,
@@ -159,7 +172,8 @@ export async function handleApi(request: Request, env: Env, ctx: WaitCtx = { wai
     return me(request, env);
   }
   if (path === "/api/v1/me/preferences") {
-    if (method !== "PATCH") return methodNotAllowed("PATCH");
+    if (method === "GET") return getPreferences(request, env);
+    if (method !== "PATCH") return methodNotAllowed("GET, PATCH");
     return updatePreferences(request, env);
   }
   if (path === "/api/v1/auth/profile") {
@@ -484,6 +498,19 @@ async function me(request: Request, env: Env): Promise<Response> {
   });
 }
 
+async function getPreferences(request: Request, env: Env): Promise<Response> {
+  const user = await requireUser(request, env);
+  if (user instanceof Response) return user;
+  const pref = await getUserInboxSourcePref(env.DB, user.id);
+  return json({
+    ok: true,
+    translate_enabled: user.translate_enabled === 1,
+    locale: user.locale === "en" ? "en" : "zh-CN",
+    notify_outbox_recovery: await readNotifyOutboxRecovery(env.DB),
+    inbox_sources: pref,
+  });
+}
+
 async function updatePreferences(request: Request, env: Env): Promise<Response> {
   const user = await requireSensitiveUser(request, env);
   if (user instanceof Response) return user;
@@ -506,6 +533,11 @@ async function updatePreferences(request: Request, env: Env): Promise<Response> 
     await setNotifyOutboxRecovery(env.DB, parsed.notify_outbox_recovery);
     response.notify_outbox_recovery = parsed.notify_outbox_recovery;
   }
+  if (parsed.inbox_sources !== undefined) {
+    await setUserInboxSourcePref(env.DB, user.id, parsed.inbox_sources);
+    response.inbox_sources = parsed.inbox_sources;
+    logInfo({ message: "inbox_source_pref_updated", user_id: user.id, mode: parsed.inbox_sources.mode });
+  }
   return json(response);
 }
 
@@ -513,6 +545,7 @@ type Preferences = {
   translate_enabled?: boolean;
   locale?: "zh-CN" | "en";
   notify_outbox_recovery?: boolean;
+  inbox_sources?: InboxSourcePref;
 };
 
 function readPreferences(value: unknown): Preferences | { error: string } {
@@ -521,7 +554,8 @@ function readPreferences(value: unknown): Preferences | { error: string } {
   const hasTranslate = Object.prototype.hasOwnProperty.call(body, "translate_enabled");
   const hasLocale = Object.prototype.hasOwnProperty.call(body, "locale");
   const hasRecovery = Object.prototype.hasOwnProperty.call(body, "notify_outbox_recovery");
-  if (!hasTranslate && !hasLocale && !hasRecovery) return { error: "参数无效" };
+  const hasInboxSources = Object.prototype.hasOwnProperty.call(body, "inbox_sources");
+  if (!hasTranslate && !hasLocale && !hasRecovery && !hasInboxSources) return { error: "参数无效" };
   const parsed: Preferences = {};
   if (hasTranslate) {
     if (typeof body.translate_enabled !== "boolean") return { error: "参数无效" };
@@ -534,6 +568,11 @@ function readPreferences(value: unknown): Preferences | { error: string } {
   if (hasRecovery) {
     if (typeof body.notify_outbox_recovery !== "boolean") return { error: "参数无效" };
     parsed.notify_outbox_recovery = body.notify_outbox_recovery;
+  }
+  if (hasInboxSources) {
+    const pref = parseInboxSourcePref(body.inbox_sources);
+    if ("error" in pref) return { error: pref.error };
+    parsed.inbox_sources = pref;
   }
   return parsed;
 }
@@ -678,9 +717,11 @@ async function list(request: Request, env: Env, url: URL): Promise<Response> {
   }
   const like = compileLikeQuery(url.searchParams.get("q"));
   if (!like.ok) return json({ ok: false, error: like.error }, 400);
-  // ?source=device,google-voice — display filter only; absent means ALL
-  // sources. Hiding a source never affects receiving or notifications.
-  const sourceFilter = parseSourceFilter(url.searchParams.get("source"));
+  // 04 §7: sourceMode=all|custom plus repeated `source=` params (the legacy
+  // comma-separated single param still works). Absent params = all sources,
+  // so old clients are unaffected. Display filter only: hiding a source never
+  // affects receiving or notifications.
+  const sourceFilter = parseSourceSelection({ mode: url.searchParams.get("sourceMode"), values: url.searchParams.getAll("source") });
   if (!sourceFilter.ok) return json({ ok: false, error: sourceFilter.error }, 400);
 
   const page = boundedInt(url.searchParams.get("page"), 1, 500);
@@ -707,18 +748,54 @@ async function list(request: Request, env: Env, url: URL): Promise<Response> {
   });
 }
 
-// The static source catalog (labels survive plugin trimming) plus the admin's
-// display-only hidden-source preference. GET is a plain read; POST is a
-// preference write with the same CSRF + auth bar as other console writes.
+// The unified source catalog (04 §2/§3): core descriptors plus manifest-
+// registered plugin sources, with live availability and per-source history
+// counts. A source is listed when it is available (built + enabled), when it
+// has accessible history, or always for the core device source; unavailable
+// sources with history keep their labels and get a status annotation
+// ("已停用"/"未构建"). GET also returns the per-user source preference.
 async function inboxSources(request: Request, env: Env): Promise<Response> {
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
-  const hidden = await readHiddenSources(env.DB);
-  return json({
-    ok: true,
-    sources: SOURCE_CATALOG.map((entry) => ({ ...entry, hidden: hidden.includes(entry.type) })),
-    default_all: true,
+  const pref = await getUserInboxSourcePref(env.DB, user.id);
+  const counts = await countMessagesBySource(env.DB, user.id);
+  const built = new Set(compiledIds());
+  const enabled = new Map<string, boolean>();
+  for (const pluginId of built) {
+    try {
+      const row = await readSettingsRow(env.DB, pluginId);
+      enabled.set(pluginId, row?.enabled === 1);
+    } catch {
+      // Settings unavailable: display treats it as disabled (never enables).
+      enabled.set(pluginId, false);
+    }
+  }
+  const sources = SOURCE_CATALOG.flatMap((descriptor) => {
+    let status: "available" | "disabled" | "not-built" | "historical";
+    if (descriptor.id === "device") status = "available";
+    else if (descriptor.availability === "plugin") {
+      const pluginId = descriptor.pluginId ?? "";
+      status = !built.has(pluginId) ? "not-built" : enabled.get(pluginId) ? "available" : "disabled";
+    } else {
+      // Core compatibility label for history that no longer maps to a source.
+      status = "historical";
+    }
+    const count = counts[descriptor.id] ?? 0;
+    if (descriptor.id !== "device" && status !== "available" && count === 0) return [];
+    return [{
+      type: descriptor.id,
+      id: descriptor.id,
+      labelKey: descriptor.labelKey,
+      iconKey: descriptor.iconKey,
+      pluginId: descriptor.pluginId,
+      availability: descriptor.availability,
+      supportsDeviceFilter: descriptor.supportsDeviceFilter,
+      status,
+      count,
+      hidden: pref.mode === "custom" && !pref.sourceIds.includes(descriptor.id),
+    }];
   });
+  return json({ ok: true, sources, preference: pref, default_all: true });
 }
 
 async function setInboxSources(request: Request, env: Env): Promise<Response> {
@@ -731,7 +808,9 @@ async function setInboxSources(request: Request, env: Env): Promise<Response> {
   if (!Array.isArray(raw) || raw.length > SOURCE_TYPES.length || raw.some((item) => typeof item !== "string" || !isKnownSourceType(item))) {
     return json({ ok: false, error: "hidden 必须是已知来源类型数组" }, 400);
   }
-  await writeHiddenSources(env.DB, raw as string[]);
+  // Legacy hidden[] view; stored as the 04 §5 preference so old clients and
+  // a rolled-back UI keep working against the same per-user record.
+  await setUserInboxSourcePref(env.DB, user.id, hiddenToPref(raw as string[], SOURCE_TYPES));
   logInfo({ message: "inbox_sources_updated", user_id: user.id, hidden: (raw as string[]).length });
   return json({ ok: true, hidden: raw });
 }

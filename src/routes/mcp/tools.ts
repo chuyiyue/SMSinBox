@@ -13,6 +13,7 @@ import {
   setDeviceGroup,
   type ExtPageCursor,
 } from "../../db";
+import { isValidSourceIdFormat, MAX_SOURCE_FILTER } from "../../inbox-sources";
 import { errorText, logError } from "../../log";
 import { compileLikeQuery } from "../../search";
 import { abortableSleep, encodeCursor, parseCursor, SSE_POLL_MS } from "../../sse";
@@ -142,6 +143,38 @@ const deviceStatusProperties = {
 };
 const activePush = { const: "active" };
 
+// Optional source filter for the message list/search tools (04 §9): omitted
+// keeps the old behavior (all sources); an empty array explicitly returns an
+// empty result; the filter never widens the token's device/permission scope.
+const sourcesInput = {
+  type: "array",
+  items: { type: "string", pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$", maxLength: 64 },
+  maxItems: MAX_SOURCE_FILTER,
+  description: "Optional message source filter, e.g. [\"device\", \"google-voice\", \"sms-activation\"]. Omit for all sources; an empty array returns no messages",
+};
+
+function invalidSources(): ToolCallResult {
+  return {
+    content: [{ type: "text", text: `sources 参数无效：必须是来源 ID 字符串数组（最多 ${MAX_SOURCE_FILTER} 个，小写字母/数字/连字符）` }],
+    isError: true,
+  };
+}
+
+function parseSourceArgs(value: unknown): { ok: true; sources: string[] | null } | { ok: false; result: ToolCallResult } {
+  if (value === undefined || value === null) return { ok: true, sources: null };
+  if (!Array.isArray(value)) return { ok: false, result: invalidSources() };
+  const ids: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") return { ok: false, result: invalidSources() };
+    const normalized = item.trim().toLowerCase();
+    if (!isValidSourceIdFormat(normalized)) return { ok: false, result: invalidSources() };
+    ids.push(normalized);
+  }
+  const unique = [...new Set(ids)];
+  if (unique.length > MAX_SOURCE_FILTER) return { ok: false, result: invalidSources() };
+  return { ok: true, sources: unique };
+}
+
 export const MCP_TOOL_REGISTRY: readonly McpTool[] = [
   {
     name: "list_messages",
@@ -155,6 +188,7 @@ export const MCP_TOOL_REGISTRY: readonly McpTool[] = [
         device_id: { type: "string", description: "Filter by specific device ID" },
         since: { ...timestampInput, description: "Filter messages received at or after this timestamp (Unix seconds or milliseconds, or ISO 8601)" },
         until: { ...timestampInput, description: "Filter messages received at or before this timestamp (Unix seconds or milliseconds, or ISO 8601)" },
+        sources: sourcesInput,
       },
     },
     outputSchema: messagePageSchema,
@@ -175,6 +209,7 @@ export const MCP_TOOL_REGISTRY: readonly McpTool[] = [
         limit: { type: "integer", minimum: 1, maximum: 100, default: 20, description: "Max messages to return" },
         cursor: cursorInput,
         offset: { type: "integer", minimum: 0, default: 0, description: "Offset for pagination (legacy compatibility; prefer cursor)" },
+        sources: sourcesInput,
       },
     },
     outputSchema: messagePageSchema,
@@ -261,6 +296,7 @@ export const MCP_TOOL_REGISTRY: readonly McpTool[] = [
         limit: { type: "integer", minimum: 1, maximum: 100, default: 20, description: "Max items to return" },
         cursor: cursorInput,
         offset: { type: "integer", minimum: 0, default: 0, description: "Offset for pagination (legacy compatibility; prefer cursor)" },
+        sources: sourcesInput,
       },
     },
     outputSchema: paginatedSchema("otps", objectSchema({ id: stringSchema, ...otpProperties })),
@@ -460,6 +496,8 @@ async function toolListMessages(
   const cursorInfo = parsePageCursor(args);
   if (!cursorInfo.ok) return cursorInfo.result;
   const useCursor = cursorInfo.provided || isOffsetOmitted(args.offset);
+  const sourceInfo = parseSourceArgs(args.sources);
+  if (!sourceInfo.ok) return sourceInfo.result;
 
   if (deviceId && !deviceInScope(token, deviceId)) {
     return {
@@ -481,6 +519,7 @@ async function toolListMessages(
     offset,
     contentKey,
     cursor: useCursor ? (cursorInfo.cursor ?? TOP_CURSOR) : null,
+    sources: sourceInfo.sources,
   });
 
   const formattedMessages = result.messages.map(formatExtMessage);
@@ -534,6 +573,8 @@ async function toolSearchMessages(
       isError: true,
     };
   }
+  const sourceInfo = parseSourceArgs(args.sources);
+  if (!sourceInfo.ok) return sourceInfo.result;
 
   const contentKey = resolveContentKey(env.CONTENT_KEY);
   const result = await listExtMessages(env.DB, {
@@ -549,6 +590,7 @@ async function toolSearchMessages(
     offset,
     contentKey,
     cursor: useCursor ? (cursorInfo.cursor ?? TOP_CURSOR) : null,
+    sources: sourceInfo.sources,
   });
 
   const formattedMessages = result.messages.map(formatExtMessage);
@@ -799,6 +841,8 @@ async function toolSearchOtp(
   const cursorInfo = parsePageCursor(args);
   if (!cursorInfo.ok) return cursorInfo.result;
   const useCursor = cursorInfo.provided || isOffsetOmitted(args.offset);
+  const sourceInfo = parseSourceArgs(args.sources);
+  if (!sourceInfo.ok) return sourceInfo.result;
 
   if (deviceId && !deviceInScope(token, deviceId)) {
     return {
@@ -819,6 +863,7 @@ async function toolSearchOtp(
     offset,
     contentKey,
     cursor: useCursor ? (cursorInfo.cursor ?? TOP_CURSOR) : null,
+    sources: sourceInfo.sources,
   });
 
   const otps = result.messages.map((m) => ({

@@ -34,6 +34,7 @@
 - `0024_google_voice.sql`
 - `0025_sms_activation.sql`
 - `0026_unified_inbox_sources.sql`
+- `0027_inbox_source_preferences.sql`
 
 `0005_device_push.sql` 只追加 `push_token_hash`、`push_revoked_at` 和唯一索引。它不改已有 `token_hash`，不改短信，不删行。SQLite 的唯一索引允许多个 NULL，还没签发推送链接的旧设备可以共存。
 

@@ -82,8 +82,10 @@ node scripts/preflight-plugins.mjs   # 需要可访问生产 D1 时才有效
 迁移 `0026_unified_inbox_sources.sql` 给 `messages` 增加 `source_type` / `source_ref` / `source_external_id`（历史行默认 `source_type='device'`），并建部分唯一索引 `(source_type, source_ref, source_external_id)` —— 插件重复投递同一条外部消息时由该索引原子去重，不再重复通知。
 
 - 设备 ingest 固定 `source_type=device`；Google Voice 写入 `source_type=google-voice`、`source_ref=虚拟设备 ID`、`source_external_id=投递键摘要`（`gv_delivery_keys` 留痕）；临时短信写入 `source_type=sms-activation`、`source_ref=订单 ID`、`source_external_id=供应商消息 ID 或加密指纹`。
-- `GET /api/v1/inbox/sources` 返回核心静态来源目录（插件被裁剪后标签仍在），`POST` 保存仅影响展示的隐藏偏好；`GET /api/v1/messages?source=device,google-voice` 按来源过滤，缺省为全部来源。隐藏来源**不影响**接收、通知与资金结算。
-- 外部 API（`/api/ext/v1/messages` 的 `source` 参数）与 MCP 消息工具同样透出来源三元组；验证码 `code_source` 新增 `provider`（供应商明确给出的值，AI 不覆盖）。
+- `GET /api/v1/inbox/sources` 返回统一来源目录（含 `status`：available/disabled/not-built/historical 与每来源历史计数；无历史且不可用的来源不列出，有历史的停用/未构建来源保留标签并标注状态），同时返回该用户的来源偏好；`POST` 保留旧版 `hidden[]` 写法（内部映射为新偏好），`GET/PATCH /api/v1/me/preferences` 的 `inbox_sources` 是 04 版偏好 `{mode:'all'|'custom', sourceIds}`（custom+[] 表示不展示任何消息；格式合法的未知 ID 保留不静默回退）。
+- 来源过滤契约（04 §7）：`GET /api/v1/messages` 支持 `sourceMode=all|custom` 加重复 `source=` 参数；旧客户端不传参数等价于全部来源，`?source=a,b` 逗号写法继续可用；`custom` 不带 `source` 返回空结果，`all` 携带 `source` 或非法 `sourceMode` 返回 400；格式非法来源 ID 返回 400，格式合法但未知的来源返回空匹配。来源之间 OR，与设备/号码/关键词/时间条件 AND；全部 SQL 绑定参数。隐藏来源**不影响**接收、通知与资金结算。
+- 外部 API（`/api/ext/v1/messages` 的 `sourceMode`/`source` 参数）与 MCP `list_messages`/`search_messages`/`search_otp` 的可选 `sources` 数组参数（省略=旧行为，空数组=空结果）同样支持来源过滤；来源筛选不是授权机制，权限与设备范围校验不变。验证码 `code_source` 新增 `provider`（供应商明确给出的值，AI 不覆盖）。
+- 来源目录由核心定义 `device`/`unknown`，插件通过 manifest（`src/plugins/catalog.ts` 的 `sources` 字段）注册自身来源；插件不得覆盖核心 ID，图标仅允许核心白名单（`src/inbox-sources.ts`），白名单外的图标按纯文本渲染。
 
 ## 两个业务插件
 

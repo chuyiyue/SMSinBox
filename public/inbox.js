@@ -52,7 +52,8 @@ const state = {
   manageMode: false,
   checked: new Set(),
   sourceCatalog: [],
-  hiddenSources: new Set(),
+  sourcePref: { mode: "all", sourceIds: [] },
+  sourceCatalogFailed: false,
 };
 
 let filters;
@@ -67,6 +68,9 @@ let qInput;
 let qCount;
 let queryError;
 let searchNote;
+let sourcePicker;
+let sourceNote;
+let sourcePanel = null;
 let pager;
 let pagerInfo;
 let pagerPrev;
@@ -103,6 +107,16 @@ function startView() {
   qCount = document.querySelector("#q-count");
   queryError = document.querySelector("#query-error");
   searchNote = document.querySelector("#search-note");
+  sourcePicker = document.querySelector("#source-picker");
+  sourceNote = document.querySelector("#source-note");
+  sourcePicker?.addEventListener("click", openSourcePanel);
+  sourceNote?.querySelector("#source-note-retry")?.addEventListener("click", () => {
+    if (sourceNoteKind === "save") persistSourcePref().catch(() => {});
+    else loadSourceCatalog().catch(() => {});
+  });
+  sourceNote?.querySelector("#source-note-close")?.addEventListener("click", () => {
+    sourceNote.hidden = true;
+  });
   pager = document.querySelector("#pager");
   pagerInfo = document.querySelector("#pager-info");
   pagerPrev = document.querySelector("#pager-prev");
@@ -180,6 +194,7 @@ function startView() {
     if (viewToken === token) viewToken += 1;
     state.listGen += 1;
     stopRealtime();
+    closeSourcePanel();
     document.removeEventListener("keydown", onInboxKey, true);
     document.removeEventListener("smsinbox:locale", onInboxLocale);
     document.removeEventListener("visibilitychange", onVisibility);
@@ -191,6 +206,7 @@ function startView() {
 function onInboxLocale() {
   paintDeviceSelect();
   paintManageButton();
+  paintSourcePicker();
   repaintList();
   paintSummary();
   paintPager();
@@ -328,9 +344,13 @@ function startRealtime() {
   if (!state.cursor) state.cursor = `${Date.now()}:`;
   state.live = openEventStream(state.cursor, {
     onOpen() {
+      const wasReconnect = state.expectReconnect;
       state.expectReconnect = false;
       state.failures = 0;
       setLive(t("inbox.liveOk"), "ok");
+      // After a reconnect the list and counts are refetched; mergeHead and
+      // the seen-set deduplicate anything the events already delivered (04 §8).
+      if (wasReconnect) loadMessages({ silent: true }).catch(() => {});
     },
     onMessage(message) {
       onLiveMessage(message);
@@ -555,12 +575,9 @@ function renderMessage(message) {
     device.textContent = message.device_name;
     senderLine.append(device);
   }
-  if (message.source_type && message.source_type !== "device") {
-    const badge = document.createElement("span");
-    badge.className = "message-source";
-    badge.textContent = t(`source.${message.source_type}`) || message.source_type;
-    senderLine.append(badge);
-  }
+  // Every message carries a low-noise source chip with its icon (04 §4); the
+  // device source uses the muted variant.
+  senderLine.append(sourceBadge(message));
   if (hasTranslation(message)) {
     const tag = document.createElement("span");
     tag.className = "message-translated";
@@ -725,8 +742,13 @@ function buildDetail(message) {
   meta.append(
     detailRow(t("inbox.fromLabel"), message.from_number || t("inbox.unknownSender")),
     detailRow(t("inbox.device"), message.device_name || message.device_id || t("inbox.unknownDevice")),
-    detailRow(t("inbox.source"), (message.source_type && message.source_type !== "device" ? (t(`source.${message.source_type}`) || message.source_type) : t("source.device"))),
+    detailRow(t("inbox.source"), messageSourceLabel(message.source_type || "device")),
   );
+  // Temp-number messages link to their order via source_ref (04 §2/§4); the
+  // console reader is the admin, so the reference is shown as-is.
+  if (message.source_type === "sms-activation" && message.source_ref) {
+    meta.append(detailRow(t("inbox.linkedOrder"), `#${message.source_ref}`));
+  }
   const stamp = receivedStamp(message.received_at);
   if (stamp) meta.append(detailRow(t("inbox.receivedLabel"), formatDateTime(message.received_at) || stamp));
   wrap.append(meta);
@@ -894,7 +916,21 @@ function openFilterSheet() {
 }
 
 function inboxEmptyState() {
-  const filtered = Boolean(deviceSelect.value || filters.elements.from.value.trim() || qInput.value.trim() || state.range !== "all");
+  // Three distinct empty states (04 §4): no source selected at all, filters
+  // with no match, and load failures (the error banner, not this list).
+  if (state.sourcePref.mode === "custom" && state.sourcePref.sourceIds.length === 0) {
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.className = "button";
+    restore.textContent = t("inbox.sourceEmptyRestore");
+    restore.addEventListener("click", () => applySourcePref({ mode: "all", sourceIds: [] }));
+    return emptyState({
+      title: t("inbox.sourceEmptyTitle"),
+      text: t("inbox.sourceEmptyText"),
+      actions: [restore],
+    });
+  }
+  const filtered = Boolean(deviceSelect.value || filters.elements.from.value.trim() || qInput.value.trim() || state.range !== "all" || state.sourcePref.mode === "custom");
   if (filtered) {
     return emptyState({
       title: t("inbox.emptyFilteredTitle"),
@@ -1142,57 +1178,302 @@ function rangeSince() {
   return null;
 }
 
+// ─── Message source multi-select (04 §4/§5) ─────────────────────────────────
+//
+// Preference semantics: {mode:'all'} includes every source, including future
+// ones; {mode:'custom', sourceIds} is an exact match, and custom with an empty
+// list shows no messages at all (never a silent fallback to all). Checking or
+// unchecking a single item switches to custom; the select-all and
+// restore-default buttons switch back to all. The server stores the
+// preference per user; a read failure falls back to all sources with a hint,
+// and a save failure keeps the local selection with a retry (04 §5).
+
+let sourceNoteKind = "save";
+
 function visibleSources() {
-  const types = state.sourceCatalog.map((entry) => entry.type);
-  if (types.length === 0) return null;
-  const visible = types.filter((type) => !state.hiddenSources.has(type));
-  if (visible.length === types.length) return null; // all sources = default
-  return visible;
+  if (state.sourcePref.mode !== "custom") return null; // all sources = default
+  return [...state.sourcePref.sourceIds];
+}
+
+function sourceLabel(entry) {
+  const label = t(entry.labelKey);
+  return label === entry.labelKey ? entry.type : label;
+}
+
+function messageSourceLabel(type) {
+  const entry = state.sourceCatalog.find((item) => item.type === type);
+  if (entry) return sourceLabel(entry);
+  const raw = t(`source.${type}`);
+  return raw === `source.${type}` ? t("source.unknown") : raw;
+}
+
+function messageSourceIcon(type) {
+  const entry = state.sourceCatalog.find((item) => item.type === type);
+  return entry?.iconKey || (type === "device" ? "icon-smartphone" : null);
+}
+
+function sourceBadge(message) {
+  const type = message.source_type || "device";
+  const badge = document.createElement("span");
+  badge.className = `message-source${type === "device" ? " is-device" : ""}`;
+  const iconKey = messageSourceIcon(type);
+  if (iconKey) {
+    const icon = document.createElement("span");
+    icon.className = "message-source-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = `<svg class="icon" viewBox="0 0 24 24"><use href="/icons.svg#${iconKey}"/></svg>`;
+    badge.append(icon);
+  }
+  badge.append(messageSourceLabel(type));
+  return badge;
+}
+
+function sourceStatusLabel(entry) {
+  if (entry.status === "disabled") return t("inbox.sourceStatusDisabled");
+  if (entry.status === "not-built") return t("inbox.sourceStatusNotBuilt");
+  return "";
+}
+
+function isCheckedSource(type) {
+  if (state.sourcePref.mode !== "custom") return true;
+  return state.sourcePref.sourceIds.includes(type);
+}
+
+function paintSourcePicker() {
+  if (!sourcePicker) return;
+  let label;
+  if (state.sourcePref.mode !== "custom") {
+    label = t("inbox.sourceAll");
+  } else {
+    const ids = state.sourcePref.sourceIds;
+    if (ids.length === 1) {
+      const entry = state.sourceCatalog.find((item) => item.type === ids[0]);
+      label = entry ? sourceLabel(entry) : ids[0];
+    } else {
+      label = t("inbox.sourceSelected", { n: ids.length });
+    }
+  }
+  sourcePicker.textContent = label;
+  sourcePicker.title = state.sourceCatalogFailed ? t("inbox.sourceLoadFailed") : t("inbox.sourcePicker");
+}
+
+function paintSourceNote(kind) {
+  if (!sourceNote) return;
+  sourceNoteKind = kind;
+  const span = sourceNote.querySelector("span");
+  const retry = sourceNote.querySelector("#source-note-retry");
+  if (span) span.textContent = kind === "save" ? t("inbox.sourceSaveFailed") : t("inbox.sourceLoadFailed");
+  if (retry) retry.textContent = t("inbox.sourceRetry");
+  sourceNote.hidden = false;
 }
 
 async function loadSourceCatalog() {
   try {
     const result = await api("/api/v1/inbox/sources");
-    if (!result.response.ok) return;
+    if (!result.response.ok) throw new Error("sources");
     state.sourceCatalog = result.data.sources || [];
-    state.hiddenSources = new Set((result.data.sources || []).filter((entry) => entry.hidden).map((entry) => entry.type));
-    paintSourceToggles();
+    const pref = result.data.preference;
+    if (pref && (pref.mode === "all" || pref.mode === "custom") && Array.isArray(pref.sourceIds)) {
+      state.sourcePref = { mode: pref.mode, sourceIds: [...pref.sourceIds] };
+    }
+    state.sourceCatalogFailed = false;
+    if (sourceNote && sourceNoteKind === "load") sourceNote.hidden = true;
   } catch {
-    // Catalog is optional; without it the inbox shows all sources.
+    // Catalog/preference read failure: use the default (all sources) and
+    // hint at it; the inbox itself keeps working (04 §5).
+    state.sourceCatalog = [];
+    state.sourcePref = { mode: "all", sourceIds: [] };
+    state.sourceCatalogFailed = true;
+    paintSourceNote("load");
   }
+  paintSourcePicker();
 }
 
-function paintSourceToggles() {
-  const host = document.querySelector("#source-toggles");
-  if (!host) return;
-  host.replaceChildren();
-  for (const entry of state.sourceCatalog) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "segment source-toggle";
-    button.dataset.source = entry.type;
-    const hidden = state.hiddenSources.has(entry.type);
-    button.setAttribute("aria-pressed", String(!hidden));
-    button.classList.toggle("is-active", !hidden);
-    button.textContent = t(entry.labelKey || "source.device");
-    button.addEventListener("click", () => {
-      if (state.hiddenSources.has(entry.type)) state.hiddenSources.delete(entry.type);
-      else state.hiddenSources.add(entry.type);
-      paintSourceToggles();
-      persistHiddenSources().catch(() => {});
-      state.page = 1;
-      loadMessages().catch(showError);
+async function persistSourcePref() {
+  try {
+    const result = await api("/api/v1/me/preferences", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ inbox_sources: state.sourcePref }),
     });
-    host.append(button);
+    if (!result.response.ok) throw new Error("save");
+    if (sourceNote && sourceNoteKind === "save") sourceNote.hidden = true;
+  } catch {
+    // Save failed: the selection stays applied on this page; offer a retry so
+    // the preference is not silently lost (04 §5).
+    paintSourceNote("save");
   }
 }
 
-async function persistHiddenSources() {
-  await api("/api/v1/inbox/sources", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ hidden: [...state.hiddenSources] }),
+function applySourcePref(pref) {
+  state.sourcePref = pref;
+  paintSourcePicker();
+  syncSourcePanelChecks();
+  persistSourcePref().catch(() => {});
+  // Switching the filter resets pagination; the stale-response guard in
+  // loadMessages (listGen) cancels the previous page's effect (04 §4/§8).
+  state.page = 1;
+  loadMessages().catch(showError);
+}
+
+// Desktop: an anchored dropdown panel. Mobile: the bottom sheet (the same
+// drawer the mobile filters use). Both are plain checkboxes with readable
+// labels, so they are fully keyboard operable (04 §4).
+function openSourcePanel() {
+  if (media?.matches) {
+    const body = document.createElement("div");
+    body.className = "inbox-filter-sheet source-sheet";
+    body.append(buildSourcePanelBody());
+    openDrawer({ title: t("inbox.sourcePicker"), bodyHTML: body });
+    return;
+  }
+  closeSourcePanel();
+  const panel = buildSourcePanelBody();
+  panel.classList.add("source-panel");
+  panel.setAttribute("role", "group");
+  panel.setAttribute("aria-label", t("inbox.sourcePicker"));
+  document.body.append(panel);
+  const rect = sourcePicker.getBoundingClientRect();
+  panel.style.top = `${Math.min(rect.bottom + 6, window.innerHeight - 8)}px`;
+  panel.style.left = `${Math.max(8, rect.left)}px`;
+  window.requestAnimationFrame(() => {
+    const box = panel.getBoundingClientRect();
+    if (box.right > window.innerWidth - 8) panel.style.left = `${Math.max(8, window.innerWidth - box.width - 8)}px`;
+    if (box.bottom > window.innerHeight - 8) panel.style.top = `${Math.max(8, rect.top - box.height - 6)}px`;
   });
+  const onPointer = (event) => {
+    if (!panel.contains(event.target) && event.target !== sourcePicker) closeSourcePanel();
+  };
+  const onKey = (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeSourcePanel();
+    sourcePicker.focus();
+  };
+  document.addEventListener("pointerdown", onPointer);
+  document.addEventListener("keydown", onKey, true);
+  panel.cleanup = () => {
+    document.removeEventListener("pointerdown", onPointer);
+    document.removeEventListener("keydown", onKey, true);
+  };
+  sourcePanel = panel;
+  sourcePicker.setAttribute("aria-expanded", "true");
+  panel.querySelector("input[type=checkbox]")?.focus();
+}
+
+function closeSourcePanel() {
+  if (!sourcePanel) return;
+  sourcePanel.cleanup?.();
+  sourcePanel.remove();
+  sourcePanel = null;
+  sourcePicker?.setAttribute("aria-expanded", "false");
+}
+
+function buildSourcePanelBody() {
+  const body = document.createElement("div");
+  body.className = "source-panel-body";
+  if (state.sourceCatalogFailed) {
+    body.append(buildSourcePanelFailed());
+    return body;
+  }
+  const listEl = document.createElement("div");
+  listEl.className = "source-panel-list";
+  for (const entry of state.sourceCatalog) {
+    listEl.append(buildSourceOption(entry));
+  }
+  body.append(listEl);
+  const footer = document.createElement("div");
+  footer.className = "source-panel-actions";
+  footer.append(
+    sourcePanelButton("inbox.sourceSelectAll", () => applySourcePref({ mode: "all", sourceIds: [] })),
+    sourcePanelButton("inbox.sourceClear", () => applySourcePref({ mode: "custom", sourceIds: [] })),
+    sourcePanelButton("inbox.sourceRestore", () => applySourcePref({ mode: "all", sourceIds: [] })),
+  );
+  body.append(footer);
+  const note = document.createElement("p");
+  note.className = "source-panel-note";
+  note.textContent = t("inbox.sourceSemantics");
+  body.append(note);
+  return body;
+}
+
+function buildSourcePanelFailed() {
+  const box = document.createElement("div");
+  box.className = "source-panel-failed";
+  const text = document.createElement("p");
+  text.textContent = t("inbox.sourceLoadFailed");
+  const retry = sourcePanelButton("inbox.sourceRetry", () => {
+    loadSourceCatalog()
+      .then(() => {
+        closeDrawer();
+        closeSourcePanel();
+        openSourcePanel();
+      })
+      .catch(() => {});
+  });
+  box.append(text, retry);
+  return box;
+}
+
+function sourcePanelButton(key, onClick) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "secondary";
+  button.textContent = t(key);
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function buildSourceOption(entry) {
+  const label = document.createElement("label");
+  label.className = "source-option";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = isCheckedSource(entry.type);
+  box.dataset.source = entry.type;
+  const status = sourceStatusLabel(entry);
+  box.setAttribute("aria-label", `${sourceLabel(entry)}${status ? `（${status}）` : ""}，${entry.count ?? 0}`);
+  box.addEventListener("change", () => {
+    // Manual toggles always land in custom mode — even selecting every
+    // listed item stays custom, so future sources are not auto-included
+    // (04 §5).
+    const next = new Set(state.sourcePref.mode === "custom" ? state.sourcePref.sourceIds : state.sourceCatalog.map((item) => item.type));
+    if (box.checked) next.add(entry.type);
+    else next.delete(entry.type);
+    applySourcePref({ mode: "custom", sourceIds: [...next] });
+  });
+  label.append(box);
+  if (entry.iconKey) {
+    const icon = document.createElement("span");
+    icon.className = "source-option-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = `<svg class="icon" viewBox="0 0 24 24"><use href="/icons.svg#${entry.iconKey}"/></svg>`;
+    label.append(icon);
+  }
+  const name = document.createElement("span");
+  name.className = "source-option-name";
+  name.textContent = sourceLabel(entry);
+  label.append(name);
+  if (status) {
+    const stateTag = document.createElement("span");
+    stateTag.className = "source-option-status";
+    stateTag.textContent = status;
+    label.append(stateTag);
+  }
+  const count = document.createElement("span");
+  count.className = "source-option-count";
+  count.textContent = `${entry.count ?? 0}`;
+  label.append(count);
+  return label;
+}
+
+function syncSourcePanelChecks() {
+  const root = sourcePanel || document.querySelector(".ui-drawer .source-panel-body");
+  if (!root) return;
+  for (const box of root.querySelectorAll("input[type=checkbox][data-source]")) {
+    box.checked = isCheckedSource(box.dataset.source);
+  }
 }
 
 function queryParams(page) {
@@ -1205,7 +1486,11 @@ function queryParams(page) {
   const since = rangeSince();
   if (since != null) params.set("since", String(since));
   const visible = visibleSources();
-  if (visible !== null) params.set("source", visible.join(","));
+  if (visible !== null) {
+    // New client contract (04 §7): custom mode plus repeated source params.
+    params.set("sourceMode", "custom");
+    for (const id of visible) params.append("source", id);
+  }
   params.set("page", String(page));
   params.set("page_size", String(PAGE_SIZE));
   return params;
@@ -1389,6 +1674,10 @@ function markRead(id, article) {
 }
 
 function matchesFilters(message) {
+  const sources = visibleSources();
+  if (sources !== null && !sources.includes(message.source_type)) return false;
+  const since = rangeSince();
+  if (since != null && (message.received_at || 0) < since) return false;
   const device = deviceSelect.value;
   const from = String(filters.elements.from.value || "").trim();
   const query = String(qInput.value || "").trim().toLowerCase();

@@ -16,7 +16,7 @@ import {
 } from "../db";
 import { json } from "../http";
 import { compileLikeQuery } from "../search";
-import { parseSourceFilter } from "../inbox-sources";
+import { parseSourceSelection } from "../inbox-sources";
 import type { MessageView } from "../types";
 import { APP_VERSION } from "../version";
 import { createDeviceForUser, rotateDevicePushForUser } from "./api";
@@ -156,8 +156,10 @@ async function handleListMessages(url: URL, env: Env, token: import("./ext-auth"
   const since = parseTimestamp(url.searchParams.get("since"));
   const until = parseTimestamp(url.searchParams.get("until"));
   const q = url.searchParams.get("q")?.trim() || null;
-  // ?source=device,google-voice — absent means ALL sources (the default).
-  const sourceFilter = parseSourceFilter(url.searchParams.get("source"));
+  // 04 §7: sourceMode=all|custom plus repeated `source=` params (the legacy
+  // comma-separated single param still works). Absent params = all sources,
+  // so old clients are unaffected.
+  const sourceFilter = parseSourceSelection({ mode: url.searchParams.get("sourceMode"), values: url.searchParams.getAll("source") });
   if (!sourceFilter.ok) {
     return extError(400, "BAD_REQUEST", sourceFilter.error);
   }

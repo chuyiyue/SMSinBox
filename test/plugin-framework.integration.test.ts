@@ -514,25 +514,90 @@ describe("SMS activation order lifecycle", () => {
   });
 });
 
-describe("unified inbox source contract (02 §15 / 03 §11)", () => {
-  it("exposes the static source catalog and a display-only hidden preference", async () => {
-    const catalog = await call("/api/v1/inbox/sources");
-    expect(catalog.status).toBe(200);
-    const types = (catalog.body.sources as Array<{ type: string; hidden: boolean }>).map((s) => s.type);
-    // Labels survive plugin trimming: the catalog is core-static.
-    expect(types).toEqual(["device", "google-voice", "sms-activation"]);
-    const saved = await call("/api/v1/inbox/sources", post({ hidden: ["sms-activation"] }));
+describe("unified inbox source contract (04 unified inbox)", () => {
+  const patch = (body: unknown): RequestInit => ({
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  type SourceRow = { type: string; status: string; count: number; hidden: boolean; iconKey: string | null; pluginId: string | null; supportsDeviceFilter: boolean };
+
+  async function seedUnknownMessage(): Promise<void> {
+    const device = await db.prepare("SELECT id FROM devices LIMIT 1").first<{ id: string }>();
+    await db.prepare(
+      `INSERT INTO messages (id, device_id, from_number, to_number, content, content_hash, raw_payload,
+         received_at, created_at, encrypted, source_type, source_ref, source_external_id)
+       VALUES (?, ?, '+15550001111', '+15550002222', '历史遗留', ?, '{}', 1000, 1000, 0, 'unknown', NULL, NULL)`,
+    ).bind(crypto.randomUUID(), device?.id ?? "11111111-1111-4111-8111-111111111111", crypto.randomUUID()).run();
+  }
+
+  it("lists sources with 04 lifecycle status and the per-user preference", async () => {
+    await db.prepare("DELETE FROM messages").run();
+    // Plugin disabled (or not built) with no history: not listed at all (04 §3).
+    await call("/api/plugins/google-voice/enable", post({ enabled: false }));
+    const off = await call("/api/v1/inbox/sources");
+    expect(off.status).toBe(200);
+    expect((off.body.sources as SourceRow[]).map((s) => s.type)).toEqual(["device"]);
+    expect(off.body.preference).toEqual({ mode: "all", sourceIds: [] });
+    const deviceRow = (off.body.sources as SourceRow[]).find((s) => s.type === "device");
+    expect(deviceRow).toMatchObject({ status: "available", pluginId: null, supportsDeviceFilter: true });
+
+    // Enabled plugin: listed as available even without history.
+    if (hasGoogleVoice) {
+      await call("/api/plugins/google-voice/enable", post({ enabled: true }));
+      const on = await call("/api/v1/inbox/sources");
+      const onRows = on.body.sources as SourceRow[];
+      expect(onRows.map((s) => s.type)).toEqual(["device", "google-voice"]);
+      expect(onRows.find((s) => s.type === "google-voice")).toMatchObject({
+        status: "available",
+        pluginId: "google-voice",
+        iconKey: "icon-mail",
+        supportsDeviceFilter: true,
+      });
+    }
+
+    // Core keeps historical metadata for unknown rows (04 §2/§6).
+    await seedUnknownMessage();
+    const withHistory = await call("/api/v1/inbox/sources");
+    const unknownRow = (withHistory.body.sources as SourceRow[]).find((s) => s.type === "unknown");
+    expect(unknownRow).toMatchObject({ status: "historical", count: 1 });
+
+    // Legacy hidden[] write maps onto the 04 §5 preference (old clients).
+    const saved = await call("/api/v1/inbox/sources", post({ hidden: ["google-voice"] }));
     expect(saved.status).toBe(200);
     const reread = await call("/api/v1/inbox/sources");
-    const hidden = (reread.body.sources as Array<{ type: string; hidden: boolean }>).find((s) => s.type === "sms-activation");
-    expect(hidden?.hidden).toBe(true);
+    expect(reread.body.preference).toEqual({ mode: "custom", sourceIds: ["device", "unknown", "sms-activation"] });
+    if (hasGoogleVoice) {
+      expect((reread.body.sources as SourceRow[]).find((s) => s.type === "google-voice")?.hidden).toBe(true);
+    }
     const bad = await call("/api/v1/inbox/sources", post({ hidden: ["nope"] }));
     expect(bad.status).toBe(400);
-    await call("/api/v1/inbox/sources", post({ hidden: [] }));
+    const restored = await call("/api/v1/inbox/sources", post({ hidden: [] }));
+    expect(restored.status).toBe(200);
+    expect((await call("/api/v1/inbox/sources")).body.preference).toEqual({ mode: "all", sourceIds: [] });
   });
 
-  it("filters the inbox by source without touching stored data", async () => {
+  it("stores the 04 §5 preference per user and validates the shape", async () => {
+    expect((await call("/api/v1/me/preferences", patch({ inbox_sources: { mode: "custom" } }))).status).toBe(400);
+    expect((await call("/api/v1/me/preferences", patch({ inbox_sources: { mode: "everything", sourceIds: [] } }))).status).toBe(400);
+    expect((await call("/api/v1/me/preferences", patch({ inbox_sources: { mode: "custom", sourceIds: ["NOT_LEGAL"] } }))).status).toBe(400);
+    // custom + [] is legal: it shows no messages (04 §5).
+    const empty = await call("/api/v1/me/preferences", patch({ inbox_sources: { mode: "custom", sourceIds: [] } }));
+    expect(empty.status).toBe(200);
+    expect(empty.body.inbox_sources).toEqual({ mode: "custom", sourceIds: [] });
+    // Format-legal ids that are unknown today are retained, never reset to all.
+    const future = await call("/api/v1/me/preferences", patch({ inbox_sources: { mode: "custom", sourceIds: ["device", "future-source"] } }));
+    expect(future.status).toBe(200);
+    const read = await call("/api/v1/me/preferences");
+    expect(read.status).toBe(200);
+    expect(read.body.inbox_sources).toEqual({ mode: "custom", sourceIds: ["device", "future-source"] });
+    expect((await call("/api/v1/inbox/sources")).body.preference).toEqual({ mode: "custom", sourceIds: ["device", "future-source"] });
+    await call("/api/v1/me/preferences", patch({ inbox_sources: { mode: "all", sourceIds: [] } }));
+  });
+
+  it("filters the inbox per the 04 §7 contract and keeps disabled-plugin history", async () => {
     if (!hasGoogleVoice) return;
+    await db.prepare("DELETE FROM messages").run();
     await call("/api/plugins/google-voice/enable", post({ enabled: true }));
     await db.prepare(
       "INSERT INTO gv_email_domains (id, domain, enabled, created_at, updated_at) VALUES (?, ?, 1, 1, 1)",
@@ -540,7 +605,6 @@ describe("unified inbox source contract (02 §15 / 03 §11)", () => {
     await db.prepare(
       "INSERT INTO gv_device_addresses (id, device_id, domain_id, address, is_primary, enabled, created_at, updated_at) VALUES (?, '11111111-1111-4111-8111-111111111111', (SELECT id FROM gv_email_domains WHERE domain = ?), ?, 1, 1, 1, 1)",
     ).bind(crypto.randomUUID(), DOMAIN, ADDRESS).run();
-    await db.prepare("DELETE FROM messages").run();
 
     const raw = [
       "From: Google Voice <voice-noreply@google.com>",
@@ -564,8 +628,10 @@ describe("unified inbox source contract (02 §15 / 03 §11)", () => {
     } as unknown as ForwardableEmailMessage, env(), ctx());
     expect(rejected).toBeNull();
 
+    // Old client without params sees every authorized message.
     const all = await call("/api/v1/messages");
     expect((all.body.total as number)).toBe(1);
+    // Legacy comma form still works.
     const gvOnly = await call("/api/v1/messages?source=google-voice");
     expect((gvOnly.body.total as number)).toBe(1);
     const deviceOnly = await call("/api/v1/messages?source=device");
@@ -573,8 +639,30 @@ describe("unified inbox source contract (02 §15 / 03 §11)", () => {
     const message = (gvOnly.body.messages as Array<Record<string, unknown>>)[0];
     expect(message.source_type).toBe("google-voice");
     expect(message.source_external_id).toBeTruthy();
-    const badSource = await call("/api/v1/messages?source=evil");
-    expect(badSource.status).toBe(400);
+    // New contract: repeated params union under custom mode.
+    const union = await call("/api/v1/messages?sourceMode=custom&source=google-voice&source=device");
+    expect((union.body.total as number)).toBe(1);
+    // custom without source values = an explicit empty selection.
+    const none = await call("/api/v1/messages?sourceMode=custom");
+    expect(none.status).toBe(200);
+    expect((none.body.total as number)).toBe(0);
+    // all must not carry source; illegal mode is rejected.
+    expect((await call("/api/v1/messages?sourceMode=all&source=device")).status).toBe(400);
+    expect((await call("/api/v1/messages?sourceMode=some&source=device")).status).toBe(400);
+    // Format-legal unknown source matches nothing; format-illegal is a 400.
+    const evil = await call("/api/v1/messages?source=evil");
+    expect(evil.status).toBe(200);
+    expect((evil.body.total as number)).toBe(0);
+    expect((await call("/api/v1/messages?source=NOT_LEGAL")).status).toBe(400);
+
+    // Disabling the plugin keeps history and annotates the source (04 §3).
+    await call("/api/plugins/google-voice/enable", post({ enabled: false }));
+    const history = await call("/api/v1/messages?source=google-voice");
+    expect((history.body.total as number)).toBe(1);
+    const catalog = await call("/api/v1/inbox/sources");
+    const gvRow = (catalog.body.sources as SourceRow[]).find((s) => s.type === "google-voice");
+    expect(gvRow).toMatchObject({ status: "disabled", count: 1 });
+    await call("/api/plugins/google-voice/enable", post({ enabled: true }));
   });
 });
 

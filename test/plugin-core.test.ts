@@ -4,6 +4,16 @@ import { canServeNewWork } from "../src/plugins/core/types";
 // @ts-expect-error - the build script is plain ESM without types
 import { parseSelection, SelectionError } from "../scripts/build-plugins.mjs";
 import { validateConfig } from "../src/plugins/core/config-store";
+import {
+  buildSourceCatalog,
+  hiddenToPref,
+  parseInboxSourcePref,
+  parseSourceSelection,
+  prefToHidden,
+  readInboxSourcePrefJson,
+  SOURCE_ICON_WHITELIST,
+  validateSourceRegistry,
+} from "../src/inbox-sources";
 
 // Pure state derivation (§6). No DB, no network.
 describe("plugin state derivation", () => {
@@ -79,3 +89,73 @@ describe("config validation", () => {
   });
 });
 
+describe("unified inbox source catalog (04 §2)", () => {
+  it("merges core and manifest sources without letting a plugin override a core id", () => {
+    const catalog = buildSourceCatalog();
+    expect(catalog.map((entry) => entry.id)).toEqual(["device", "unknown", "google-voice", "sms-activation"]);
+    expect(validateSourceRegistry()).toEqual([]);
+    const device = catalog.find((entry) => entry.id === "device");
+    expect(device).toMatchObject({ pluginId: null, availability: "core", supportsDeviceFilter: true, iconKey: "icon-smartphone" });
+    expect(catalog.find((entry) => entry.id === "unknown")).toMatchObject({ availability: "core", supportsDeviceFilter: false });
+    const gv = catalog.find((entry) => entry.id === "google-voice");
+    expect(gv).toMatchObject({ pluginId: "google-voice", availability: "plugin", iconKey: "icon-mail" });
+
+    // A plugin that registers a core id (or duplicates one) is a registry
+    // violation and the core id wins in the merge (04 §9: 插件来源注册不得
+    // 覆盖核心 ID).
+    const hostile = [
+      { id: "evil", sources: [{ id: "device" }, { id: "shared" }] },
+      { id: "evil-2", sources: [{ id: "shared" }] },
+    ];
+    expect(validateSourceRegistry(hostile).length).toBe(2);
+    const merged = buildSourceCatalog(hostile);
+    expect(merged.filter((entry) => entry.id === "device")).toHaveLength(1);
+    expect(merged.find((entry) => entry.id === "device")?.availability).toBe("core");
+  });
+
+  it("keeps icons on the core whitelist and falls back to text", () => {
+    const merged = buildSourceCatalog([{ id: "p", sources: [{ id: "p-source", iconKey: "icon-send" }, { id: "p-plain", iconKey: "icon-not-in-whitelist" }] }]);
+    expect(merged.find((entry) => entry.id === "p-source")?.iconKey).toBe("icon-send");
+    expect(merged.find((entry) => entry.id === "p-plain")?.iconKey).toBeNull();
+    for (const iconKey of SOURCE_ICON_WHITELIST) expect(iconKey).toMatch(/^icon-[a-z-]+$/);
+  });
+
+  it("parses the 04 §7 source filter contract", () => {
+    // Old client: no params at all.
+    expect(parseSourceSelection({ mode: null, values: [] })).toEqual({ ok: true, sources: null });
+    // Legacy comma form is a custom selection.
+    expect(parseSourceSelection({ mode: null, values: ["google-voice,device"] })).toEqual({ ok: true, sources: ["google-voice", "device"] });
+    // Repeated params dedupe.
+    expect(parseSourceSelection({ mode: null, values: ["device", "device"] })).toEqual({ ok: true, sources: ["device"] });
+    // custom without values = explicit empty selection (never "all").
+    expect(parseSourceSelection({ mode: "custom", values: [] })).toEqual({ ok: true, sources: [] });
+    expect(parseSourceSelection({ mode: "custom", values: [""] })).toEqual({ ok: true, sources: [] });
+    // all with values, and illegal modes, are rejected.
+    expect(parseSourceSelection({ mode: "all", values: ["device"] }).ok).toBe(false);
+    expect(parseSourceSelection({ mode: "some", values: [] }).ok).toBe(false);
+    // Format-illegal ids are rejected; format-legal unknown ids pass through.
+    expect(parseSourceSelection({ mode: null, values: ["NOT_LEGAL"] }).ok).toBe(false);
+    expect(parseSourceSelection({ mode: null, values: ["evil"] })).toEqual({ ok: true, sources: ["evil"] });
+    expect(parseSourceSelection({ mode: null, values: ["a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,aa,bb,cc,dd,ee,ff,gg"] }).ok).toBe(false);
+  });
+
+  it("validates the 04 §5 preference shape and keeps historical ids", () => {
+    expect(parseInboxSourcePref({ mode: "all" })).toEqual({ mode: "all", sourceIds: [] });
+    expect(parseInboxSourcePref({ mode: "all", sourceIds: [] })).toEqual({ mode: "all", sourceIds: [] });
+    expect(parseInboxSourcePref({ mode: "custom", sourceIds: [] })).toEqual({ mode: "custom", sourceIds: [] });
+    expect(parseInboxSourcePref({ mode: "custom", sourceIds: ["device", "future-source"] })).toEqual({ mode: "custom", sourceIds: ["device", "future-source"] });
+    expect("error" in parseInboxSourcePref({ mode: "custom" })).toBe(true);
+    expect("error" in parseInboxSourcePref({ mode: "everything", sourceIds: [] })).toBe(true);
+    expect("error" in parseInboxSourcePref({ mode: "custom", sourceIds: "device" })).toBe(true);
+    expect("error" in parseInboxSourcePref({ mode: "custom", sourceIds: ["NOT LEGAL"] })).toBe(true);
+    // Unreadable stored JSON falls back to the default (all).
+    expect(readInboxSourcePrefJson(null)).toEqual({ mode: "all", sourceIds: [] });
+    expect(readInboxSourcePrefJson("not json")).toEqual({ mode: "all", sourceIds: [] });
+    expect(readInboxSourcePrefJson(JSON.stringify({ mode: "custom", sourceIds: ["device"] }))).toEqual({ mode: "custom", sourceIds: ["device"] });
+    // Legacy hidden[] mapping round-trips.
+    expect(hiddenToPref([], ["device", "google-voice"])).toEqual({ mode: "all", sourceIds: [] });
+    expect(hiddenToPref(["google-voice"], ["device", "google-voice"])).toEqual({ mode: "custom", sourceIds: ["device"] });
+    expect(prefToHidden({ mode: "custom", sourceIds: ["device"] }, ["device", "google-voice"])).toEqual(["google-voice"]);
+    expect(prefToHidden({ mode: "all", sourceIds: [] }, ["device", "google-voice"])).toEqual([]);
+  });
+});

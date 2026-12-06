@@ -1,4 +1,5 @@
 import { sha256Hex } from "./auth";
+import { readInboxSourcePrefJson, type InboxSourcePref } from "./inbox-sources";
 import { decryptString, ENCRYPTED_PREFIX, revealCode, revealRaw, revealText, type ContentKey } from "./crypto";
 import { logInfo } from "./log";
 import { readRawMeta } from "./parse";
@@ -1184,6 +1185,41 @@ export async function setUserLocale(db: D1Database, userId: string, locale: "zh-
   await db.prepare("UPDATE users SET locale = ? WHERE id = ?").bind(locale, userId).run();
 }
 
+// Per-user unified-inbox source preference (04 §5), stored as JSON on the
+// users row next to the other per-user preferences. Anything unreadable or
+// malformed falls back to the default (all sources) on read.
+export async function getUserInboxSourcePref(db: D1Database, userId: string): Promise<InboxSourcePref> {
+  const row = await db
+    .prepare("SELECT inbox_source_pref FROM users WHERE id = ?")
+    .bind(userId)
+    .first<{ inbox_source_pref: string | null }>();
+  return readInboxSourcePrefJson(row?.inbox_source_pref ?? null);
+}
+
+export async function setUserInboxSourcePref(db: D1Database, userId: string, pref: InboxSourcePref): Promise<void> {
+  await db
+    .prepare("UPDATE users SET inbox_source_pref = ? WHERE id = ?")
+    .bind(JSON.stringify(pref), userId)
+    .run();
+}
+
+/** Message counts per source_type for one user (inbox source availability, 04 §3). */
+export async function countMessagesBySource(db: D1Database, userId: string): Promise<Record<string, number>> {
+  const listed = await db
+    .prepare(
+      `SELECT m.source_type AS source_type, COUNT(*) AS total
+       FROM messages m
+       JOIN devices d ON d.id = m.device_id
+       WHERE d.user_id = ?
+       GROUP BY m.source_type`,
+    )
+    .bind(userId)
+    .all<{ source_type: string; total: number }>();
+  const counts: Record<string, number> = {};
+  for (const row of listed.results) counts[row.source_type] = row.total;
+  return counts;
+}
+
 export interface PushLogInput {
   id: string;
   userId: string;
@@ -1391,15 +1427,21 @@ export async function listMessages(
     limit: number;
     offset: number;
     contentKey: ContentKey;
-    /** Null = all sources (the default); otherwise only these source types. */
+    /** Null/undefined = all sources (the default); an empty array = no sources
+     *  at all (04 §5/§7: an explicit empty custom selection shows zero
+     *  messages and never falls back to all). */
     sources?: string[] | null;
   },
 ): Promise<{ total: number; messages: MessageView[]; searchTruncated: boolean }> {
   const where = ["d.user_id = ?"];
   const binds: Array<string | number> = [query.userId];
-  if (query.sources && query.sources.length > 0) {
-    where.push(`m.source_type IN (${query.sources.map(() => "?").join(", ")})`);
-    binds.push(...query.sources);
+  if (Array.isArray(query.sources)) {
+    if (query.sources.length > 0) {
+      where.push(`m.source_type IN (${query.sources.map(() => "?").join(", ")})`);
+      binds.push(...query.sources);
+    } else {
+      where.push("0 = 1");
+    }
   }
   if (query.deviceId) {
     where.push("m.device_id = ?");
@@ -1772,16 +1814,22 @@ export async function listExtMessages(
     offset: number;
     contentKey: ContentKey;
     cursor?: ExtPageCursor | null;
-    /** Null = all sources (the default); otherwise only these source types. */
+    /** Null/undefined = all sources (the default); an empty array = no sources
+     *  at all (04 §5/§7: an explicit empty custom selection shows zero
+     *  messages and never falls back to all). */
     sources?: string[] | null;
   },
 ): Promise<{ total: number; messages: MessageView[]; hasMore: boolean }> {
   const where = ["d.user_id = ?"];
   const binds: Array<string | number> = [query.userId];
 
-  if (query.sources && query.sources.length > 0) {
-    where.push(`m.source_type IN (${query.sources.map(() => "?").join(", ")})`);
-    binds.push(...query.sources);
+  if (Array.isArray(query.sources)) {
+    if (query.sources.length > 0) {
+      where.push(`m.source_type IN (${query.sources.map(() => "?").join(", ")})`);
+      binds.push(...query.sources);
+    } else {
+      where.push("0 = 1");
+    }
   }
 
   // Device scope: restrict to authorized devices at SQL level
@@ -1969,10 +2017,20 @@ export async function listExtOtp(
     offset: number;
     contentKey: ContentKey;
     cursor?: ExtPageCursor | null;
+    /** Null/undefined = all sources (the default); an empty array = none (04 §9). */
+    sources?: string[] | null;
   },
 ): Promise<{ total: number; messages: MessageView[]; hasMore: boolean }> {
   const where = ["d.user_id = ?", "m.code IS NOT NULL", "m.code != ''"];
   const binds: Array<string | number> = [query.userId];
+  if (Array.isArray(query.sources)) {
+    if (query.sources.length > 0) {
+      where.push(`m.source_type IN (${query.sources.map(() => "?").join(", ")})`);
+      binds.push(...query.sources);
+    } else {
+      where.push("0 = 1");
+    }
+  }
   if (query.scopeDeviceIds.length > 0) {
     const placeholders = query.scopeDeviceIds.map(() => "?").join(", ");
     where.push(`m.device_id IN (${placeholders})`);
