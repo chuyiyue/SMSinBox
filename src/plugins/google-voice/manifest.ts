@@ -13,9 +13,11 @@ export const manifest: PluginManifest = {
   permissions: ["plugin:google-voice:manage"],
   migrations: ["0024_google_voice.sql"],
   eventHandlers: ["email"],
-  // No global toggle config: domains and addresses are managed per device.
+  // No global toggle config beyond the schema below: domains and addresses
+  // are managed per account. maxRawBytes follows 02 v4 §10 (default 256 KiB,
+  // configurable within the bounds; the hard stream cap stays 512 KiB).
   configSchema: {
-    maxRawBytes: { type: "integer", min: 16 * 1024, max: 512 * 1024, default: 512 * 1024 },
+    maxRawBytes: { type: "integer", min: 16 * 1024, max: 512 * 1024, default: 256 * 1024 },
     setupTtlMinutes: { type: "integer", min: 5, max: 60, default: 30 },
   },
   readyWithoutConfig: true,

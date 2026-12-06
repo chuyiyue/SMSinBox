@@ -1,38 +1,85 @@
 // The Google Voice email handler. Runs inside the core email() entry point,
 // only when this plugin is compiled AND enabled AND ready (the core gates it).
 //
-// Ordering matters for safety:
+// Ordering matters for safety (02 v4 §10):
 //   1. envelope recipient -> address book (never To/Cc headers)
-//   2. source authentication of the FIRST Authentication-Results field
+//   2. source verdict from the trusted receiving chain
+//      - verified: Cloudflare AR + DMARC pass for an accepted source domain
+//      - uncertain: quarantine record for admin review, never stored as SMS
+//      - no chain evidence: reject
 //   3. bounded MIME parse -> plain text
 //   4. classify (confirmation / SMS / irrelevant / unsupported / unparsed)
 //   5. only a real, authenticated Voice SMS reaches the unified ingest
+import { sha256Hex } from "../../auth";
 import { errorText, logError } from "../../log";
 import { consumeRateLimit } from "../../db";
-import type { EmailDisposition, EmailEvent, PluginContext } from "../core/types";
+import type { EmailDisposition, EmailEvent, PluginContext, PluginConfigView } from "../core/types";
 import { decodeMimeHeader } from "../core/email-limits";
 import { resolveIncomingAddress } from "./address-book";
 import { headerBlockOf, verifySource } from "./auth";
+import { recordCheck } from "./checks";
 import { bumpDiagnostic } from "./diagnostics";
 import { deliveryKeyDigest, recordDeliveryKey } from "./delivery";
 import { parseMime, primaryTextPart, type MimePart } from "./mime";
 import { classify } from "./parser";
-import { consumeSession, findOpenSessionForAddress, matchesChallenge, setConfirmation, isGoogleConfirmationLink } from "./setup";
+import { consumeSession, findOpenSessionsForAddress, matchesChallenge, isGoogleConfirmationLink } from "./setup";
+import { recordVerification } from "./verification";
 import type { SmsInput } from "../../types";
 
-export const MAX_RAW_BYTES = 512 * 1024;
+/** v4 §10 default size cap; the admin can configure it (schema bounds apply). */
+export const DEFAULT_MAX_RAW_BYTES = 256 * 1024;
+export const MIN_RAW_BYTES = 16 * 1024;
+export const MAX_RAW_BYTES_CAP = 512 * 1024;
 /** Per-address, per-minute intake cap; Catch-all abuse must not become a DoS. */
 export const ADDRESS_RATE_LIMIT = 20;
 /** Per-device and global per-minute caps on top of the per-address one. */
 export const DEVICE_RATE_LIMIT = 60;
 export const GLOBAL_RATE_LIMIT = 300;
 
+export function configuredMaxRawBytes(config: PluginConfigView): number {
+  const value = config.values.maxRawBytes;
+  if (typeof value === "number" && Number.isSafeInteger(value)) {
+    return Math.min(Math.max(value, MIN_RAW_BYTES), MAX_RAW_BYTES_CAP);
+  }
+  return DEFAULT_MAX_RAW_BYTES;
+}
+
+interface IngestEventInput {
+  accountId: string;
+  addressId: string;
+  state: "stored" | "duplicate" | "rejected" | "quarantined";
+  reason: string;
+  messageId: string | undefined;
+  dedupeSeed: string;
+}
+
+/**
+ * Intake bookkeeping (v4 §10/§11): one row per delivered message. Quarantined
+ * rows store only the reason, time, account and a digest hash — never content,
+ * never a code, never a link.
+ */
+async function recordIngestEvent(ctx: PluginContext, input: IngestEventInput): Promise<void> {
+  try {
+    const dedupKey = await sha256Hex(`${input.accountId}|${input.dedupeSeed}|${input.reason}`);
+    await ctx.env.DB
+      .prepare(
+        `INSERT INTO gv_ingest_events (id, account_id, address_id, dedup_key, state, reason, message_id, error_code, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
+         ON CONFLICT(dedup_key) DO NOTHING`,
+      )
+      .bind(crypto.randomUUID(), input.accountId, input.addressId, dedupKey, input.state, input.reason, input.messageId, ctx.now)
+      .run();
+  } catch (error) {
+    logError({ message: "gv_ingest_event_failed", error: errorText(error) });
+  }
+}
+
 export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promise<EmailDisposition> {
   const env = ctx.env;
   const now = ctx.now;
 
   // 1) Route by the authenticated envelope recipient. Unknown/revoked/disabled
-  //    addresses are refused and create no device.
+  //    addresses (or a paused/archived account) are refused and create no device.
   const resolved = await resolveIncomingAddress(env.DB, event.to).catch((error) => {
     logError({ message: "gv_address_lookup_failed", error: errorText(error) });
     return null;
@@ -42,6 +89,7 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
     return { action: "reject", reason: "unknown_address" };
   }
   const { address } = resolved;
+  const accountId = address.device_id;
 
   if ((await consumeRateLimit(env.DB, `gv:${address.id}`, now)) > ADDRESS_RATE_LIMIT) {
     await bumpDiagnostic(env.DB, address.id, "rate_limited", now);
@@ -56,18 +104,40 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
   }
 
   const raw = event.raw;
-  if (raw.byteLength > MAX_RAW_BYTES) {
+  const maxRawBytes = configuredMaxRawBytes(ctx.config);
+  const messageId = scopedTransportId(rawMessageId(raw));
+  if (raw.byteLength > maxRawBytes) {
     await bumpDiagnostic(env.DB, address.id, "auth_failed", now);
     event.setReject("Message too large");
+    await recordIngestEvent(ctx, {
+      accountId, addressId: address.id, state: "rejected", reason: "too_large",
+      messageId, dedupeSeed: String(raw.byteLength),
+    });
     return { action: "reject", reason: "too_large" };
   }
 
-  // 2) Source authentication from the raw FIRST Authentication-Results field.
+  // 2) Source verdict from the trusted receiving chain.
   const verdict = verifySource(headerBlockOf(raw), event.from);
-  if (!verdict.ok) {
+  if (!verdict.ok && verdict.reason !== "auth_uncertain") {
+    // No trusted chain evidence at all: refuse, and leave a trace for the admin.
     await bumpDiagnostic(env.DB, address.id, "auth_failed", now);
     event.setReject(`Source authentication failed (${verdict.reason})`);
+    await recordIngestEvent(ctx, {
+      accountId, addressId: address.id, state: "rejected", reason: verdict.reason,
+      messageId, dedupeSeed: `${event.from}|${now}`,
+    });
     return { action: "reject", reason: verdict.reason };
+  }
+  const authOk = verdict.ok;
+  if (!authOk) {
+    // v4 §10: inconclusive evidence quarantines the message for admin review —
+    // accept (do not make Gmail retry forever) but store nothing but the trace.
+    await bumpDiagnostic(env.DB, address.id, "auth_failed", now);
+    await recordIngestEvent(ctx, {
+      accountId, addressId: address.id, state: "quarantined", reason: "AUTH_UNCERTAIN",
+      messageId, dedupeSeed: `${event.from}|${now}`,
+    });
+    return { action: "accept", detail: "auth_uncertain" };
   }
 
   // 3) Bounded MIME parse. Structural abuse -> refuse, do not guess.
@@ -79,12 +149,20 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
     topHeaders = parsed.headers;
   } catch {
     await bumpDiagnostic(env.DB, address.id, "unparsed", now);
+    await recordIngestEvent(ctx, {
+      accountId, addressId: address.id, state: "quarantined", reason: "PARSE_UNSUPPORTED",
+      messageId, dedupeSeed: "malformed",
+    });
     event.setReject("Malformed message");
     return { action: "reject", reason: "malformed" };
   }
   const body = primaryTextPart(parts);
   if (!body) {
     await bumpDiagnostic(env.DB, address.id, "unparsed", now);
+    await recordIngestEvent(ctx, {
+      accountId, addressId: address.id, state: "quarantined", reason: "PARSE_UNSUPPORTED",
+      messageId, dedupeSeed: "no_body",
+    });
     event.setReject("No usable text body");
     return { action: "reject", reason: "no_body" };
   }
@@ -92,44 +170,85 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
   const subject = decodeMimeHeader(topHeaders.get("subject") ?? "");
   const sender = decodeMimeHeader(topHeaders.get("from") ?? event.from);
 
+  // v4 §5.2/§8: a routing probe and a negative probe match by envelope
+  // recipient + marker on ANY mail — classification never gates them, so an
+  // ordinary test mail can prove the route (and a wrongly forwarded ordinary
+  // mail can disprove the filter).
+  const routeProbe = await matchProbe(ctx, address.id, "routing", body.text, now);
+  if (routeProbe) {
+    await bumpDiagnostic(env.DB, address.id, "valid_sms", now);
+    try {
+      await env.DB.prepare("UPDATE gv_email_domains SET last_probe_at = ? WHERE id = ?").bind(now, address.domain_id).run();
+    } catch {
+      // Probe bookkeeping is best effort.
+    }
+    await recordCheck(env.DB, { accountId, checkType: "route", status: "passed", evidence: "received_message" }, now)
+      .catch(() => undefined);
+    await recordCheck(env.DB, { accountId, checkType: "domain", status: "passed", evidence: "received_message" }, now)
+      .catch(() => undefined);
+    await recordIngestEvent(ctx, {
+      accountId, addressId: address.id, state: "rejected", reason: "routing_probe",
+      messageId, dedupeSeed: `${event.from}|${now}`,
+    });
+    return { action: "accept", detail: "routing" };
+  }
+  const negativeProbe = await matchProbe(ctx, address.id, "negative_test", body.text, now);
+  if (negativeProbe) {
+    await bumpDiagnostic(env.DB, address.id, "irrelevant", now);
+    await recordCheck(env.DB, {
+      accountId, checkType: "negative_observation", status: "failed", evidence: "received_message",
+      errorCode: "WRONG_FORWARD_OBSERVED",
+    }, now).catch(() => undefined);
+    await recordIngestEvent(ctx, {
+      accountId, addressId: address.id, state: "quarantined", reason: "WRONG_FORWARD_OBSERVED",
+      messageId, dedupeSeed: `${event.from}|${now}`,
+    });
+    return { action: "accept", detail: "negative_observed" };
+  }
+
   // 4) Classify.
   const classification = classify({ sender, subject, text: body.text, headers: topHeaders });
 
   if (classification.kind === "gmail_confirmation") {
-    await handleGmailConfirmation(ctx, address.id, body.text, now);
+    await handleGmailConfirmation(ctx, address.id, accountId, body.text, authOk, now);
     await bumpDiagnostic(env.DB, address.id, "gmail_confirmation", now);
     return { action: "accept", detail: "gmail_confirmation" };
   }
   if (classification.kind === "irrelevant") {
     await bumpDiagnostic(env.DB, address.id, "irrelevant", now);
+    await recordIngestEvent(ctx, {
+      accountId, addressId: address.id, state: "rejected", reason: "irrelevant",
+      messageId, dedupeSeed: `${event.from}|${now}`,
+    });
     event.setReject("Not a Google Voice message");
     return { action: "reject", reason: "irrelevant" };
   }
   if (classification.kind === "unsupported") {
     await bumpDiagnostic(env.DB, address.id, "unsupported", now);
     // Accept-and-drop unsupported types (MMS/voicemail): rejecting would make
-    // Gmail retry forever, and they are legitimately "received" messages.
+    // Gmail retry forever. v4 §10: quarantine the shape for the admin.
+    await recordIngestEvent(ctx, {
+      accountId, addressId: address.id, state: "quarantined", reason: "PARSE_UNSUPPORTED",
+      messageId, dedupeSeed: `${classification.reason}|${now}`,
+    });
     return { action: "accept", detail: classification.reason };
   }
   if (classification.kind === "unparsed") {
     await bumpDiagnostic(env.DB, address.id, "unparsed", now);
+    await recordIngestEvent(ctx, {
+      accountId, addressId: address.id, state: "quarantined", reason: "PARSE_UNSUPPORTED",
+      messageId, dedupeSeed: `${event.from}|${now}`,
+    });
     return { action: "accept", detail: "unparsed" };
   }
 
-  // It is a real SMS. A matching open test consumes the session instead of
-  // being stored. A routing probe that matches also marks the domain as
-  // recently probed (the probe only proves that address's route is reachable).
-  const probe = await matchProbe(ctx, address.id, classification.sms.content, now);
-  if (probe) {
-    await bumpDiagnostic(env.DB, address.id, probe === "negative_test" ? "irrelevant" : "valid_sms", now);
-    if (probe === "routing") {
-      try {
-        await env.DB.prepare("UPDATE gv_email_domains SET last_probe_at = ? WHERE id = ?").bind(now, address.domain_id).run();
-      } catch {
-        // Probe bookkeeping is best effort.
-      }
-    }
-    return { action: "accept", detail: probe };
+  // It is a real SMS. A positive E2E test goes through the FULL pipeline —
+  // route, auth, parse, ingest, dedup — because that is what it verifies;
+  // its marker records the sms_positive dimension with real evidence.
+  const positiveProbe = await matchProbe(ctx, address.id, "sms_test", classification.sms.content, now);
+  if (positiveProbe) {
+    await recordCheck(env.DB, { accountId, checkType: "sms_positive", status: "passed", evidence: "received_message" }, now)
+      .catch(() => undefined);
   }
 
   // 5) Unified ingest. The device is the one this address is bound to; the
@@ -184,8 +303,31 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
   }
   if (!result.duplicate) await recordDeliveryKey(env.DB, device.id, deliveryKey, now);
   await bumpDiagnostic(env.DB, address.id, result.duplicate ? "duplicate" : "valid_sms", now);
-  await touchAddressAddress(ctx, address.id, now);
+  await recordIngestEvent(ctx, {
+    accountId, addressId: address.id, state: result.duplicate ? "duplicate" : "stored", reason: "ok",
+    messageId: transportId, dedupeSeed: deliveryKey,
+  });
+  await touchAddress(ctx, address.id, now);
+  // A stored, authenticated real SMS is the E2E positive evidence (v4 §8);
+  // it also completes a setting-up account.
+  await recordCheck(env.DB, { accountId, checkType: "sms_positive", status: "passed", evidence: "received_message" }, now)
+    .catch(() => undefined);
+  await promoteOnFirstSms(env.DB, accountId, now).catch(() => undefined);
   return { action: "accept", detail: result.duplicate ? "duplicate" : "stored" };
+}
+
+/** draft/setting_up accounts that receive a real SMS become active (v4 §9). */
+async function promoteOnFirstSms(db: D1Database, accountId: string, now: number): Promise<void> {
+  await db
+    .prepare("UPDATE gv_accounts SET state = 'active', updated_at = ? WHERE id = ? AND state IN ('draft', 'setting_up')")
+    .bind(now, accountId)
+    .run();
+}
+
+function rawMessageId(raw: Uint8Array): string | null {
+  const header = headerBlockOf(raw);
+  const match = /^message-id\s*:\s*(.+)$/im.exec(header);
+  return match?.[1]?.trim() ?? null;
 }
 
 function scopedTransportId(messageId: string | null | undefined): string | undefined {
@@ -195,7 +337,7 @@ function scopedTransportId(messageId: string | null | undefined): string | undef
   return value;
 }
 
-async function touchAddressAddress(ctx: PluginContext, addressId: string, now: number): Promise<void> {
+async function touchAddress(ctx: PluginContext, addressId: string, now: number): Promise<void> {
   try {
     await ctx.env.DB.prepare("UPDATE gv_device_addresses SET last_received_at = ? WHERE id = ?").bind(now, addressId).run();
   } catch {
@@ -206,29 +348,32 @@ async function touchAddressAddress(ctx: PluginContext, addressId: string, now: n
 async function handleGmailConfirmation(
   ctx: PluginContext,
   addressId: string,
+  accountId: string,
   text: string,
+  authOk: boolean,
   now: number,
 ): Promise<void> {
-  const session = await findOpenSessionForAddress(ctx.env.DB, addressId, now);
-  if (!session) return;
   // Extract a short code and/or a strictly-validated confirmation link. Both
-  // are shown to the admin; the Worker never opens the link.
+  // are shown to the admin in the isolated inbox; the Worker never opens the
+  // link and never logs either value (v4 §7).
   const code = /\b(\d{6,9})\b/.exec(text)?.[1] ?? null;
   const safeLink = [...text.matchAll(/https:\/\/[^\s"'<>]+/gi)]
     .map((match) => match[0])
     .find((link) => isGoogleConfirmationLink(link)) ?? null;
   const sealed = await ctx.sealSecret(JSON.stringify({ code, link: safeLink }));
-  if (sealed) await setConfirmation(ctx.env.DB, session.id, sealed);
+  if (!sealed) return;
+  await recordVerification(ctx.env.DB, { accountId, addressId, encrypted: sealed, sourceTrusted: authOk }, now);
 }
 
 async function matchProbe(
   ctx: PluginContext,
   addressId: string,
+  purpose: "routing" | "sms_test" | "negative_test",
   content: string,
   now: number,
-): Promise<"routing" | "sms_test" | "negative_test" | null> {
-  const session = await findOpenSessionForAddress(ctx.env.DB, addressId, now);
-  if (!session || !matchesChallenge(session, content)) return null;
-  const consumed = await consumeSession(ctx.env.DB, session.id, now);
-  return consumed ? session.purpose : null;
+): Promise<boolean> {
+  const sessions = await findOpenSessionsForAddress(ctx.env.DB, addressId, now);
+  const session = sessions.find((row) => row.purpose === purpose && matchesChallenge(row, content));
+  if (!session) return false;
+  return consumeSession(ctx.env.DB, session.id, now);
 }

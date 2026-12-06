@@ -132,6 +132,12 @@ beforeEach(async () => {
   await db.prepare("DELETE FROM gv_delivery_keys").run();
   await db.prepare("DELETE FROM gv_address_tombstones").run();
   await db.prepare("DELETE FROM gv_diagnostic_daily").run();
+  await db.prepare("DELETE FROM gv_accounts").run();
+  await db.prepare("DELETE FROM gv_setup_checks").run();
+  await db.prepare("DELETE FROM gv_verifications").run();
+  await db.prepare("DELETE FROM gv_ingest_events").run();
+  await db.prepare("DELETE FROM messages WHERE source_type = 'google-voice'").run();
+  await db.prepare("DELETE FROM devices WHERE platform = 'google-voice'").run();
 });
 
 describe("plugin management API", () => {
@@ -317,6 +323,9 @@ describe("Google Voice email intake", () => {
     await db.prepare(
       "INSERT INTO gv_device_addresses (id, device_id, domain_id, address, is_primary, enabled, created_at, updated_at) VALUES (?, '11111111-1111-4111-8111-111111111111', ?, ?, 1, ?, 1, 1)",
     ).bind(crypto.randomUUID(), domainId, ADDRESS, enabled ? 1 : 0).run();
+    await db.prepare(
+      "INSERT INTO gv_accounts (id, device_id, name, voice_number, state, created_at, updated_at) VALUES ('11111111-1111-4111-8111-111111111111', '11111111-1111-4111-8111-111111111111', 'Fixture account', NULL, 'active', 1, 1)",
+    ).run();
   }
 
   async function deliver(raw: string): Promise<{ stored: number }> {
@@ -605,6 +614,9 @@ describe("unified inbox source contract (04 unified inbox)", () => {
     await db.prepare(
       "INSERT INTO gv_device_addresses (id, device_id, domain_id, address, is_primary, enabled, created_at, updated_at) VALUES (?, '11111111-1111-4111-8111-111111111111', (SELECT id FROM gv_email_domains WHERE domain = ?), ?, 1, 1, 1, 1)",
     ).bind(crypto.randomUUID(), DOMAIN, ADDRESS).run();
+    await db.prepare(
+      "INSERT INTO gv_accounts (id, device_id, name, voice_number, state, created_at, updated_at) VALUES ('11111111-1111-4111-8111-111111111111', '11111111-1111-4111-8111-111111111111', 'Fixture account', NULL, 'active', 1, 1)",
+    ).run();
 
     const raw = [
       "From: Google Voice <voice-noreply@google.com>",
@@ -849,5 +861,193 @@ describe("google-voice virtual devices and derived status (02 §4/§5.2)", () =>
     const domain = (list.body.domains as Array<{ domain: string; status: string }>)[0];
     expect(domain.domain).toBe("gv.example.test");
     expect(domain.status).toBe("待配置");
+  });
+});
+
+describe("google-voice v4 wizard surface (02 v4 §2–§9)", () => {
+  const WIZ_AUTH_OK = "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass header.from=gmail.com";
+  const WIZ_ADDRESS = "gv-wizard12345@wiz.example";
+
+  let mailSeq = 0;
+  function gvMail(to: string, body: string, extraHeaders: string[] = []): string {
+    mailSeq += 1;
+    return [
+      "From: Google Voice <voice-noreply@google.com>",
+      `To: ${to}`,
+      "Subject: SMS from +15550100000",
+      `Message-ID: <wiz-${mailSeq}@mail.example>`,
+      WIZ_AUTH_OK,
+      ...extraHeaders,
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      body,
+    ].join("\r\n");
+  }
+
+  const patchInit = (body: unknown): RequestInit => ({
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  async function deliver(to: string, raw: string, from = "forwarder@gmail.com"): Promise<number> {
+    await worker.email({
+      from,
+      to,
+      headers: new Headers(),
+      rawSize: raw.length,
+      raw: new Blob([raw]).stream(),
+      setReject() {},
+    } as unknown as ForwardableEmailMessage, env(), ctx());
+    const count = await db.prepare("SELECT COUNT(*) AS total FROM messages").first<{ total: number }>();
+    return Number(count?.total ?? 0);
+  }
+
+  beforeEach(async () => {
+    await db.prepare("DELETE FROM messages").run();
+    await db.prepare("DELETE FROM gv_device_addresses").run();
+    await db.prepare("DELETE FROM gv_email_domains").run();
+    await call("/api/plugins/google-voice/enable", post({ enabled: true }));
+  });
+
+  it("walks draft → address → route probe → verification → rotate/pause, and archives", async () => {
+    if (!hasGoogleVoice) return;
+
+    // Step 1: domain with routing mode + zone id; the first domain is default.
+    const domain = await call("/api/plugins/google-voice/domains", post({ domain: " WIZ.Example ", mode: "catch-all", zone_id: "zone-1" }));
+    expect(domain.status).toBe(200);
+    expect(domain.body.domain).toMatchObject({ domain: "wiz.example", mode: "catch-all", zone_id: "zone-1", is_default: 1 });
+
+    // Step 2: draft account + generated address (device route, id == account id).
+    const account = await call("/api/plugins/google-voice/accounts", post({ name: "Voice A", voice_number: "+1 555 010 000" }));
+    expect(account.status).toBe(200);
+    const accountId = (account.body.account as { id: string; state: string }).id;
+    expect(account.body.account).toMatchObject({ state: "draft" });
+    const address = await call(`/api/plugins/google-voice/devices/${accountId}/addresses`,
+      post({ domain_id: (domain.body.domain as { id: string }).id, mode: "custom", local_part: "gv-wizard12345" }));
+    expect(address.status).toBe(200);
+    expect((address.body.address as { address: string }).address).toBe(WIZ_ADDRESS);
+
+    // Step 3: route challenge — the probe consumes the session, never stores.
+    const challenge = await call(`/api/plugins/google-voice/devices/${accountId}/setup`, post({ purpose: "routing", address_id: (address.body.address as { id: string }).id }));
+    expect(challenge.status).toBe(200);
+    const marker = challenge.body.challenge as string;
+    expect(marker).toBeTruthy();
+    const probed = await deliver(WIZ_ADDRESS, gvMail(WIZ_ADDRESS, `Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nroute probe ${marker}\r\n`));
+    expect(probed).toBe(0);
+    const session = await call(`/api/plugins/google-voice/devices/${accountId}/setup/${(challenge.body.session as { id: string }).id}`);
+    expect((session.body.session as { consumed_at: string | null }).consumed_at).not.toBeNull();
+    let checks = (await call(`/api/plugins/google-voice/accounts/${accountId}/checks`)).body.checks as Record<string, { status: string; evidence_type?: string } | null>;
+    expect(checks.route).toMatchObject({ status: "passed", evidence_type: "received_message" });
+    expect(checks.domain).toMatchObject({ status: "passed" });
+
+    // Step 5 rehearsal: a user confirmation is distinct from a received result.
+    const confirmedOnce = await call(`/api/plugins/google-voice/accounts/${accountId}/checks`, post({ check_type: "gmail_forward", status: "user_confirmed" }));
+    expect(confirmedOnce.status).toBe(200);
+    checks = (await call(`/api/plugins/google-voice/accounts/${accountId}/checks`)).body.checks as Record<string, { status: string; evidence_type?: string } | null>;
+    expect(checks.gmail_forward).toMatchObject({ status: "user_confirmed" });
+    // The admin cannot self-declare a "passed" — only a real message can.
+    const fakePass = await call(`/api/plugins/google-voice/accounts/${accountId}/checks`, post({ check_type: "route", status: "passed" }));
+    expect(fakePass.status).toBe(400);
+
+    // Step 5: the confirmation mail lands in the isolated inbox with its code.
+    const confirmRaw = [
+      "From: Gmail <forward-noreply@google.com>",
+      `To: ${WIZ_ADDRESS}`,
+      "Subject: Gmail forwarding confirmation",
+      "Message-ID: <wiz-confirm@mail.example>",
+      WIZ_AUTH_OK,
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "Your confirmation code is 458297",
+    ].join("\r\n");
+    expect(await deliver(WIZ_ADDRESS, confirmRaw)).toBe(0);
+    const inbox = await call(`/api/plugins/google-voice/verifications?account_id=${accountId}`);
+    expect(inbox.status).toBe(200);
+    const entry = (inbox.body.verifications as Array<{ id: string; code: string | null; consumed_at: number | null; source_state: string }>)[0];
+    expect(entry.code).toBe("458297");
+    expect(entry.consumed_at).toBeNull();
+    expect(entry.source_state).toBe("trusted");
+    const consumed = await call(`/api/plugins/google-voice/verifications/${entry.id}/consume`, post({}));
+    expect(consumed.status).toBe(200);
+    checks = (await call(`/api/plugins/google-voice/accounts/${accountId}/checks`)).body.checks as Record<string, { status: string; evidence_type?: string } | null>;
+    expect(checks.gmail_forward).toMatchObject({ status: "passed", evidence_type: "received_message" });
+
+    // Step 6: a real SMS stores through the full pipeline and completes setup.
+    expect(await deliver(WIZ_ADDRESS, gvMail(WIZ_ADDRESS, "Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nYour code is 31337\r\n"))).toBe(1);
+    const after = (await call("/api/plugins/google-voice/accounts")).body.accounts as Array<{ id: string; state: string }>;
+    expect(after.find((row) => row.id === accountId)?.state).toBe("active");
+
+    // Rotation: a new primary address; the old one stays live in parallel.
+    const rotated = await call(`/api/plugins/google-voice/accounts/${accountId}/rotate`, post({ domain_id: (domain.body.domain as { id: string }).id }));
+    expect(rotated.status).toBe(200);
+    expect(rotated.body.address).toContain("@wiz.example");
+    const addresses = (await call(`/api/plugins/google-voice/devices/${accountId}/addresses`)).body.addresses as Array<{ address: string; is_primary: number }>;
+    expect(addresses).toHaveLength(2);
+    expect(addresses.filter((row) => row.is_primary === 1)).toHaveLength(1);
+
+    // Pause refuses intake; resume restores it.
+    expect((await call(`/api/plugins/google-voice/accounts/${accountId}`, patchInit({ state: "paused" }))).status).toBe(200);
+    expect(await deliver(WIZ_ADDRESS, gvMail(WIZ_ADDRESS, "Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nwhile paused\r\n"))).toBe(1);
+    expect((await call(`/api/plugins/google-voice/accounts/${accountId}`, patchInit({ state: "active" }))).status).toBe(200);
+    expect(await deliver(WIZ_ADDRESS, gvMail(WIZ_ADDRESS, "Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nafter resume\r\n"))).toBe(2);
+
+    // Archive revokes every live address and keeps the history.
+    expect((await call(`/api/plugins/google-voice/accounts/${accountId}/archive`, post({}))).status).toBe(200);
+    const archivedAddresses = (await call(`/api/plugins/google-voice/devices/${accountId}/addresses`)).body.addresses as Array<{ address: string }>;
+    expect(archivedAddresses).toHaveLength(0);
+    expect((await call(`/api/plugins/google-voice/accounts/${accountId}`, patchInit({ state: "active" }))).status).toBe(400);
+
+    // The header strip reads evidence, not vibes.
+    const summary = await call("/api/plugins/google-voice/summary");
+    expect(summary.status).toBe(200);
+    expect(summary.body).toMatchObject({ ok: true });
+    expect(typeof summary.body.accounts).toBe("number");
+  });
+
+  it("quarantines inconclusive authentication instead of storing or trusting it (v4 §10)", async () => {
+    if (!hasGoogleVoice) return;
+    const domain = await call("/api/plugins/google-voice/domains", post({ domain: "wiz.example" }));
+    const account = await call("/api/plugins/google-voice/accounts", post({ name: "Voice B" }));
+    const accountId = (account.body.account as { id: string }).id;
+    const address = await call(`/api/plugins/google-voice/devices/${accountId}/addresses`, post({ domain_id: (domain.body.domain as { id: string }).id }));
+    const addr = (address.body.address as { address: string }).address;
+
+    // dmarc=fail on Cloudflare's own field: uncertain -> quarantined, not stored.
+    const broken = gvMail(addr, "Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nYour code is 999999\r\n")
+      .replace("dmarc=pass", "dmarc=fail");
+    expect(await deliver(addr, broken)).toBe(0);
+    const events = await db.prepare("SELECT state, reason FROM gv_ingest_events WHERE account_id = ?").bind(accountId).all<{ state: string; reason: string }>();
+    expect(events.results.some((row) => row.state === "quarantined" && row.reason === "AUTH_UNCERTAIN")).toBe(true);
+    // And the account never claimed a verified source.
+    const checks = (await call(`/api/plugins/google-voice/accounts/${accountId}/checks`)).body.checks as Record<string, { status: string } | null>;
+    expect(checks.sms_positive).toBeNull();
+  });
+});
+
+describe("sms-activation provider key management (03 v3 §2)", () => {
+  it("re-seals the API key through the dedicated endpoint and never echoes it", async () => {
+    if (!hasSmsActivation) return;
+    await call("/api/plugins/sms-activation/enable", post({ enabled: true }));
+    const id = crypto.randomUUID();
+    const { resolveContentKey, sealString } = await import("../src/crypto");
+    const sealed = sealString(resolveContentKey(KEY), "fixture-herosms-key");
+    await db.prepare(
+      "INSERT INTO sa_accounts (id, provider, label, key_stored, budget_limit_minor, budget_spent_minor, currency, enabled, device_id, created_at, updated_at) VALUES (?, 'herosms', 'k', ?, 10000, 0, 'USD', 1, NULL, 1, 1)",
+    ).bind(id, await sealed).run();
+
+    const put = (body: unknown) => call(`/api/plugins/sms-activation/accounts/${id}/key`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    expect((await put({ key: "fixture-herosms-key-2" })).status).toBe(200);
+    expect((await put({ key: "" })).status).toBe(400);
+    expect((await put({})).status).toBe(400);
+    const check = await call(`/api/plugins/sms-activation/accounts/${id}/key`);
+    expect(check.body).toMatchObject({ ok: true, decrypted: true });
+    const stored = await db.prepare("SELECT key_stored FROM sa_accounts WHERE id = ?").bind(id).first<{ key_stored: string }>();
+    expect(stored?.key_stored).not.toContain("fixture-herosms-key-2");
+    expect(JSON.stringify(check.body)).not.toContain("fixture-herosms-key-2");
   });
 });

@@ -4,6 +4,8 @@ import { parseAuthenticationResults, verifySource, headerBlockOf, domainOf } fro
 import { parseMime, primaryTextPart, stripHtml } from "../src/plugins/google-voice/mime";
 import { decodeQuotedPrintable } from "../src/plugins/core/email-limits";
 import { normalizeDomain, randomLocalPart, validateCustomLocalPart } from "../src/plugins/google-voice/address-book";
+import { configuredMaxRawBytes, DEFAULT_MAX_RAW_BYTES } from "../src/plugins/google-voice/email";
+import { validateTransition } from "../src/plugins/google-voice/accounts";
 
 const AUTH_OK = "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass header.from=gmail.com";
 const AUTH_BAD = "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=fail; dmarc=fail header.from=gmail.com";
@@ -32,10 +34,17 @@ describe("source authentication (first Authentication-Results only)", () => {
     expect(verdict.ok).toBe(true);
   });
 
-  it("rejects a failed DMARC result", () => {
+  it("treats a failed DMARC as uncertain, not as proof of forgery (v4 §10)", () => {
     const raw = mime(PLAIN_BODY).replace(AUTH_OK, AUTH_BAD);
+    // A Gmail forward can break the original message's authentication; that
+    // must quarantine for admin review instead of a flat reject.
     expect(verifySource(headerBlockOf(new TextEncoder().encode(raw)), "forwarder@gmail.com"))
-      .toMatchObject({ ok: false, reason: "auth_failed" });
+      .toMatchObject({ ok: false, reason: "auth_uncertain" });
+  });
+
+  it("accepts the original Voice notification sender domain on a DMARC pass", () => {
+    const raw = mime(PLAIN_BODY).replace("header.from=gmail.com", "header.from=txt.voice.google.com");
+    expect(verifySource(headerBlockOf(new TextEncoder().encode(raw)), "forwarder@gmail.com")).toMatchObject({ ok: true });
   });
 
   it("rejects a forged authserv-id and a missing field", () => {
@@ -47,10 +56,10 @@ describe("source authentication (first Authentication-Results only)", () => {
       .toMatchObject({ ok: false, reason: "auth_unavailable" });
   });
 
-  it("rejects a forward from a domain we do not trust", () => {
+  it("treats an untrusted authenticated domain as uncertain (v4 §10)", () => {
     const raw = mime(PLAIN_BODY).replace("header.from=gmail.com", "header.from=evil.example");
     expect(verifySource(headerBlockOf(new TextEncoder().encode(raw)), "a@evil.example"))
-      .toMatchObject({ ok: false, reason: "forward_domain_mismatch" });
+      .toMatchObject({ ok: false, reason: "auth_uncertain" });
   });
 
   it("parses method results and the aligned header.from", () => {
@@ -161,5 +170,42 @@ describe("address rules", () => {
     expect(normalizeDomain(" GV.Example.TEST ")).toBe("gv.example.test");
     expect(() => normalizeDomain("no-dot")).toThrow();
     expect(() => normalizeDomain("bad domain.test")).toThrow();
+  });
+});
+
+describe("v4 §3 domain rules (IDNA, URL/path rejection)", () => {
+  it("IDNA-normalizes unicode domains to punycode", () => {
+    expect(normalizeDomain("Bücher.Example")).toBe("xn--bcher-kva.example");
+    expect(normalizeDomain("  例え.テスト ")).toBe("xn--r8jz45g.xn--zckzah");
+  });
+
+  it("rejects URL, path and malformed input", () => {
+    expect(() => normalizeDomain("https://sms.example.com")).toThrow();
+    expect(() => normalizeDomain("sms.example.com/path")).toThrow();
+    expect(() => normalizeDomain("a b.example")).toThrow();
+    expect(() => normalizeDomain("")).toThrow();
+  });
+});
+
+describe("v4 §10 configurable size cap", () => {
+  it("defaults to 256 KiB and clamps configured values into the schema bounds", () => {
+    expect(DEFAULT_MAX_RAW_BYTES).toBe(256 * 1024);
+    expect(configuredMaxRawBytes({ values: {}, version: 0, updatedAt: 0 })).toBe(256 * 1024);
+    expect(configuredMaxRawBytes({ values: { maxRawBytes: 1024 * 1024 }, version: 0, updatedAt: 0 })).toBe(512 * 1024);
+    expect(configuredMaxRawBytes({ values: { maxRawBytes: 1 * 1024 }, version: 0, updatedAt: 0 })).toBe(16 * 1024);
+    expect(configuredMaxRawBytes({ values: { maxRawBytes: "big" }, version: 0, updatedAt: 0 })).toBe(256 * 1024);
+  });
+});
+
+describe("v4 §9 account state machine", () => {
+  it("allows the wizard and lifecycle transitions and refuses the rest", () => {
+    expect(validateTransition("draft", "setting_up")).toBe("setting_up");
+    expect(validateTransition("setting_up", "active")).toBe("active");
+    expect(validateTransition("active", "paused")).toBe("paused");
+    expect(validateTransition("paused", "active")).toBe("active");
+    expect(validateTransition("active", "archived")).toBe("archived");
+    expect(() => validateTransition("draft", "active")).toThrow();
+    expect(() => validateTransition("paused", "setting_up")).toThrow();
+    expect(() => validateTransition("archived", "active")).toThrow();
   });
 });

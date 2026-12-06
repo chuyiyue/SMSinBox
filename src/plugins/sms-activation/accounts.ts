@@ -88,4 +88,23 @@ export async function removeAccount(ctx: PluginContext, accountId: string): Prom
   return json({ ok: true });
 }
 
+/**
+ * Re-seal the API key for an existing account (03 v3 §2: the key never renders
+ * in a generic form, never echoes back and never enters a log; this dedicated
+ * sensitive endpoint is the only write path for it).
+ */
+export async function replaceAccountKey(ctx: PluginContext, accountId: string, body: Record<string, unknown>): Promise<Response> {
+  if (!/^[0-9a-f-]{36}$/i.test(accountId)) return json({ ok: false, error: "账号不存在" }, 404);
+  const key = typeof body.key === "string" ? body.key.trim() : "";
+  if (!key) return json({ ok: false, error: "请填写 HeroSMS API Key" }, 400);
+  if (key.length > 200) return json({ ok: false, error: "API Key 过长" }, 400);
+  const sealed = await ctx.sealSecret(key);
+  if (!sealed) {
+    return json({ ok: false, error: "凭证加密未启用（需配置 CONTENT_KEY），拒绝保存 API Key" }, 503);
+  }
+  const updated = await updateAccount(ctx.env.DB, accountId, { keyStored: sealed }, ctx.now);
+  if (!updated) return json({ ok: false, error: "账号不存在" }, 404);
+  return json({ ok: true });
+}
+
 export { listAccounts };
