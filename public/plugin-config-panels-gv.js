@@ -282,7 +282,6 @@ async function rotateGvAddress(account, panel) {
     return;
   }
   const body = el("div");
-  body.append(el("p", "subtle", t("gv.rotate.hint")));
   const domainSelect = selectField(enabledDomains.map((domain) => ({ value: domain.id, label: domain.domain })), enabledDomains[0].id);
   body.append(field(t("gv.rotate.domain"), domainSelect));
   const confirmed = await openModal({ title: t("gv.accounts.rotate"), body, confirmLabel: t("common.confirm") });
@@ -320,9 +319,8 @@ async function openGvAccountDialog(panel) {
   const name = textField("", { maxlength: 64, placeholder: t("gv.accounts.namePlaceholder") });
   const number = textField("", { maxlength: 32, placeholder: "+1 555 010 0000" });
   body.append(
-    el("p", "subtle", t("gv.accounts.createHint")),
     field(t("gv.accounts.name"), name),
-    field(t("gv.accounts.voiceNumber"), number, t("gv.accounts.voiceNumberHint")),
+    field(t("gv.accounts.voiceNumber"), number),
   );
   const confirmed = await openModal({ title: t("gv.accounts.add"), body, confirmLabel: t("gv.accounts.create") });
   if (!confirmed) return;
@@ -378,8 +376,8 @@ async function renderGvDomains(panel) {
   const defaultCheck = el("input");
   defaultCheck.type = "checkbox";
   form.append(
-    field(t("gv.domains.domain"), domainInput, t("gv.domains.domainHint")),
-    field(t("gv.domains.mode"), modeSelect, t("gv.domains.modeHint")),
+    field(t("gv.domains.domain"), domainInput),
+    field(t("gv.domains.mode"), modeSelect),
     field(t("gv.domains.zoneId"), zoneInput),
     field(t("gv.domains.isDefault"), defaultCheck),
   );
@@ -387,11 +385,6 @@ async function renderGvDomains(panel) {
   submit.type = "submit";
   form.append(submit);
   panel.append(form);
-
-  const note = el("p", "subtle");
-  note.setAttribute("data-i18n", "gv.domains.modeNote");
-  note.textContent = t("gv.domains.modeNote");
-  panel.append(note);
 
   if (domains.length === 0) {
     panel.append(el("p", "empty", t("gv.domains.empty")));
@@ -479,7 +472,6 @@ async function renderGvDiagnostics(panel) {
     return;
   }
   const list = Array.isArray(accounts.body.accounts) ? accounts.body.accounts : [];
-  panel.append(el("p", "subtle", t("gv.diagnostics.hint")));
   if (list.length === 0) {
     panel.append(el("p", "empty", t("gv.accounts.empty")));
     return;

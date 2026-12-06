@@ -302,7 +302,6 @@ export function openGvWizard(account, startAt) {
       list.append(el("li", null, t(`gv.wizard.routingStep${index}`)));
     }
     box.append(list);
-    box.append(el("p", "subtle", t("gv.wizard.workerNote")));
 
     const probeBox = el("div", "plugin-probe-box");
     box.append(probeBox);
@@ -379,7 +378,6 @@ export function openGvWizard(account, startAt) {
     const check = state.checks.gmail_forward;
     if (check && check.status === "user_confirmed") {
       confirmBox.append(badge(t("gv.check.userConfirmed"), "is-note"));
-      confirmBox.append(el("p", "subtle", t("gv.wizard.confirmVsReceive")));
     } else if (check && check.status === "passed") {
       confirmBox.append(badge(t("gv.check.passed"), "is-ok"));
     }
@@ -404,7 +402,6 @@ export function openGvWizard(account, startAt) {
       list.append(el("li", null, t(`gv.wizard.forwardStep${index}`)));
     }
     box.append(list);
-    box.append(el("p", "callout note", t("gv.wizard.filterGuide")));
 
     const inboxBox = el("div", "plugin-probe-box");
     box.append(inboxBox);

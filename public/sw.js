@@ -1,7 +1,7 @@
 // Shell cache. Bump the version when the precache list changes so activate
 // drops the previous cache. Content images (flags, sender logos) are not
 // part of the shell; a later GET still fills them via stale-while-revalidate.
-const CACHE = "smsinbox-shell-v2";
+const CACHE = "smsinbox-shell-v3";
 
 const PRECACHE = [
   "/style.css",
@@ -28,6 +28,7 @@ const PRECACHE = [
   "/plugin-config-panels-sms.js",
   "/plugin-page.js",
   "/plugin-panels-shared.js",
+  "/plugins.js",
   "/pwa.js",
   "/registry.js",
   "/shell.js",

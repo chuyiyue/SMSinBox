@@ -12,7 +12,7 @@ function expectCopy(source: string, key: string, zh: string) {
   expect(source, key).toContain(key);
 }
 
-const pages = ["public/index.html", "public/devices.html", "public/notify.html", "public/api-mcp.html", "public/users.html"];
+const pages = ["public/index.html", "public/devices.html", "public/notify.html", "public/api-mcp.html", "public/plugins.html", "public/users.html"];
 
 function navHrefs(html: string): string[] {
   const nav = html.match(/<nav class="sidebar-nav"[\s\S]*?<\/nav>/)?.[0] ?? "";
@@ -41,13 +41,16 @@ const PANEL_DYNAMIC_KEYS = [
   "gv.wizard.forwardStep3", "gv.wizard.forwardStep4",
 ];
 
-describe("plugin config panels (settings page)", () => {
+describe("plugin config panels (plugins page)", () => {
   const sources = PANEL_FILES.map((file) => readFileSync(file, "utf8"));
 
-  it("keeps users.js wired to the panel registry", () => {
+  it("keeps plugins.js wired to the panel registry and users.js free of it", () => {
+    const plugins = readFileSync("public/plugins.js", "utf8");
+    expect(plugins).toContain('from "./plugin-config-panels.js"');
+    expect(plugins).toContain("attachPluginPanel(plugin, card)");
     const users = readFileSync("public/users.js", "utf8");
-    expect(users).toContain('from "./plugin-config-panels.js"');
-    expect(users).toContain("attachPluginPanel(plugin, card)");
+    expect(users).not.toContain('from "./plugin-config-panels.js"');
+    expect(users).not.toContain("attachPluginPanel");
   });
 
   it("translates every panel string in both locales", () => {
@@ -80,20 +83,20 @@ describe("plugin config panels (settings page)", () => {
     }
   });
 
-  it("precaches the panel modules in the service worker", () => {
+  it("precaches the panel modules and the plugins page script in the service worker", () => {
     const sw = readFileSync("public/sw.js", "utf8");
-    for (const file of PANEL_FILES) {
+    for (const file of [...PANEL_FILES, "public/plugins.js"]) {
       expect(sw, file).toContain(`"${file.slice("public".length)}"`);
     }
     // The precache list changed, so the cache version must have moved too.
-    expect(sw).toContain("smsinbox-shell-v2");
+    expect(sw).toContain("smsinbox-shell-v3");
   });
 });
 
 describe("site consistency", () => {
   it("uses the same navigation and shell on every app page", () => {
     // The HTML shells carry no nav links: the boot renders them from the registry.
-    const expected = ["/", "/devices.html", "/notify.html", "/api-mcp.html", "/users.html"];
+    const expected = ["/", "/devices.html", "/notify.html", "/plugins.html", "/api-mcp.html", "/users.html"];
     expect(registryHrefs(readFileSync("public/registry.js", "utf8"))).toEqual(expected);
     for (const file of pages) {
       const html = readFileSync(file, "utf8");
@@ -561,16 +564,16 @@ describe("site consistency", () => {
   it("renders the primary nav from a single registry", () => {
     const registry = readFileSync("public/registry.js", "utf8");
     expect(registry).toContain("window.SMSINBOX_MODULES");
-    for (const text of ['key: "inbox"', 'title: "收件箱"', 'title: "设备列表"', 'title: "推送渠道"', 'title: "API 与 MCP"', 'title: "系统管理"']) {
+    for (const text of ['key: "inbox"', 'title: "收件箱"', 'title: "设备列表"', 'title: "推送渠道"', 'title: "API 与 MCP"', 'key: "plugins"', 'title: "插件"', 'title: "系统管理"']) {
       expect(registry).toContain(text);
     }
-    for (const icon of ["icon-inbox", "icon-smartphone", "icon-bell", "icon-terminal", "icon-settings"]) {
+    for (const icon of ["icon-inbox", "icon-smartphone", "icon-bell", "icon-terminal", "icon-puzzle", "icon-settings"]) {
       expect(registry).toContain(icon);
     }
-    for (const script of ['script: "/inbox.js"', 'script: "/devices.js"', 'script: "/notify.js"', 'script: "/api-mcp.js"', 'script: "/users.js"']) {
+    for (const script of ['script: "/inbox.js"', 'script: "/devices.js"', 'script: "/notify.js"', 'script: "/api-mcp.js"', 'script: "/plugins.js"', 'script: "/users.js"']) {
       expect(registry).toContain(script);
     }
-    expect(registryHrefs(registry)).toEqual(["/", "/devices.html", "/notify.html", "/api-mcp.html", "/users.html"]);
+    expect(registryHrefs(registry)).toEqual(["/", "/devices.html", "/notify.html", "/plugins.html", "/api-mcp.html", "/users.html"]);
 
     // All five modules stay registered for routing, but system management is
     // the one module kept out of the nav: it is entered via the account

@@ -24,6 +24,7 @@ window.SMSINBOX_MODULES = Object.freeze([
   Object.freeze({ key: "inbox", title: "收件箱", href: "/", icon: "icon-inbox", script: "/inbox.js", permission: "admin" }),
   Object.freeze({ key: "devices", title: "设备列表", href: "/devices.html", icon: "icon-smartphone", script: "/devices.js", permission: "admin" }),
   Object.freeze({ key: "notify", title: "推送渠道", href: "/notify.html", icon: "icon-bell", script: "/notify.js", permission: "admin" }),
+  Object.freeze({ key: "plugins", title: "插件", href: "/plugins.html", icon: "icon-puzzle", script: "/plugins.js", permission: "admin", section: "features" }),
   Object.freeze({ key: "api-mcp", title: "API 与 MCP", href: "/api-mcp.html", icon: "icon-terminal", script: "/api-mcp.js", permission: "admin", section: "features" }),
   Object.freeze({ key: "users", title: "系统管理", href: "/users.html", icon: "icon-settings", script: "/users.js", permission: "admin", nav: false }),
 ]);

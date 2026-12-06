@@ -127,7 +127,7 @@ function paintStatus(root, entry) {
   if (!entry.compiled) {
     enable.disabled = true;
     visible.disabled = true;
-    showError(root, t("plugin.notBuilt"));
+    showError(root, t("plugin.phase.unbuilt"));
   }
 }
 
