@@ -19,6 +19,7 @@ import { t, currentLocale, setLocale } from "./i18n.js";
 import { go, registerView } from "./shell.js";
 import { initTotpSettings } from "./totp-settings.js";
 import { rememberFlash } from "./ui.js";
+import { attachPluginPanel } from "./plugin-config-panels.js";
 
 let viewToken = 0;
 let me = null;
@@ -986,6 +987,9 @@ function renderPluginCard(plugin) {
     actions.append(open);
   }
   card.append(actions);
+  // Parameter panels (02 v4 §2 / 03 v3 §8): the full configuration surface
+  // lives in the settings page, under the plugin's own card.
+  attachPluginPanel(plugin, card);
   return card;
 }
 

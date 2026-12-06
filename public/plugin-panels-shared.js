@@ -1,0 +1,108 @@
+// Shared helpers for the plugin parameter panels (settings page plugin
+// section). Panel modules import these; nothing here renders on its own.
+import { api, toast, t, formatDateTime } from "./common.js";
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function button(labelKey, className = "secondary", title) {
+  const node = el("button", className, t(labelKey));
+  node.type = "button";
+  if (title) node.title = title;
+  return node;
+}
+
+function field(labelText, input, hint) {
+  const label = el("label", "filter-field");
+  label.append(el("span", "filter-label", labelText));
+  label.append(input);
+  if (hint) label.append(el("span", "subtle plugin-field-hint", hint));
+  return label;
+}
+
+function textField(value = "", options = {}) {
+  const input = el("input");
+  input.type = options.type || "text";
+  input.value = value;
+  if (options.maxlength) input.maxLength = options.maxlength;
+  if (options.placeholder) input.placeholder = options.placeholder;
+  if (options.autocomplete) input.autocomplete = options.autocomplete;
+  return input;
+}
+
+function selectField(options, selected) {
+  const select = el("select");
+  for (const option of options) {
+    const node = el("option", null, option.label);
+    node.value = option.value;
+    if (option.value === selected) node.selected = true;
+    select.append(node);
+  }
+  return select;
+}
+
+async function copyValue(value) {
+  try {
+    await navigator.clipboard.writeText(value);
+    toast(t("common.copied"));
+  } catch {
+    toast(t("common.copyManual"), { tone: "warn" });
+  }
+}
+
+/** One plugin API call; resolves to { ok, status, body } and never throws. */
+async function call(path, init = {}) {
+  try {
+    const { response, data } = await api(path, init);
+    return { ok: response.ok, status: response.status, body: data || {} };
+  } catch {
+    return { ok: false, status: 0, body: { ok: false, error: t("plugin.panel.networkError") } };
+  }
+}
+
+const post = (path, body) => call(path, { method: "POST", body: JSON.stringify(body ?? {}) });
+const patch = (path, body) => call(path, { method: "PATCH", body: JSON.stringify(body ?? {}) });
+const put = (path, body) => call(path, { method: "PUT", body: JSON.stringify(body ?? {}) });
+const del = (path) => call(path, { method: "DELETE" });
+
+function badge(text, tone = "") {
+  const node = el("span", `badge plugin-badge${tone ? ` ${tone}` : ""}`, text);
+  return node;
+}
+
+function disabledHint() {
+  const hint = el("p", "subtle plugin-disabled-hint");
+  hint.setAttribute("data-i18n", "plugin.panel.disabledHint");
+  hint.textContent = t("plugin.panel.disabledHint");
+  return hint;
+}
+
+/** A detail list of (label, value) rows; values are text only. */
+function detailRows(rows) {
+  const list = el("dl", "plugin-kv");
+  for (const [key, value] of rows) {
+    list.append(el("dt", null, key));
+    list.append(el("dd", null, value));
+  }
+  return list;
+}
+
+function moneyReference(minor, currency) {
+  if (typeof minor !== "number" || !Number.isFinite(minor)) return "—";
+  return `${(minor / 100).toFixed(2)} ${currency || ""}`.trim();
+}
+
+function newUuid() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export { el, button, field, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows, moneyReference, newUuid };

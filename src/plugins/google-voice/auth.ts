@@ -1,22 +1,26 @@
 // Source verification for forwarded Gmail -> Cloudflare Email Routing.
 //
-// What can actually be proven (and what cannot), per Cloudflare's Email
-// Workers docs:
+// What can actually be proven (and what cannot), per 02 v4 §10 and
+// Cloudflare's Email Workers docs:
 //   - Cloudflare prepends `Authentication-Results: mx.cloudflare.net; ...` on
 //     the receiving path. It must be read from the RAW MIME, only the FIRST
 //     such field, and only if its authserv-id is exactly `mx.cloudflare.net`.
 //     `message.headers.get("authentication-results")` is explicitly unsafe
 //     (Headers joins repeated fields), so we never use it.
-//   - A Gmail forward authenticates as Gmail (gmail.com), NOT as the original
-//     Google Voice sender. A DKIM/SPF pass on a forward is therefore proof of
-//     *the forwarder*, not of the original Voice author. We treat it as such:
-//     DMARC alignment with the forwarding domain + the secret envelope
-//     recipient are the two independent gates; the parser then has to
-//     recognise a real Voice message. No single header is trusted alone.
+//   - A Gmail forward keeps the ORIGINAL Google/Voice sender in From. The
+//     Cloudflare DMARC result is computed over that original message: a pass
+//     proves the original sender's DKIM survived the forward. A fail/none
+//     means the forward may have broken authentication — that is NOT proof of
+//     a forgery, and per v4 it must surface as "uncertain" (quarantine for
+//     admin review) instead of a flat reject that would also eat genuine
+//     forwards.
+//   - We never mechanically require the ORIGINAL SPF to pass (a forward
+//     legitimately breaks it) and never trust a mail-supplied
+//     Authentication-Results whose authserv-id is not Cloudflare's.
 import type { MimePart } from "./mime";
 
 export interface AuthResult {
-  /** authverserv-id of the first Authentication-Results field, lowercased. */
+  /** authserv-id of the first Authentication-Results field, lowercased. */
   authservId: string | null;
   spf: string | null;
   dkim: string | null;
@@ -75,31 +79,45 @@ export function parseAuthenticationResults(field: string): AuthResult {
   return result;
 }
 
-/** The domains the project accepts as a legitimate forwarding source. */
-export const TRUSTED_FORWARD_DOMAINS = ["gmail.com", "googlemail.com"] as const;
+/**
+ * Source domains accepted as a legitimate (receiving-chain-authenticated)
+ * author: the Voice notification senders and Gmail itself. Membership is only
+ * consulted AFTER Cloudflare's own DMARC pass, so it never acts on a
+ * self-declared From.
+ */
+export const AUTHENTICATED_SOURCE_DOMAINS = [
+  "gmail.com",
+  "googlemail.com",
+  "google.com",
+  "txt.voice.google.com",
+  "voice.google.com",
+] as const;
 
 export type SourceVerdict =
   | { ok: true; auth: AuthResult }
-  | { ok: false; reason: "auth_unavailable" | "not_cloudflare_mx" | "auth_failed" | "forward_domain_mismatch" };
+  /** No trusted receiving-chain evidence at all: reject, never store. */
+  | { ok: false; reason: "auth_unavailable" | "not_cloudflare_mx" }
+  /** Cloudflare's evidence exists but is inconclusive: quarantine, do not claim verification (v4 §10). */
+  | { ok: false; reason: "auth_uncertain"; auth: AuthResult };
 
 /**
- * Decide whether the FIRST Authentication-Results field proves the message
- * arrived via Cloudflare's MX and passed DMARC for a trusted forwarding domain.
- * Anything unavailable or unparseable is treated as untrusted (default deny).
+ * Decide what the FIRST Authentication-Results field proves. Only Cloudflare's
+ * own field counts as receiving-chain evidence; a DMARC pass for an accepted
+ * source domain is the only path to "verified". Everything inconclusive is
+ * `auth_uncertain` so the caller quarantines it for admin review instead of
+ * silently trusting or rejecting it.
  */
 export function verifySource(rawText: string, envelopeSender: string): SourceVerdict {
   const field = firstAuthResultsField(rawText);
   if (!field) return { ok: false, reason: "auth_unavailable" };
   const auth = parseAuthenticationResults(field);
   if (auth.authservId !== "mx.cloudflare.net") return { ok: false, reason: "not_cloudflare_mx" };
-  // Cloudflare's DMARC result already encodes SPF/DKIM alignment checks.
-  if (auth.dmarc !== "pass") return { ok: false, reason: "auth_failed" };
 
-  // The authenticated header.from must be the forwarding mailbox domain, and
-  // the envelope sender must agree. Neither proves the original Voice author.
   const fromDomain = auth.headerFromDomain ?? domainOf(envelopeSender);
-  if (!fromDomain || !TRUSTED_FORWARD_DOMAINS.includes(fromDomain as never)) {
-    return { ok: false, reason: "forward_domain_mismatch" };
+  if (auth.dmarc !== "pass" || !fromDomain || !AUTHENTICATED_SOURCE_DOMAINS.includes(fromDomain as never)) {
+    // A forward can break the original message's authentication (v4 §10); an
+    // unknown authenticated domain is equally not something we may trust.
+    return { ok: false, reason: "auth_uncertain", auth };
   }
   return { ok: true, auth };
 }
@@ -117,9 +135,9 @@ export function headerBlockOf(raw: Uint8Array): string {
   return separator === -1 ? text : text.slice(0, separator);
 }
 
-/** The ARC authentication chain is out of scope; documented for reviewers. */
+/** The ARC chain is not validated; documented for reviewers (v4 §10). */
 export const ARC_NOTE =
-  "ARC is not validated: Cloudflare's receiving-path Authentication-Results is authoritative for this route, " +
-  "and a Gmail forward authenticates the forwarder, not the original Voice sender.";
+  "ARC is not validated: Cloudflare's receiving-path Authentication-Results is the trusted evidence for this route, " +
+  "and a Gmail forward authenticates the surviving original DKIM, not the forwarder.";
 
 export type { MimePart };

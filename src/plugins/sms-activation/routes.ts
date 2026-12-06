@@ -17,7 +17,7 @@ import {
 import type { OrderRow } from "./store";
 import { signConfirmToken, validatePurchaseInput } from "./orders";
 import { commandOrder, openAccountKey, purchaseConfirmedOrder, reconcileUnknownOrder, syncOrder, providerRateAllows, PurchaseError } from "./purchase";
-import { createAccount, removeAccount, toggleAccount } from "./accounts";
+import { createAccount, removeAccount, replaceAccountKey, toggleAccount } from "./accounts";
 import { classifyProviderError, heroSmsGet, parseBalance, providerCapabilities, type ProviderResponse } from "./herosms";
 import { toMinorUnits } from "./money";
 
@@ -456,6 +456,18 @@ export const routes: readonly RouteDefinition[] = [
         logError({ message: "sa_reconcile_failed", order_id: orderId, error: errorText(error) });
         return json({ ok: false, error: "对账失败，请稍后重试或人工核对供应商后台" }, 502);
       }
+    },
+  },
+  // Dedicated sensitive write path for the API key (03 v3 §2): the key is
+  // sealed here, never echoed, never rendered by the generic config form.
+  {
+    path: "/accounts/:accountId/key",
+    method: "PUT",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin }) => {
+      const body = await readJson(request);
+      if (!body.ok) return body.response;
+      return replaceAccountKey(plugin, routeParams(request).accountId ?? "", body.value);
     },
   },
   {

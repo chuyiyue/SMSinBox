@@ -44,6 +44,7 @@ const EXPECTED_MIGRATIONS = [
   "0025_sms_activation.sql",
   "0026_unified_inbox_sources.sql",
   "0027_inbox_source_preferences.sql",
+  "0028_google_voice_v4.sql",
 ];
 const TABLES = [
   "api_tokens",
@@ -63,6 +64,19 @@ const TABLES = [
   "sa_orders",
   "sa_order_events",
   "sa_quotes",
+  "gv_accounts",
+  "gv_address_tombstones",
+  "gv_delivery_keys",
+  "gv_device_addresses",
+  "gv_diagnostic_daily",
+  "gv_email_domains",
+  "gv_ingest_events",
+  "gv_setup_checks",
+  "gv_setup_sessions",
+  "gv_verifications",
+  "plugin_config",
+  "plugin_settings",
+  "inbox_source_preferences",
 ];
 
 const LEGACY_USER = "11111111-1111-4111-8111-111111111111";

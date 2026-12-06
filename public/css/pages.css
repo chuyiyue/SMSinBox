@@ -1378,3 +1378,137 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
   .endpoint-row { grid-template-columns: 1fr; gap: 4px; }
   .endpoint-path, .endpoint-desc { grid-column: 1; }
 }
+
+/* Plugin parameter panels (settings page plugin section, 0.2.8): the cards
+   keep their .record look; the panels below add tabs, an evidence summary,
+   wizard steps and compact action rows. Mobile keeps everything stacked. */
+.plugin-panel {
+  margin-top: 10px;
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+  min-width: 0;
+}
+
+.plugin-tabs { margin: 6px 0 12px; }
+
+.plugin-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 4px 0 12px;
+}
+.plugin-summary-item { display: flex; flex-direction: column; min-width: 0; }
+.plugin-summary-label { font-size: var(--fs-xs); color: var(--text-2); }
+.plugin-summary-value { font-weight: 600; }
+
+.plugin-record { padding: 10px 12px; }
+.plugin-record-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.plugin-record-head strong { min-width: 0; overflow-wrap: anywhere; }
+
+.plugin-address-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 4px 0;
+}
+.plugin-mono { font-family: var(--font-mono); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.plugin-mini { padding: 2px 8px; font-size: var(--fs-xs); }
+
+.plugin-check-row { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 6px 0; }
+.plugin-check { display: inline-flex; align-items: center; gap: 6px; }
+.plugin-check-label { font-size: var(--fs-xs); color: var(--text-2); }
+
+.plugin-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.plugin-toolbar { margin: 6px 0 12px; }
+.plugin-aliases { margin-top: 8px; }
+.plugin-aliases .subtle { margin: 2px 0; }
+
+.plugin-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+  margin: 8px 0;
+}
+.plugin-form .filter-field { margin: 0; }
+.plugin-inline-form { padding-top: 6px; border-top: 1px dashed var(--border); }
+.plugin-field-hint { display: block; font-size: var(--fs-xs); }
+
+.plugin-domain-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+.plugin-domain-option { display: inline-flex; align-items: center; gap: 6px; }
+.plugin-mode-row { display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 0; }
+
+.plugin-probe-box {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 10px;
+  margin: 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.plugin-instruction-list { padding-left: 20px; margin: 8px 0; }
+.plugin-instruction-list li { margin: 3px 0; color: var(--text-2); }
+
+.plugin-kv { display: grid; grid-template-columns: minmax(110px, max-content) 1fr; gap: 2px 12px; margin: 6px 0; }
+.plugin-kv dt { color: var(--text-2); font-size: var(--fs-xs); }
+.plugin-kv dd { margin: 0; overflow-wrap: anywhere; }
+
+.plugin-event-list { margin: 4px 0; padding-left: 18px; color: var(--text-2); font-size: var(--fs-sm); }
+.plugin-catalog-output { margin-top: 8px; }
+.plugin-raw {
+  max-height: 320px;
+  overflow: auto;
+  background: var(--bg-sunken);
+  border-radius: var(--r-md);
+  padding: 10px;
+  font-size: var(--fs-xs);
+}
+.plugin-link-text { max-width: 100%; }
+.plugin-disabled-hint { margin-top: 8px; }
+
+/* Wizard overlay reuses the modal chrome with a wider card and a step bar. */
+.plugin-wizard-root { position: fixed; inset: 0; z-index: 60; }
+.plugin-wizard-card { max-width: 640px; width: min(640px, calc(100vw - 24px)); max-height: min(86vh, 900px); overflow: auto; }
+.wizard-steps {
+  list-style: none;
+  display: flex;
+  gap: 4px;
+  margin: 8px 0 14px;
+  padding: 0;
+}
+.wizard-step { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: var(--fs-xs); }
+.wizard-step + .wizard-step::before {
+  content: "→";
+  margin: 0 6px 0 2px;
+  color: var(--border);
+}
+.wizard-step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: var(--fs-xs);
+}
+.wizard-step.is-active { color: var(--text); font-weight: 600; }
+.wizard-step.is-active .wizard-step-index { border-color: currentColor; }
+.wizard-body { display: flex; flex-direction: column; gap: 4px; }
+.wizard-footer { justify-content: flex-end; }
+
+@media (max-width: 639px) {
+  .wizard-steps { flex-direction: column; gap: 8px; }
+  .wizard-step + .wizard-step::before { content: none; }
+  .wizard-step.is-active { position: relative; padding-left: 6px; border-left: 2px solid currentColor; }
+  .plugin-form { flex-direction: column; align-items: stretch; }
+  .plugin-form .filter-field { width: 100%; }
+}

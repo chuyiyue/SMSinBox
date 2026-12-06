@@ -93,6 +93,21 @@ export async function findOpenSessionForAddress(
     .first<SetupSession>();
 }
 
+/** All open sessions for an address (several purposes may run in parallel). */
+export async function findOpenSessionsForAddress(
+  db: D1Database,
+  addressId: string,
+  now: number,
+): Promise<SetupSession[]> {
+  const rows = await db
+    .prepare(
+      "SELECT * FROM gv_setup_sessions WHERE address_id = ? AND consumed_at IS NULL AND expires_at > ? ORDER BY created_at DESC",
+    )
+    .bind(addressId, now)
+    .all<SetupSession>();
+  return rows.results;
+}
+
 /** True only when the incoming text contains this session's exact marker. */
 export function matchesChallenge(session: SetupSession, content: string): boolean {
   return session.challenge_marker.length > 0 && content.includes(session.challenge_marker);

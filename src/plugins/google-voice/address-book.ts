@@ -10,7 +10,9 @@
 import { errorText, logError } from "../../log";
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
-const DOMAIN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+// Labels per RFC 1123 + the punycode form of IDNA labels (xn--...).
+const LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const DOMAIN_RE = new RegExp(`^(?:${LABEL}\\.)+(?:${LABEL}|xn--[a-z0-9-]{2,59})$`);
 const CUSTOM_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62})[a-z0-9]$/;
 const RESERVED_PREFIXES = ["admin", "postmaster", "abuse", "root", "noreply", "no-reply"];
 const MAX_ADDRESS_BYTES = 64;
@@ -22,6 +24,10 @@ export interface DomainRow {
   created_at: number;
   updated_at: number;
   last_probe_at: number | null;
+  mode: string;
+  zone_id: string | null;
+  is_default: number;
+  dns_checked_at: number | null;
 }
 
 export interface AddressRow {
@@ -39,12 +45,30 @@ export interface AddressRow {
 
 export class AddressBookError extends Error {}
 
+export type DomainMode = "per-address" | "catch-all";
+
+/**
+ * IDNA-normalize a domain (02 v4 §3): trim, lowercase, reject URL/path syntax,
+ * then let the URL parser map any non-ASCII label to its punycode form.
+ */
 export function normalizeDomain(raw: string): string {
-  const value = raw.trim().toLowerCase();
-  if (value.length === 0 || value.length > 253 || !DOMAIN_RE.test(value)) {
+  const trimmed = raw.trim().toLowerCase().replace(/\u3002/g, ".");
+  if (trimmed.length === 0) throw new AddressBookError("域名格式无效");
+  if (/[/:?#@]/.test(trimmed)) throw new AddressBookError("域名不能包含 URL 或路径字符");
+  let host: string;
+  try {
+    host = new URL(`http://${trimmed}`).hostname.replace(/\.$/, "");
+  } catch {
     throw new AddressBookError("域名格式无效");
   }
-  return value;
+  if (host.length === 0 || host.length > 253 || !DOMAIN_RE.test(host)) {
+    throw new AddressBookError("域名格式无效");
+  }
+  return host;
+}
+
+export function normalizeDomainMode(raw: unknown): DomainMode {
+  return raw === "catch-all" ? "catch-all" : "per-address";
 }
 
 /** Random local part: `gv-` + 26 base32 chars (~130 bits from 16 random bytes). */
@@ -93,15 +117,25 @@ export function addressFor(localPart: string, domain: string): string {
 
 export async function listDomains(db: D1Database): Promise<DomainRow[]> {
   const result = await db
-    .prepare("SELECT id, domain, enabled, created_at, updated_at, last_probe_at FROM gv_email_domains ORDER BY created_at ASC")
+    .prepare(
+      `SELECT id, domain, enabled, created_at, updated_at, last_probe_at, mode, zone_id, is_default, dns_checked_at
+       FROM gv_email_domains ORDER BY created_at ASC`,
+    )
     .all<DomainRow>();
   return result.results;
 }
 
-export async function addDomain(db: D1Database, domain: string, now: number): Promise<DomainRow> {
+export async function addDomain(
+  db: D1Database,
+  domain: string,
+  now: number,
+  options: { mode?: DomainMode; zoneId?: string | null; isDefault?: boolean } = {},
+): Promise<DomainRow> {
   const normalized = normalizeDomain(domain);
   const existing = await db.prepare("SELECT id FROM gv_email_domains WHERE domain = ?").bind(normalized).first<{ id: string }>();
   if (existing) throw new AddressBookError("域名已存在");
+  const mode = options.mode ?? "per-address";
+  const zoneId = typeof options.zoneId === "string" && options.zoneId.trim() ? options.zoneId.trim().slice(0, 128) : null;
   const row: DomainRow = {
     id: crypto.randomUUID(),
     domain: normalized,
@@ -109,13 +143,32 @@ export async function addDomain(db: D1Database, domain: string, now: number): Pr
     created_at: now,
     updated_at: now,
     last_probe_at: null,
+    mode,
+    zone_id: zoneId,
+    is_default: 0,
+    dns_checked_at: null,
   };
-  await db
-    .prepare(
-      "INSERT INTO gv_email_domains (id, domain, enabled, created_at, updated_at, last_probe_at) VALUES (?, ?, 1, ?, ?, NULL)",
-    )
-    .bind(row.id, row.domain, now, now)
-    .run();
+  await db.batch([
+    // Only one default domain at a time (02 v4 §3).
+    options.isDefault
+      ? db.prepare("UPDATE gv_email_domains SET is_default = 0, updated_at = ?").bind(now)
+      : db.prepare("SELECT 1"),
+    db
+      .prepare(
+        `INSERT INTO gv_email_domains
+         (id, domain, enabled, created_at, updated_at, last_probe_at, mode, zone_id, is_default, dns_checked_at)
+         VALUES (?, ?, 1, ?, ?, NULL, ?, ?, ?, NULL)`,
+      )
+      .bind(row.id, row.domain, now, now, mode, zoneId, options.isDefault ? 1 : 0),
+  ]);
+  // A first domain becomes the default by convenience, never silently after that.
+  if (!options.isDefault) {
+    const total = await db.prepare("SELECT COUNT(*) AS total FROM gv_email_domains").first<{ total: number }>();
+    if ((total?.total ?? 0) === 1) {
+      await db.prepare("UPDATE gv_email_domains SET is_default = 1 WHERE id = ?").bind(row.id).run();
+      row.is_default = 1;
+    }
+  }
   return row;
 }
 
@@ -125,6 +178,32 @@ export async function setDomainEnabled(db: D1Database, id: string, enabled: bool
     .bind(enabled ? 1 : 0, now, id)
     .run();
   return Boolean(result.meta.changes);
+}
+
+/** Update v4 §3 options: routing mode, optional zone id, default marker. */
+export async function setDomainOptions(
+  db: D1Database,
+  id: string,
+  options: { mode?: DomainMode; zoneId?: string | null; isDefault?: boolean; dnsCheckedAt?: number },
+  now: number,
+): Promise<DomainRow | null> {
+  const existing = await findDomain(db, id);
+  if (!existing) return null;
+  const mode = options.mode ?? normalizeDomainMode(existing.mode);
+  const zoneId = options.zoneId !== undefined
+    ? (typeof options.zoneId === "string" && options.zoneId.trim() ? options.zoneId.trim().slice(0, 128) : null)
+    : existing.zone_id;
+  const isDefault = options.isDefault ?? existing.is_default === 1;
+  const dnsCheckedAt = options.dnsCheckedAt !== undefined ? options.dnsCheckedAt : existing.dns_checked_at;
+  await db.batch([
+    isDefault ? db.prepare("UPDATE gv_email_domains SET is_default = 0, updated_at = ?").bind(now) : db.prepare("SELECT 1"),
+    db
+      .prepare(
+        "UPDATE gv_email_domains SET mode = ?, zone_id = ?, is_default = ?, dns_checked_at = ?, updated_at = ? WHERE id = ?",
+      )
+      .bind(mode, zoneId, isDefault ? 1 : 0, dnsCheckedAt, now, id),
+  ]);
+  return findDomain(db, id);
 }
 
 /** Refuse deleting a domain that still has live addresses behind it. */
@@ -141,7 +220,10 @@ export async function deleteDomain(db: D1Database, id: string, now: number): Pro
 
 export async function findDomain(db: D1Database, id: string): Promise<DomainRow | null> {
   return db
-    .prepare("SELECT id, domain, enabled, created_at, updated_at, last_probe_at FROM gv_email_domains WHERE id = ?")
+    .prepare(
+      `SELECT id, domain, enabled, created_at, updated_at, last_probe_at, mode, zone_id, is_default, dns_checked_at
+       FROM gv_email_domains WHERE id = ?`,
+    )
     .bind(id)
     .first<DomainRow>();
 }
@@ -236,12 +318,22 @@ export interface ResolvedAddress {
   domain: DomainRow;
 }
 
-/** Envelope-recipient lookup: exact, case-insensitive, live rows only. */
+/**
+ * Envelope-recipient lookup: exact, case-insensitive, live rows only.
+ * The account (v4 §9) must also be in an intake state: paused and archived
+ * accounts refuse mail, drafts are setting up and must be able to receive
+ * their own route probes.
+ */
 export async function resolveIncomingAddress(db: D1Database, recipient: string): Promise<ResolvedAddress | null> {
   const address = recipient.trim().toLowerCase();
   if (!address.includes("@")) return null;
   const row = await db
-    .prepare("SELECT * FROM gv_device_addresses WHERE address = ? AND revoked_at IS NULL")
+    .prepare(
+      `SELECT a.* FROM gv_device_addresses a
+       JOIN gv_accounts c ON c.device_id = a.device_id
+       WHERE a.address = ? AND a.revoked_at IS NULL
+         AND c.state IN ('draft', 'setting_up', 'active')`,
+    )
     .bind(address)
     .first<AddressRow>();
   if (!row || row.enabled !== 1) return null;

@@ -23,6 +23,73 @@ function registryHrefs(registry: string): string[] {
   return [...registry.matchAll(/href: "([^"]+)"/g)].map((match) => match[1] ?? "");
 }
 
+const PANEL_FILES = [
+  "public/plugin-panels-shared.js",
+  "public/plugin-config-panels.js",
+  "public/plugin-config-panels-gv.js",
+  "public/plugin-config-panels-gv-wizard.js",
+  "public/plugin-config-panels-sms.js",
+];
+
+// Dynamic t() families in the panels: every member must exist in both locales.
+const PANEL_DYNAMIC_KEYS = [
+  "gv.check.pending", "gv.check.observed",
+  "gv.wizard.routingStep1", "gv.wizard.routingStep2", "gv.wizard.routingStep3",
+  "gv.wizard.routingStep4", "gv.wizard.routingStep5",
+  "gv.wizard.noticeStep1", "gv.wizard.noticeStep2",
+  "gv.wizard.forwardStep1", "gv.wizard.forwardStep2",
+  "gv.wizard.forwardStep3", "gv.wizard.forwardStep4",
+];
+
+describe("plugin config panels (settings page)", () => {
+  const sources = PANEL_FILES.map((file) => readFileSync(file, "utf8"));
+
+  it("keeps users.js wired to the panel registry", () => {
+    const users = readFileSync("public/users.js", "utf8");
+    expect(users).toContain('from "./plugin-config-panels.js"');
+    expect(users).toContain("attachPluginPanel(plugin, card)");
+  });
+
+  it("translates every panel string in both locales", () => {
+    const keys = new Set<string>(PANEL_DYNAMIC_KEYS);
+    for (const source of sources) {
+      for (const match of source.matchAll(/(?<![a-zA-Z0-9_.])t\("([a-zA-Z0-9._]+)"/g)) {
+        keys.add(match[1] ?? "");
+      }
+    }
+    expect(keys.size).toBeGreaterThan(150);
+    for (const key of keys) {
+      expect(MESSAGES["zh-CN"][key], key).toBeTruthy();
+      expect(MESSAGES.en[key], key).toBeTruthy();
+    }
+  });
+
+  it("only speaks to plugin API routes and never invents an endpoint client-side", () => {
+    for (const source of sources) {
+      // Every absolute API path the panels build starts at /api/plugins/.
+      for (const match of source.matchAll(/["'`]((?:\/api|\$\{.*\}\/api)[^"'`]*)["'`]/g)) {
+        const path = (match[1] ?? "")
+          .replace(/\$\{GV\}/g, "google-voice")
+          .replace(/\$\{SA\}/g, "sms-activation")
+          .replace(/\$\{[^}]*\}/g, "");
+        if (!path.startsWith("/api/") && !path.includes("/api/")) continue;
+        expect(path, path).toMatch(/^\/api\/plugins\/(google-voice|sms-activation)(\/|$)/);
+      }
+      // No provider-URL input: the provider host is fixed by the backend.
+      expect(source).not.toContain('type: "url"');
+    }
+  });
+
+  it("precaches the panel modules in the service worker", () => {
+    const sw = readFileSync("public/sw.js", "utf8");
+    for (const file of PANEL_FILES) {
+      expect(sw, file).toContain(`"${file.slice("public".length)}"`);
+    }
+    // The precache list changed, so the cache version must have moved too.
+    expect(sw).toContain("smsinbox-shell-v2");
+  });
+});
+
 describe("site consistency", () => {
   it("uses the same navigation and shell on every app page", () => {
     // The HTML shells carry no nav links: the boot renders them from the registry.
