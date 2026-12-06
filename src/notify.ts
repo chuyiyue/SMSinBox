@@ -5,7 +5,7 @@ import { sourceLangLabel, sourceLangLabelEn } from "./translate";
 import type { NotifyChannelRow } from "./types";
 
 export const MAX_NOTIFY_CHANNELS = 10;
-export const NOTIFY_KINDS = ["telegram", "wecom", "bark", "email", "feishu", "dingtalk", "webhook", "notifyx"] as const;
+export const NOTIFY_KINDS = ["telegram", "wecom", "bark", "email", "feishu", "dingtalk", "webhook", "notifyx", "meowpush"] as const;
 export type NotifyKind = (typeof NOTIFY_KINDS)[number];
 
 export interface TelegramConfig {
@@ -43,6 +43,10 @@ export interface NotifyxConfig {
   team?: string;
 }
 
+export interface MeowpushConfig {
+  push_key: string;
+}
+
 export interface FeishuConfig {
   webhook_url: string;
   secret?: string;
@@ -60,6 +64,7 @@ export type ChannelConfig =
   | EmailConfig
   | WebhookConfig
   | NotifyxConfig
+  | MeowpushConfig
   | FeishuConfig
   | DingtalkConfig;
 
@@ -101,6 +106,10 @@ const FEISHU_HOSTS = ["open.feishu.cn", "open.larksuite.com"];
 const FEISHU_HOOK_PATH = "/open-apis/bot/v2/hook/";
 const HOOK_SECRET = /^[A-Za-z0-9+/=_-]{8,256}$/;
 const ACCESS_TOKEN = /^[A-Za-z0-9_-]{8,128}$/;
+// MeowPush §1 only: the send endpoint is fixed (no user-supplied URL), and
+// the token is a push key from the user's own device/app (mpdv…/mpap…).
+const MEOWPUSH_ENDPOINT = "https://send.meowpush.com/";
+const MEOWPUSH_KEY = /^mp[A-Za-z0-9_-]+$/;
 
 export function renderNotification(input: {
   from: string;
@@ -162,6 +171,7 @@ export function parseChannelInput(
   if (record.kind === "email") return parseEmail(record);
   if (record.kind === "webhook") return parseWebhook(record);
   if (record.kind === "notifyx") return parseNotifyx(record);
+  if (record.kind === "meowpush") return parseMeowpush(record);
   if (record.kind === "feishu") return parseFeishu(record);
   if (record.kind === "dingtalk") return parseDingtalk(record);
   return { ok: false, error: "不支持的推送渠道" };
@@ -216,6 +226,10 @@ export function redactConfig(kind: NotifyKind, config: ChannelConfig): Record<st
     return notifyx.team
       ? { api_key: mask(notifyx.api_key), team: notifyx.team }
       : { api_key: mask(notifyx.api_key) };
+  }
+  if (kind === "meowpush") {
+    const meowpush = config as MeowpushConfig;
+    return { push_key: mask(meowpush.push_key) };
   }
   const email = config as EmailConfig;
   const redacted: Record<string, string | number> = { to: email.to, from: email.from };
@@ -564,6 +578,62 @@ async function deliverOne(channel: StoredChannel, payload: NotifyText, deps: Not
     }
     return;
   }
+  if (channel.kind === "meowpush") {
+    // The push key travels in the JSON body, never in the URL or headers,
+    // so transport errors cannot quote it — and any text that might carry
+    // the request body is dropped, keeping only the stable error code.
+    const config = channel.config as MeowpushConfig;
+    const signal = AbortSignal.timeout(NOTIFY_TIMEOUT_MS);
+    let response: Response;
+    try {
+      response = await deps.fetch(MEOWPUSH_ENDPOINT, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          key: config.push_key,
+          title: payload.title.slice(0, 256),
+          body: payload.text.slice(0, 4000),
+        }),
+        signal,
+      });
+    } catch (error) {
+      if (error instanceof NotifyDeliveryError) throw error;
+      throw new NotifyDeliveryError(signal.aborted ? "network_timeout" : "network_error", true);
+    }
+    const parsed = await readJsonLimited(response);
+    const record = asRecord(parsed);
+    if (!response.ok) {
+      // Non-2xx is always {"error":{"code","message"}}; judge by error.code
+      // and never echo the request body into the error text.
+      const errorRecord = asRecord(record?.error);
+      const code = typeof errorRecord?.code === "string" && errorRecord.code !== ""
+        ? errorRecord.code
+        : `http_${response.status}`;
+      const retryAfterMs = retryAfterMsFrom(response, record);
+      const retryable = response.status === 408 || response.status === 429 ||
+        (response.status >= 500 && response.status < 600);
+      throw new NotifyDeliveryError(code, retryable, retryAfterMs);
+    }
+    // `accepted` only means the upstream push platform took the message,
+    // not that a device displayed it. Success = HTTP ok, failed === 0 and
+    // every per-key result accepted; anything else is a failure whose
+    // stable reason code travels in the error and the push log.
+    const results = Array.isArray(record?.results) ? record.results.map(asRecord) : [];
+    const failedResults = results.filter((item) => item && item.status !== "accepted");
+    const failedCount = typeof record?.failed === "number" ? record.failed : failedResults.length;
+    if (failedCount > 0 || failedResults.length > 0) {
+      const first = failedResults[0];
+      const reason = first && typeof first.reason === "string" && first.reason !== ""
+        ? first.reason
+        : "delivery_failed";
+      const retryAfterMs = retryAfterMsFrom(response, record);
+      const retryable = retryAfterMs > 0 ||
+        failedResults.some((item) => typeof item?.reason === "string" && /rate|quota/i.test(item.reason));
+      throw new NotifyDeliveryError(reason, retryable, retryAfterMs);
+    }
+    return;
+  }
   const email = channel.config as EmailConfig;
   if (email.webhook_url) {
     await postJson(deps, email.webhook_url, "邮件", {
@@ -745,6 +815,45 @@ function parseNotifyx(record: Record<string, unknown>): { ok: true; kind: "notif
   }
   const config: NotifyxConfig = team ? { api_key: key, team } : { api_key: key };
   return { ok: true, kind: "notifyx", config };
+}
+
+function parseMeowpush(record: Record<string, unknown>): { ok: true; kind: "meowpush"; config: MeowpushConfig } | { ok: false; error: string } {
+  const key = stringField(record, "push_key");
+  if (!key || key.length > 256 || !MEOWPUSH_KEY.test(key)) {
+    return { ok: false, error: "MeowPush 推送密钥无效（需以 mp 开头、不含空白字符）" };
+  }
+  return { ok: true, kind: "meowpush", config: { push_key: key } };
+}
+
+// Retry hint for a MeowPush response: the Retry-After header wins, then any
+// results[].retry_at the server sent (quota failures). Returns milliseconds
+// from now, 0 when nothing usable is present (outbox falls back to backoff).
+function retryAfterMsFrom(response: Response, record: Record<string, unknown> | null): number {
+  const header = response.headers.get("retry-after")?.trim();
+  if (header && /^\d+$/.test(header)) return Number(header) * 1000;
+  if (header) {
+    const parsed = Date.parse(header) - Date.now();
+    if (Number.isFinite(parsed)) return Math.max(0, parsed);
+  }
+  if (record && Array.isArray(record.results)) {
+    for (const item of record.results) {
+      const entry = asRecord(item);
+      if (!entry) continue;
+      const value = entry.retry_at;
+      if (typeof value === "number" && Number.isFinite(value)) {
+        return Math.max(0, (value > 1e12 ? value : value * 1000) - Date.now());
+      }
+      if (typeof value === "string" && value !== "") {
+        const parsed = Date.parse(value) - Date.now();
+        if (Number.isFinite(parsed)) return Math.max(0, parsed);
+        if (/^\d+$/.test(value.trim())) {
+          const numeric = Number(value);
+          return Math.max(0, (numeric > 1e12 ? numeric : numeric * 1000) - Date.now());
+        }
+      }
+    }
+  }
+  return 0;
 }
 
 function parseFeishu(record: Record<string, unknown>): { ok: true; kind: "feishu"; config: FeishuConfig } | { ok: false; error: string } {
