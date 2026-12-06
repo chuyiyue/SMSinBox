@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title data-i18n="plugin.documentTitle">插件 · SMSinBox</title>
+    <link rel="icon" href="/logo.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/logo.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="theme-color" content="#f7f7f8" />
+    <script src="/pwa.js"></script>
+    <script src="/theme-boot.js"></script>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="app-layout">
+      <aside class="sidebar" id="sidebar">
+        <script src="/registry.js"></script>
+        <script src="/plugins/generated/menu.js"></script>
+        <script src="/sidebar-boot.js"></script>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <button id="menu-toggle" class="ghost icon-btn" type="button" aria-label="打开导航" data-i18n-attr="aria-label:shell.openNav" aria-expanded="false" aria-controls="sidebar">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#icon-menu"/></svg>
+          </button>
+          <h1 class="topbar-title" data-i18n="nav.plugins">插件</h1>
+          <div class="topbar-actions">
+            <button class="ghost icon-btn" type="button" data-theme-toggle aria-label="主题：自动">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/icons.svg#icon-sun"/></svg>
+              <span class="btn-label sr-only">主题：自动</span>
+            </button>
+          </div>
+        </header>
+        <div class="page">
+          <p id="plugin-error" class="callout danger" role="alert" hidden></p>
+          <section class="settings-section panel stack">
+            <h2 data-i18n="plugin.builtTitle">已构建插件</h2>
+            <div id="plugin-list" class="plugin-grid"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+    <script type="module" src="/plugins.js"></script>
+  </body>
+</html>

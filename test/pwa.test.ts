@@ -7,6 +7,7 @@ const PAGES = [
   "public/devices.html",
   "public/notify.html",
   "public/api-mcp.html",
+  "public/plugins.html",
   "public/users.html",
   "public/login.html",
   "public/404.html",
@@ -53,7 +54,7 @@ describe("PWA shell", () => {
 
   it("keeps /api/ off the service worker cache", () => {
     const sw = readFileSync("public/sw.js", "utf8");
-    expect(sw).toContain('const CACHE = "smsinbox-shell-v2"');
+    expect(sw).toContain('const CACHE = "smsinbox-shell-v3"');
     expect(sw).toContain("skipWaiting");
     expect(sw).toContain("clients.claim");
     expect(sw).toContain('request.method !== "GET"');

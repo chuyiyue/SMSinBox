@@ -33,7 +33,7 @@ plugin=all npm run build
 ### 构建产物
 
 - `src/plugins/generated/registry.ts`：仅静态 import 选中的插件。
-- `public/plugins/generated/modules.json` / `menu.js`：前端路由与翻译依据同一清单；侧边栏不再追加插件入口，插件管理在设置页（`users.html` 功能设置）。
+- `public/plugins/generated/modules.json` / `menu.js`：前端路由与翻译依据同一清单；编译出的插件独立页仍可路由，插件管理统一在侧边栏「功能」分组的插件页（`/plugins.html`）。
 - `plugin-build.json`：`schemaVersion`、`coreVersion`、`selectedIds`、各插件版本、`buildId`。**不含任何密钥。**
 - 连续构建会清理上次生成文件，避免残留。`npm run verify:plugins` 检查未选中插件代码未进入产物。
 

@@ -21,7 +21,8 @@
   // account button, so SMSINBOX_NAV mirrors exactly what is rendered.
   // Compiled plugin pages stay routable through the shell's route map (which
   // still unions SMSINBOX_PLUGIN_MODULES), but they no longer get their own
-  // sidebar entries: plugin management lives in the settings page.
+  // sidebar entries: plugin management lives on the standalone plugins page
+  // (/plugins.html, a core module in the features section).
   var NAV_ITEMS = (window.SMSINBOX_MODULES || []).filter(function (item) {
     return item.nav !== false;
   });
@@ -364,6 +365,7 @@
     "nav.devices": "设备列表",
     "nav.notify": "推送渠道",
     "nav.api-mcp": "API 与 MCP",
+    "nav.plugins": "插件",
     "nav.section.features": "功能",
     "nav.users": "系统管理",
     "nav.collapse": "收起侧栏",
@@ -388,6 +390,7 @@
     "nav.devices": "Devices",
     "nav.notify": "Notifications",
     "nav.api-mcp": "API & MCP",
+    "nav.plugins": "Plugins",
     "nav.section.features": "Features",
     "nav.users": "Settings",
     "nav.collapse": "Collapse sidebar",

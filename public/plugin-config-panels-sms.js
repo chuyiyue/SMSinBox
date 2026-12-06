@@ -64,7 +64,6 @@ async function renderSaAccounts(panel) {
     panel.append(el("p", "callout danger", (result.body && result.body.error) || t("plugin.loadFailed")));
     return;
   }
-  panel.append(el("p", "subtle", t("sa.accounts.intro")));
 
   for (const account of result.accounts) panel.append(saAccountRecord(account, panel));
 
@@ -99,9 +98,9 @@ async function renderSaAccounts(panel) {
   submit.type = "submit";
   form.append(
     field(t("sa.accounts.label"), labelInput),
-    field(t("sa.accounts.apiKey"), keyInput, t("sa.accounts.keyHint")),
+    field(t("sa.accounts.apiKey"), keyInput),
     field(t("sa.accounts.currency"), currencySelect),
-    field(t("sa.accounts.budget"), budgetInput, t("sa.accounts.budgetHint")),
+    field(t("sa.accounts.budget"), budgetInput),
     submit,
   );
   panel.append(form);
@@ -111,7 +110,6 @@ function saAccountRecord(account, panel) {
   const record = el("div", "record plugin-record");
   const head = el("div", "plugin-record-head");
   head.append(el("strong", null, account.label));
-  head.append(badge(t("sa.accounts.providerFixed"), "is-note"));
   head.append(badge(account.enabled ? t("gv.domains.enabled") : t("gv.domains.disabled"), account.enabled ? "is-ok" : "is-muted"));
   record.append(head);
 
@@ -175,7 +173,7 @@ function saAccountRecord(account, panel) {
   budgetEdit.step = "1";
   const budgetSave = button("common.save", "secondary");
   budgetSave.type = "submit";
-  budgetForm.append(field(t("sa.accounts.budgetEdit"), budgetEdit, t("sa.accounts.budgetHint")), budgetSave);
+  budgetForm.append(field(t("sa.accounts.budgetEdit"), budgetEdit), budgetSave);
   record.append(budgetForm);
 
   // Dedicated key re-save: the value goes straight to PUT, never anywhere else.
@@ -197,7 +195,7 @@ function saAccountRecord(account, panel) {
   const keyEdit = textField("", { type: "password", maxlength: 200, autocomplete: "new-password", placeholder: t("sa.accounts.keyNew") });
   const keySave = button("sa.accounts.keySave", "secondary");
   keySave.type = "submit";
-  keyForm.append(field(t("sa.accounts.apiKey"), keyEdit, t("sa.accounts.keyHint")), keySave);
+  keyForm.append(field(t("sa.accounts.apiKey"), keyEdit), keySave);
   record.append(keyForm);
 
   const remove = button("sa.accounts.delete", "ghost plugin-mini");
@@ -283,7 +281,6 @@ async function renderSaCatalog(panel) {
   panel.append(form);
   const output = el("div", "plugin-catalog-output");
   panel.append(output);
-  panel.append(el("p", "subtle", t("sa.catalog.cacheHint")));
 }
 
 // ── Orders tab: quote, purchase confirmation, order list ───────────────────
@@ -319,7 +316,7 @@ async function renderSaOrders(panel) {
     field(t("sa.catalog.account"), accountSelect),
     field(t("sa.catalog.service"), serviceInput),
     field(t("sa.catalog.country"), countryInput),
-    field(t("sa.orders.operator"), operatorInput, t("sa.orders.operatorHint")),
+    field(t("sa.orders.operator"), operatorInput),
     quoteButton,
   );
   quoteBox.append(quoteForm);
@@ -385,9 +382,8 @@ async function renderSaOrders(panel) {
             ? moneyReference(account.budget_limit_minor, account.currency)
             : t("sa.accounts.noBudget")],
         ]);
-        const note = el("p", "subtle", t("sa.orders.purchaseNote"));
         const box = el("div");
-        box.append(rows, note);
+        box.append(rows);
         return box;
       })(),
       confirmLabel: t("sa.orders.purchase"),
@@ -428,7 +424,6 @@ async function renderSaOrders(panel) {
   });
 
   panel.append(quoteBox, purchase);
-  panel.append(el("p", "subtle", t("sa.orders.purchaseGuard")));
 
   const ordersBox = el("div");
   panel.append(ordersBox);
