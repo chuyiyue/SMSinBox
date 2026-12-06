@@ -13,7 +13,7 @@
 | §2 账户列表：名称/GV 号码/收件地址/路由状态/Gmail 验证/最近短信/操作（编辑、复制、测试、暂停、轮换、归档） | 虚拟设备列表仅有名称 | 新增 gv_accounts（POST/PATCH /accounts、rotate、archive；账户=虚拟设备，account id = device id） | 已做 |
 | §2 六步向导、保存草稿、返回上一步、关闭后恢复、移动端纵向步骤条 | 无向导 | 草稿=服务端账户（draft）+ 地址 + gv_setup_checks；各步均落库 | 已做（六步向导，刷新/关闭后按证据恢复到对应步骤） |
 | §3 域名：多域名独立启停、默认域名、IDNA、禁 URL/路径、禁重复、停用只阻止新分配 | 有域名 CRUD（无模式/默认/zone） | 补 mode（per-address/catch-all）、zone_id、is_default、dns_checked_at；IDNA 规范化；单一默认 | 已做（域名页签：新增/启停/设默认/删除） |
-| §4 地址：自动（≥128 bit、≥26 字符 base32）或自定义 local-part 校验、仅一个主地址、撤销永久占用、轮换旧地址并行 | 已有（0024 + address-book） | 保留；新增 rotate（新地址为主、旧地址保持存活直至管理员撤销） | 已做（向导第 2 步 + 账户行操作） |
+| §4 地址：自动（8 字符 base32，40 bit）或自定义 local-part 校验、仅一个主地址、撤销永久占用、轮换旧地址并行 | 已有（0024 + address-book） | 保留；新增 rotate（新地址为主、旧地址保持存活直至管理员撤销） | 已做（向导第 2 步 + 账户行操作） |
 | §5/§5.2 路由实测：15 分钟随机标记、envelope recipient 匹配、不进收件箱、轮询、超时提示 | 已有 setup sessions（routing/sms_test/negative_test） | 路由探针改为对任意邮件按标记匹配（v4 §5.2 原文语义）；通过后写 route/domain 检查 | 已做（第 3 步：标记 + 5 秒轮询 + 过期提示） |
 | §6 GV 邮件通知「我已开启」仅记录用户确认 | 无 | POST /accounts/:id/checks（user_confirmed） | 已做（第 4 步，界面明示与实际接收的区别） |
 | §7 Gmail 验证：隔离 verification inbox、仅管理员可见、24h、不进短信列表、显示验证码或经校验的 Google 链接、不自动访问链接、不渲染原始 HTML、验证码/链接禁入日志 | 确认 payload 塞在 setup session 内、无独立收件箱 | 新增 gv_verifications + `GET /verifications`、`POST /verifications/:id/consume`（24h TTL、sealed payload、consume 后写 gmail_forward 检查） | 已做（第 5 步隔离收件箱列表 + 轮询 + 确认按钮；链接只显示为可复制文本） |
