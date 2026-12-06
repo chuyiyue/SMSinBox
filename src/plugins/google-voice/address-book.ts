@@ -1,9 +1,9 @@
 // Domain and mailbox address book for Google Voice email intake.
 //
 // Security model: the envelope recipient (the mailbox address) is the routing
-// authenticator. A random address carries 40 bits of entropy (8 base32 chars,
-// about a trillion combinations) and is only known to the intended Gmail
-// forwarder, so knowing it is what authorizes a send. Custom addresses are
+// authenticator. A random address is a `gv` prefix plus 8 base32 chars with no
+// symbols (40 bits of entropy, about a trillion combinations), known only to the
+// intended Gmail forwarder, so knowing it is what authorizes a send. Custom addresses are
 // predictable and are NOT treated as a credential.
 //
 // Addresses are never re-used: revoking writes a tombstone that reserves the
@@ -72,7 +72,7 @@ export function normalizeDomainMode(raw: unknown): DomainMode {
   return raw === "catch-all" ? "catch-all" : "per-address";
 }
 
-/** Random local part: `gv-` + 8 base32 chars (40 bits from 5 random bytes). */
+/** Random local part: `gv` + 8 base32 chars, no symbols (40 bits from 5 random bytes). */
 export function randomLocalPart(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(5));
   let output = "";
@@ -86,7 +86,7 @@ export function randomLocalPart(): string {
       bits -= 5;
     }
   }
-  return `gv-${output.slice(0, 8)}`;
+  return `gv${output.slice(0, 8)}`;
 }
 
 /** Custom local part: lowercase ASCII, no leading/trailing dot, no `..`. */

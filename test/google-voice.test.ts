@@ -151,7 +151,7 @@ describe("MIME parsing is bounded", () => {
 describe("address rules", () => {
   it("generates 8-char random local parts", () => {
     const value = randomLocalPart();
-    expect(value).toMatch(/^gv-[a-z2-7]{8}$/);
+    expect(value).toMatch(/^gv[a-z2-7]{8}$/);
     expect(new Set(Array.from({ length: 64 }, () => randomLocalPart())).size).toBe(64);
   });
 

@@ -33,7 +33,7 @@
 全部 `CREATE TABLE IF NOT EXISTS`/`CREATE INDEX IF NOT EXISTS`，无 `DROP`。release 集成测试（真实迁移文件）通过。
 
 ### Google Voice 插件（§10）
-- 地址簿：随机（`gv-`+8 字符 base32，40 bit）、自定义（小写 ASCII、限长、禁首尾/连续点、禁加号、保留前缀）、多域名、单主地址；撤销写墓碑、地址**永不复用**。
+- 地址簿：随机（`gv`+8 字符 base32，40 bit，无符号）、自定义（小写 ASCII、限长、禁首尾/连续点、禁加号、保留前缀）、多域名、单主地址；撤销写墓碑、地址**永不复用**。
 - 来源认证：读取 raw 中**第一个** `Authentication-Results`，要求 `authserv-id=mx.cloudflare.net` 且 `dmarc=pass`；明确记录「转发者认证 ≠ 原始 Voice 发件人」。按 **envelope recipient** 路由，不使用可伪造的 To/Cc 头。
 - 分类：Gmail 转发确认邮件（不入短信库）、有效 Voice SMS、无关邮件（拒收）、MMS/语音留言（识别为不支持）、无法解析；确认链��仅校验 `mail.google.com` 主机与路径，**Worker 不自动访问**。
 - 五步向导后端：验证会话 + 挑战匹配（正/负向测试），实际短信经**统一 ingest** 入库。
