@@ -57,7 +57,7 @@ function renderPlugins() {
 }
 
 function renderPluginCard(plugin) {
-  const card = el("article", "record plugin-card");
+  const card = el("article", "plugin-card");
   card.dataset.pluginId = plugin.id;
 
   const head = el("div", "plugin-card-head");

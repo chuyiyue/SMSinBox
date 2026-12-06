@@ -1379,9 +1379,18 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
   .endpoint-path, .endpoint-desc { grid-column: 1; }
 }
 
-/* Plugin parameter panels (settings page plugin section, 0.2.8): the cards
-   keep their .record look; the panels below add tabs, an evidence summary,
-   wizard steps and compact action rows. Mobile keeps everything stacked. */
+/* Plugin list and parameter panels (plugins page, 0.2.10): one flat column —
+   the section is a plain heading + list, plugin entries and panel records are
+   flat blocks separated by dividers, not bordered cards nested in cards. */
+.plugin-grid {
+  display: grid;
+  gap: var(--space-6);
+}
+.plugin-card + .plugin-card {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-6);
+}
+
 .plugin-panel {
   margin-top: 10px;
   border-top: 1px dashed var(--border);
@@ -1401,7 +1410,8 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
 .plugin-summary-label { font-size: var(--fs-xs); color: var(--text-2); }
 .plugin-summary-value { font-weight: 600; }
 
-.plugin-record { padding: 10px 12px; }
+.plugin-record { padding: 12px 0; }
+.plugin-record + .plugin-record { border-top: 1px solid var(--border); }
 .plugin-record-head {
   display: flex;
   align-items: center;
