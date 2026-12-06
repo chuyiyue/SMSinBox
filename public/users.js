@@ -66,6 +66,9 @@ let translateError;
 let translateToggle;
 let recoveryToggle;
 let recoveryError;
+let pluginList;
+let pluginError;
+let plugins = [];
 let factVersion;
 let factDevices;
 let factSessions;
@@ -132,6 +135,14 @@ function startView() {
   recoveryToggle = document.querySelector("#recovery-toggle");
   recoveryError = document.querySelector("#recovery-error");
   recoveryToggle?.addEventListener("click", toggleRecovery);
+  pluginList = document.querySelector("#plugin-list");
+  pluginError = document.querySelector("#plugin-error");
+  pluginList?.addEventListener("change", (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || !input.matches("[data-plugin-enable]")) return;
+    const id = input.closest("[data-plugin-id]")?.getAttribute("data-plugin-id") || "";
+    void togglePluginEnable(id, input);
+  });
   factVersion = document.querySelector("#fact-version");
   factDevices = document.querySelector("#fact-devices");
   factSessions = document.querySelector("#fact-sessions");
@@ -224,6 +235,7 @@ function startView() {
       paintGithub();
       if (passwordInput && passwordError) paintPassword(passwordError.hidden);
     }
+    renderPlugins();
     if (profileSubmit?.dataset.busy) profileSubmit.textContent = t("users.saving");
     if (passwordSubmit?.dataset.busy) passwordSubmit.textContent = t("users.saving");
     paintPwa();
@@ -342,7 +354,7 @@ async function boot(token) {
   paintAccount();
   paintTranslate();
   paintRecovery();
-  await Promise.all([loadSessions(), loadDeviceCount(), loadSystemInfo()]);
+  await Promise.all([loadSessions(), loadDeviceCount(), loadSystemInfo(), loadPlugins()]);
 }
 
 function hideRetry() {
@@ -373,6 +385,7 @@ async function refreshPage() {
     }),
     refreshDeviceCount(token),
     loadSystemInfo(),
+    loadPlugins(),
   ]);
 }
 
@@ -875,6 +888,136 @@ async function toggleRecovery() {
     if (!isUnauthorized(error)) showKeyed(recoveryError, "users.recoverySaveFailed");
   } finally {
     recoveryToggle.disabled = false;
+  }
+}
+
+// ─── Built-in plugins ────────────────────────────────────────────────────────
+
+// The list mirrors the old /plugins.html page: GET /api/plugins for the
+// catalog + live status, and each compiled plugin gets an enable switch that
+// POSTs /api/plugins/:id/enable. The endpoint enforces the admin/sensitive
+// session server-side; disabling keeps history (PLUGIN_DISABLED 409 on the
+// plugin's own routes) and never deletes data.
+
+async function loadPlugins() {
+  try {
+    const { response, data } = await api("/api/plugins");
+    if (!response.ok) {
+      showNotice(pluginError, data.error || t("plugin.loadFailed"));
+      return;
+    }
+    showNotice(pluginError, "");
+    plugins = Array.isArray(data.plugins) ? data.plugins : [];
+    renderPlugins();
+  } catch (error) {
+    if (isUnauthorized(error)) return;
+    showNotice(pluginError, t("plugin.loadFailed"));
+  }
+}
+
+function renderPlugins() {
+  if (!pluginList) return;
+  pluginList.replaceChildren();
+  if (plugins.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.setAttribute("data-i18n", "plugin.empty");
+    empty.textContent = t("plugin.empty");
+    pluginList.append(empty);
+    return;
+  }
+  for (const plugin of plugins) pluginList.append(renderPluginCard(plugin));
+}
+
+function renderPluginCard(plugin) {
+  const card = document.createElement("article");
+  card.className = "record plugin-card";
+  card.dataset.pluginId = plugin.id;
+
+  const head = document.createElement("div");
+  head.className = "plugin-card-head";
+  const title = document.createElement("h3");
+  title.setAttribute("data-i18n", plugin.name_key);
+  title.textContent = t(plugin.name_key);
+  const status = plugin.status;
+  const phase = status && status.phase ? status.phase : "disabled";
+  const badge = document.createElement("span");
+  badge.className = `badge plugin-phase phase-${phase}`;
+  badge.setAttribute("data-i18n", `plugin.phase.${phase}`);
+  badge.textContent = t(`plugin.phase.${phase}`);
+  head.append(title, badge);
+  card.append(head);
+
+  const meta = document.createElement("p");
+  meta.className = "plugin-meta";
+  meta.textContent = t("plugin.versionLine", { version: plugin.version, sdk: plugin.sdk });
+  card.append(meta);
+
+  if (!plugin.compiled) {
+    // Static, read-only: the code is not in this deployment, no install path.
+    card.append(pluginNote("plugin.notBuilt"));
+    return card;
+  }
+
+  if (Array.isArray(plugin.event_handlers) && plugin.event_handlers.includes("email")) {
+    card.append(pluginNote("plugin.emailRouteHint"));
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "plugin-actions";
+  const enableLabel = document.createElement("label");
+  enableLabel.className = "filter-field";
+  const enableText = document.createElement("span");
+  enableText.className = "filter-label";
+  enableText.setAttribute("data-i18n", "plugin.enabledLabel");
+  enableText.textContent = t("plugin.enabledLabel");
+  const enable = document.createElement("input");
+  enable.type = "checkbox";
+  enable.dataset.pluginEnable = "";
+  enable.checked = Boolean(status && status.enabled);
+  enableLabel.append(enableText, enable);
+  actions.append(enableLabel);
+  if (plugin.menu && plugin.menu.href) {
+    const open = document.createElement("a");
+    open.className = "secondary";
+    open.href = plugin.menu.href;
+    open.setAttribute("data-i18n", "plugin.open");
+    open.textContent = t("plugin.open");
+    actions.append(open);
+  }
+  card.append(actions);
+  return card;
+}
+
+function pluginNote(key) {
+  const note = document.createElement("p");
+  note.className = "plugin-note";
+  note.setAttribute("data-i18n", key);
+  note.textContent = t(key);
+  return note;
+}
+
+async function togglePluginEnable(id, input) {
+  if (!id) return;
+  input.disabled = true;
+  try {
+    const { response, data } = await api(`/api/plugins/${encodeURIComponent(id)}/enable`, {
+      method: "POST",
+      body: JSON.stringify({ enabled: input.checked }),
+    });
+    if (!response.ok) {
+      input.checked = !input.checked;
+      toast(data.error || t("plugin.toggleFailed"), { tone: "danger" });
+      return;
+    }
+    // Repaint from the server so the phase badge follows the new status.
+    await loadPlugins();
+  } catch (error) {
+    if (isUnauthorized(error)) return;
+    input.checked = !input.checked;
+    toast(t("plugin.toggleFailed"), { tone: "danger" });
+  } finally {
+    input.disabled = false;
   }
 }
 
