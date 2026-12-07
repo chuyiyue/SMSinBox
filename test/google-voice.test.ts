@@ -3,17 +3,30 @@ import { classify, parseVoiceBody, quotedHistoryIndex } from "../src/plugins/goo
 import { parseAuthenticationResults, verifySource, headerBlockOf, domainOf } from "../src/plugins/google-voice/auth";
 import { parseMime, primaryTextPart, stripHtml } from "../src/plugins/google-voice/mime";
 import { decodeQuotedPrintable } from "../src/plugins/core/email-limits";
-import { normalizeDomain, randomLocalPart, validateCustomLocalPart } from "../src/plugins/google-voice/address-book";
+import {
+  normalizeDomain,
+  randomLocalPart,
+  validateCustomLocalPart,
+  validateAddressName,
+  isAutoLocalPart,
+} from "../src/plugins/google-voice/address-book";
 import { configuredMaxRawBytes, DEFAULT_MAX_RAW_BYTES } from "../src/plugins/google-voice/email";
-import { validateTransition } from "../src/plugins/google-voice/accounts";
+import {
+  CONCEPTS,
+  dictionaryExpansionsFor,
+  evaluateFilter,
+  matchesKeyword,
+  normalizeForMatch,
+  sanitizeExpansionTerms,
+  BROAD_TERMS,
+} from "../src/plugins/google-voice/filter";
+import { parseKeywordTexts } from "../src/plugins/google-voice/keywords";
 
 const AUTH_OK = "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass header.from=gmail.com";
 const AUTH_BAD = "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=fail; dmarc=fail header.from=gmail.com";
 const AUTH_FORGED = "Authentication-Results: attacker.example; dmarc=pass header.from=gmail.com";
 
 function mime(body: string, headerLines: string[] = []): string {
-  // Header lines only; the single blank line before the body is explicit, so a
-  // stray empty entry can never terminate the header block early.
   const headers = [
     "From: Google Voice <voice-noreply@google.com>",
     "To: gv-x@example.test",
@@ -34,10 +47,8 @@ describe("source authentication (first Authentication-Results only)", () => {
     expect(verdict.ok).toBe(true);
   });
 
-  it("treats a failed DMARC as uncertain, not as proof of forgery (v4 §10)", () => {
+  it("treats a failed DMARC as uncertain, not as proof of forgery", () => {
     const raw = mime(PLAIN_BODY).replace(AUTH_OK, AUTH_BAD);
-    // A Gmail forward can break the original message's authentication; that
-    // must quarantine for admin review instead of a flat reject.
     expect(verifySource(headerBlockOf(new TextEncoder().encode(raw)), "forwarder@gmail.com"))
       .toMatchObject({ ok: false, reason: "auth_uncertain" });
   });
@@ -56,7 +67,7 @@ describe("source authentication (first Authentication-Results only)", () => {
       .toMatchObject({ ok: false, reason: "auth_unavailable" });
   });
 
-  it("treats an untrusted authenticated domain as uncertain (v4 §10)", () => {
+  it("treats an untrusted authenticated domain as uncertain", () => {
     const raw = mime(PLAIN_BODY).replace("header.from=gmail.com", "header.from=evil.example");
     expect(verifySource(headerBlockOf(new TextEncoder().encode(raw)), "a@evil.example"))
       .toMatchObject({ ok: false, reason: "auth_uncertain" });
@@ -99,7 +110,6 @@ describe("classification", () => {
   });
 
   it("rejects unrelated, MMS and voicemail messages", () => {
-    // A non-Voice sender is unrelated no matter the body.
     const unrelated = mime("Your invoice is attached.")
       .replace("From: Google Voice <voice-noreply@google.com>", "From: billing@shop.example")
       .replace("Subject: SMS from +15550100000", "Subject: Your invoice");
@@ -148,10 +158,13 @@ describe("MIME parsing is bounded", () => {
   });
 });
 
-describe("address rules", () => {
-  it("generates 8-char random local parts", () => {
+describe("address rules (v5 §2.1/§2.2)", () => {
+  it("generates the deployed auto shape: gv + 8 base32 chars, no symbols", () => {
     const value = randomLocalPart();
     expect(value).toMatch(/^gv[a-z2-7]{8}$/);
+    expect(isAutoLocalPart(value)).toBe(true);
+    expect(isAutoLocalPart("gvab2cd3")).toBe(false);
+    expect(isAutoLocalPart("gv-ab2cd3e")).toBe(false);
     expect(new Set(Array.from({ length: 64 }, () => randomLocalPart())).size).toBe(64);
   });
 
@@ -166,28 +179,24 @@ describe("address rules", () => {
     expect(() => validateCustomLocalPart("UPPER")).not.toThrow();
   });
 
+  it("treats an optional display name as free text", () => {
+    expect(validateAddressName(undefined)).toBeNull();
+    expect(validateAddressName("  ")).toBeNull();
+    expect(validateAddressName("主力号")).toBe("主力号");
+    expect(() => validateAddressName("x".repeat(65))).toThrow();
+  });
+
   it("normalizes domains and rejects malformed ones", () => {
     expect(normalizeDomain(" GV.Example.TEST ")).toBe("gv.example.test");
+    expect(normalizeDomain("Bücher.Example")).toBe("xn--bcher-kva.example");
     expect(() => normalizeDomain("no-dot")).toThrow();
     expect(() => normalizeDomain("bad domain.test")).toThrow();
-  });
-});
-
-describe("v4 §3 domain rules (IDNA, URL/path rejection)", () => {
-  it("IDNA-normalizes unicode domains to punycode", () => {
-    expect(normalizeDomain("Bücher.Example")).toBe("xn--bcher-kva.example");
-    expect(normalizeDomain("  例え.テスト ")).toBe("xn--r8jz45g.xn--zckzah");
-  });
-
-  it("rejects URL, path and malformed input", () => {
     expect(() => normalizeDomain("https://sms.example.com")).toThrow();
-    expect(() => normalizeDomain("sms.example.com/path")).toThrow();
-    expect(() => normalizeDomain("a b.example")).toThrow();
     expect(() => normalizeDomain("")).toThrow();
   });
 });
 
-describe("v4 §10 configurable size cap", () => {
+describe("configurable size cap", () => {
   it("defaults to 256 KiB and clamps configured values into the schema bounds", () => {
     expect(DEFAULT_MAX_RAW_BYTES).toBe(256 * 1024);
     expect(configuredMaxRawBytes({ values: {}, version: 0, updatedAt: 0 })).toBe(256 * 1024);
@@ -197,15 +206,113 @@ describe("v4 §10 configurable size cap", () => {
   });
 });
 
-describe("v4 §9 account state machine", () => {
-  it("allows the wizard and lifecycle transitions and refuses the rest", () => {
-    expect(validateTransition("draft", "setting_up")).toBe("setting_up");
-    expect(validateTransition("setting_up", "active")).toBe("active");
-    expect(validateTransition("active", "paused")).toBe("paused");
-    expect(validateTransition("paused", "active")).toBe("active");
-    expect(validateTransition("active", "archived")).toBe("archived");
-    expect(() => validateTransition("draft", "active")).toThrow();
-    expect(() => validateTransition("paused", "setting_up")).toThrow();
-    expect(() => validateTransition("archived", "active")).toThrow();
+describe("filter normalization (v5 §5.1)", () => {
+  it("NFKC-folds, case-folds and collapses whitespace", () => {
+    expect(normalizeForMatch("  Ｙｏｕｒ　ＣＯＤＥ  ")).toBe("your code");
+    expect(normalizeForMatch("Ｖｅｒｉｆｉｃａｔｉｏｎ\u00a0code")).toBe("verification code");
+  });
+
+  it("keeps word boundaries for Latin keywords so code never matches postcode", () => {
+    const text = normalizeForMatch("Your postcode is 12345");
+    expect(matchesKeyword(text, "code")).toBe(false);
+    expect(matchesKeyword(text, "postcode")).toBe(true);
+    expect(matchesKeyword(normalizeForMatch("Your code is 458297"), "code")).toBe(true);
+    expect(matchesKeyword(normalizeForMatch("codex and codec"), "code")).toBe(false);
+  });
+
+  it("matches CJK keywords as phrases without boundaries", () => {
+    expect(matchesKeyword(normalizeForMatch("您的验证码是 458297"), "验证码")).toBe(true);
+    expect(matchesKeyword(normalizeForMatch("ログインコード"), "ログイン")).toBe(true);
+    expect(matchesKeyword(normalizeForMatch("没有相关内容"), "验证码")).toBe(false);
+  });
+
+  it("never treats user input as a regular expression", () => {
+    const tricky = "a.c*";
+    const text = normalizeForMatch("xaycz other");
+    expect(matchesKeyword(text, normalizeForMatch(tricky))).toBe(false);
+    expect(matchesKeyword(normalizeForMatch("a.c* literal"), normalizeForMatch(tricky))).toBe(true);
+  });
+});
+
+describe("concept dictionary (v5 §5.1)", () => {
+  it("expands a concept keyword into its multilingual terms", () => {
+    const terms = dictionaryExpansionsFor(normalizeForMatch("验证码"));
+    expect(terms).toContain("verification code");
+    expect(terms).toContain("one-time password");
+    expect(terms).toContain("otp");
+    expect(terms).toContain("code de vérification");
+    expect(terms).toContain("認証コード");
+    expect(terms).toContain("인증 코드");
+    expect(terms.map(normalizeForMatch)).not.toContain(normalizeForMatch("验证码"));
+  });
+
+  it("expands login and security alerts in several languages", () => {
+    expect(dictionaryExpansionsFor(normalizeForMatch("登录"))).toContain("sign in");
+    expect(dictionaryExpansionsFor(normalizeForMatch("login"))).toContain("ログイン");
+    expect(dictionaryExpansionsFor(normalizeForMatch("安全提醒"))).toContain("security alert");
+    expect(dictionaryExpansionsFor(normalizeForMatch("安全提醒"))).toContain("alerte de sécurité");
+  });
+
+  it("adds nothing for brand names, order numbers or unknown words", () => {
+    expect(dictionaryExpansionsFor(normalizeForMatch("amazon"))).toEqual([]);
+    expect(dictionaryExpansionsFor(normalizeForMatch("order 12345"))).toEqual([]);
+    expect(dictionaryExpansionsFor(normalizeForMatch("meeting"))).toEqual([]);
+  });
+
+  it("never auto-adds broad words to any concept", () => {
+    for (const concept of CONCEPTS) {
+      for (const term of concept.terms) {
+        expect(BROAD_TERMS.has(normalizeForMatch(term))).toBe(false);
+      }
+    }
+  });
+
+  it("sanitizes AI output: dedupes, caps at 20, drops broad and oversized terms", () => {
+    const raw = ["OTP", "otp", "code", "password", "x".repeat(200), 42, "  one-time passcode  ", "認証コード"];
+    const cleaned = sanitizeExpansionTerms(raw, "验证码");
+    expect(cleaned).toContain("otp");
+    expect(cleaned).toContain("one-time passcode");
+    expect(cleaned).toContain("認証コード");
+    expect(cleaned.filter((term) => term === "otp")).toHaveLength(1);
+    expect(cleaned).not.toContain("code");
+    expect(cleaned).not.toContain("password");
+    expect(cleaned.length).toBeLessThanOrEqual(20);
+  });
+});
+
+describe("rule evaluation (v5 §4)", () => {
+  const keywords = [{ text: "验证码", normalized: "验证码" }, { text: "login", normalized: "login" }];
+  const expansions = [{ keywordNormalized: "验证码", normalized: "verification code" }];
+
+  it("is deterministic and mode handling lives in the store layer", () => {
+    // matchSmsKeywords answers mode "all" with matched before consulting the
+    // list; the pure evaluator only ever sees allowlist work.
+    const result = evaluateFilter(normalizeForMatch("hello world"), keywords, [], true);
+    expect(result.matched).toBe(false);
+  });
+
+  it("allowlist stores on a literal hit (OR logic)", () => {
+    expect(evaluateFilter(normalizeForMatch("please LOGIN now"), keywords, [], false))
+      .toMatchObject({ matched: true, keyword: "login" });
+  });
+
+  it("smart matching adds dictionary/AI expansions when enabled", () => {
+    const body = normalizeForMatch("Your verification code is 458297");
+    expect(evaluateFilter(body, keywords, expansions, false).matched).toBe(false);
+    expect(evaluateFilter(body, keywords, expansions, true))
+      .toMatchObject({ matched: true, keyword: "验证码", term: "verification code" });
+  });
+
+  it("keeps an unmatched ordinary body out of the inbox", () => {
+    expect(evaluateFilter(normalizeForMatch("lunch at noon?"), keywords, expansions, true).matched).toBe(false);
+  });
+});
+
+describe("keyword list parsing (v5 §4/§5.1)", () => {
+  it("trims, dedupes after normalization and enforces limits", () => {
+    expect(parseKeywordTexts([" 验证码 ", "ＬＯＧＩＮ", "login", ""])).toEqual(["验证码", "ＬＯＧＩＮ"]);
+    expect(() => parseKeywordTexts(["x".repeat(129)])).toThrow();
+    expect(() => parseKeywordTexts(Array.from({ length: 101 }, (_, i) => `k${i}`))).toThrow();
+    expect(parseKeywordTexts(Array.from({ length: 100 }, (_, i) => `k${i}`))).toHaveLength(100);
   });
 });

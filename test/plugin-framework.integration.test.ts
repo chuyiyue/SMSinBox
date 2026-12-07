@@ -136,6 +136,9 @@ beforeEach(async () => {
   await db.prepare("DELETE FROM gv_setup_checks").run();
   await db.prepare("DELETE FROM gv_verifications").run();
   await db.prepare("DELETE FROM gv_ingest_events").run();
+  await db.prepare("DELETE FROM gv_filter_settings").run();
+  await db.prepare("DELETE FROM gv_keywords").run();
+  await db.prepare("DELETE FROM gv_keyword_expansions").run();
   await db.prepare("DELETE FROM messages WHERE source_type = 'google-voice'").run();
   await db.prepare("DELETE FROM devices WHERE platform = 'google-voice'").run();
 });
@@ -316,16 +319,19 @@ describe("Google Voice email intake", () => {
   }
   const BODY = "Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nYour code is 458297\r\n";
 
-  async function seedAddress(enabled = true): Promise<void> {
+  interface SeededAddress { id: string }
+  const seededIds: string[] = [];
+
+  async function seedAddress(enabled = true): Promise<SeededAddress> {
     const domainId = crypto.randomUUID();
     await db.prepare("INSERT INTO gv_email_domains (id, domain, enabled, created_at, updated_at) VALUES (?, ?, 1, 1, 1)")
       .bind(domainId, DOMAIN).run();
+    const addressId = crypto.randomUUID();
     await db.prepare(
-      "INSERT INTO gv_device_addresses (id, device_id, domain_id, address, is_primary, enabled, created_at, updated_at) VALUES (?, '11111111-1111-4111-8111-111111111111', ?, ?, 1, ?, 1, 1)",
-    ).bind(crypto.randomUUID(), domainId, ADDRESS, enabled ? 1 : 0).run();
-    await db.prepare(
-      "INSERT INTO gv_accounts (id, device_id, name, voice_number, state, created_at, updated_at) VALUES ('11111111-1111-4111-8111-111111111111', '11111111-1111-4111-8111-111111111111', 'Fixture account', NULL, 'active', 1, 1)",
-    ).run();
+      "INSERT INTO gv_device_addresses (id, device_id, domain_id, address, is_primary, enabled, created_at, updated_at, revision, user_id) VALUES (?, '11111111-1111-4111-8111-111111111111', ?, ?, 0, ?, 1, 1, 1, (SELECT id FROM users LIMIT 1))",
+    ).bind(addressId, domainId, ADDRESS, enabled ? 1 : 0).run();
+    seededIds.push(addressId);
+    return { id: addressId };
   }
 
   async function deliver(raw: string): Promise<{ stored: number }> {
@@ -338,17 +344,19 @@ describe("Google Voice email intake", () => {
   it("stores a valid Voice SMS through the unified ingest", async () => {
     if (!hasGoogleVoice) return;
     await call("/api/plugins/google-voice/enable", post({ enabled: true }));
-    await seedAddress(true);
+    const seeded = await seedAddress(true);
     await db.prepare("DELETE FROM messages").run();
     const result = await deliver(mime(BODY));
     expect(result.stored).toBe(1);
-    const row = await db.prepare("SELECT from_number, code, encrypted, source_type, source_ref, source_external_id FROM messages").first<{ from_number: string; code: string; encrypted: number; source_type: string; source_ref: string | null; source_external_id: string | null }>();
+    const row = await db.prepare("SELECT from_number, to_number, code, encrypted, source_type, source_ref, source_external_id FROM messages").first<{ from_number: string; to_number: string; code: string; encrypted: number; source_type: string; source_ref: string | null; source_external_id: string | null }>();
     expect(row?.from_number).toContain("555");
     expect(row?.encrypted).toBe(1);
     expect(row?.code).not.toBeNull();
-    // Unified inbox contract (02 §15): the plugin tags its own source triple.
+    // Unified inbox contract (v5 §8): the source triple carries the stable
+    // address id and the recipient snapshot keeps the receiving address.
     expect(row?.source_type).toBe("google-voice");
-    expect(row?.source_ref).toBe("11111111-1111-4111-8111-111111111111");
+    expect(row?.source_ref).toBe(seeded.id);
+    expect(row?.to_number).toBe(ADDRESS);
     expect(row?.source_external_id).toBeTruthy();
   });
 
@@ -612,11 +620,8 @@ describe("unified inbox source contract (04 unified inbox)", () => {
       "INSERT INTO gv_email_domains (id, domain, enabled, created_at, updated_at) VALUES (?, ?, 1, 1, 1)",
     ).bind(crypto.randomUUID(), DOMAIN).run();
     await db.prepare(
-      "INSERT INTO gv_device_addresses (id, device_id, domain_id, address, is_primary, enabled, created_at, updated_at) VALUES (?, '11111111-1111-4111-8111-111111111111', (SELECT id FROM gv_email_domains WHERE domain = ?), ?, 1, 1, 1, 1)",
+      "INSERT INTO gv_device_addresses (id, device_id, domain_id, address, is_primary, enabled, created_at, updated_at, revision, user_id) VALUES (?, '11111111-1111-4111-8111-111111111111', (SELECT id FROM gv_email_domains WHERE domain = ?), ?, 0, 1, 1, 1, 1, (SELECT id FROM users LIMIT 1))",
     ).bind(crypto.randomUUID(), DOMAIN, ADDRESS).run();
-    await db.prepare(
-      "INSERT INTO gv_accounts (id, device_id, name, voice_number, state, created_at, updated_at) VALUES ('11111111-1111-4111-8111-111111111111', '11111111-1111-4111-8111-111111111111', 'Fixture account', NULL, 'active', 1, 1)",
-    ).run();
 
     const raw = [
       "From: Google Voice <voice-noreply@google.com>",
@@ -825,64 +830,9 @@ describe("sms-activation detail alignment (03 §2/§4/§7/§9)", () => {
   });
 });
 
-describe("google-voice virtual devices and derived status (02 §4/§5.2)", () => {
-  beforeEach(async () => {
-    await db.prepare("DELETE FROM gv_device_addresses").run();
-    await db.prepare("DELETE FROM gv_email_domains").run();
-  });
-
-  it("creates a virtual google-voice device and derives setup status", async () => {
-    if (!hasGoogleVoice) return;
-    await call("/api/plugins/google-voice/enable", post({ enabled: true }));
-    const created = await call("/api/plugins/google-voice/devices", post({ name: "My Voice inbox" }));
-    expect(created.status).toBe(200);
-    const device = created.body.device as { id: string; platform: string };
-    expect(device.platform).toBe("google-voice");
-    const row = await db.prepare("SELECT platform, token_hash FROM devices WHERE id = ?").bind(device.id).first<{ platform: string; token_hash: string }>();
-    expect(row?.platform).toBe("google-voice");
-    expect(row?.token_hash).toBeTruthy();
-
-    const list = await call("/api/plugins/google-voice/devices");
-    expect((list.body.devices as Array<{ id: string }>).some((d) => d.id === device.id)).toBe(true);
-
-    const diag = await call(`/api/plugins/google-voice/devices/${device.id}/diagnostics`);
-    expect(diag.status).toBe(200);
-    const status = diag.body.setup_status as { overall: string; routing_status: string };
-    expect(status.routing_status).toBe("not_started");
-    expect(status.overall).toBe("待配置");
-    expect(diag.body.virtual).toBe(true);
-  });
-
-  it("lists domains with derived status", async () => {
-    if (!hasGoogleVoice) return;
-    await call("/api/plugins/google-voice/enable", post({ enabled: true }));
-    await call("/api/plugins/google-voice/domains", post({ domain: "gv.example.test" }));
-    const list = await call("/api/plugins/google-voice/domains");
-    const domain = (list.body.domains as Array<{ domain: string; status: string }>)[0];
-    expect(domain.domain).toBe("gv.example.test");
-    expect(domain.status).toBe("待配置");
-  });
-});
-
-describe("google-voice v4 wizard surface (02 v4 §2–§9)", () => {
-  const WIZ_AUTH_OK = "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass header.from=gmail.com";
-  const WIZ_ADDRESS = "gv-wizard12345@wiz.example";
-
+describe("google-voice v5 address management (v5 §2)", () => {
+  const AUTH_OK = "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass header.from=gmail.com";
   let mailSeq = 0;
-  function gvMail(to: string, body: string, extraHeaders: string[] = []): string {
-    mailSeq += 1;
-    return [
-      "From: Google Voice <voice-noreply@google.com>",
-      `To: ${to}`,
-      "Subject: SMS from +15550100000",
-      `Message-ID: <wiz-${mailSeq}@mail.example>`,
-      WIZ_AUTH_OK,
-      ...extraHeaders,
-      "Content-Type: text/plain; charset=utf-8",
-      "",
-      body,
-    ].join("\r\n");
-  }
 
   const patchInit = (body: unknown): RequestInit => ({
     method: "PATCH",
@@ -890,9 +840,27 @@ describe("google-voice v4 wizard surface (02 v4 §2–§9)", () => {
     body: JSON.stringify(body),
   });
 
-  async function deliver(to: string, raw: string, from = "forwarder@gmail.com"): Promise<number> {
+  function gvBody(text: string): string {
+    return `Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\n${text}\r\n`;
+  }
+
+  function gvMail(to: string, text: string): string {
+    mailSeq += 1;
+    return [
+      "From: Google Voice <voice-noreply@google.com>",
+      `To: ${to}`,
+      "Subject: SMS from +15550100000",
+      `Message-ID: <v5-${mailSeq}@mail.example>`,
+      AUTH_OK,
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      gvBody(text),
+    ].join("\r\n");
+  }
+
+  async function deliver(to: string, raw: string): Promise<number> {
     await worker.email({
-      from,
+      from: "forwarder@gmail.com",
       to,
       headers: new Headers(),
       rawSize: raw.length,
@@ -907,121 +875,432 @@ describe("google-voice v4 wizard surface (02 v4 §2–§9)", () => {
     await db.prepare("DELETE FROM messages").run();
     await db.prepare("DELETE FROM gv_device_addresses").run();
     await db.prepare("DELETE FROM gv_email_domains").run();
+    await db.prepare("DELETE FROM gv_address_tombstones").run();
     await call("/api/plugins/google-voice/enable", post({ enabled: true }));
   });
 
-  it("walks draft → address → route probe → verification → rotate/pause, and archives", async () => {
+  async function addDomain(domain: string): Promise<string> {
+    const created = await call("/api/plugins/google-voice/domains", post({ domain }));
+    expect(created.status).toBe(200);
+    return (created.body.domain as { id: string }).id;
+  }
+
+  it("creates an address in one save; it is enabled immediately with no verification", async () => {
     if (!hasGoogleVoice) return;
-
-    // Step 1: domain with routing mode + zone id; the first domain is default.
-    const domain = await call("/api/plugins/google-voice/domains", post({ domain: " WIZ.Example ", mode: "catch-all", zone_id: "zone-1" }));
-    expect(domain.status).toBe(200);
-    expect(domain.body.domain).toMatchObject({ domain: "wiz.example", mode: "catch-all", zone_id: "zone-1", is_default: 1 });
-
-    // Step 2: draft account + generated address (device route, id == account id).
-    const account = await call("/api/plugins/google-voice/accounts", post({ name: "Voice A", voice_number: "+1 555 010 000" }));
-    expect(account.status).toBe(200);
-    const accountId = (account.body.account as { id: string; state: string }).id;
-    expect(account.body.account).toMatchObject({ state: "draft" });
-    const address = await call(`/api/plugins/google-voice/devices/${accountId}/addresses`,
-      post({ domain_id: (domain.body.domain as { id: string }).id, mode: "custom", local_part: "gv-wizard12345" }));
-    expect(address.status).toBe(200);
-    expect((address.body.address as { address: string }).address).toBe(WIZ_ADDRESS);
-
-    // Step 3: route challenge — the probe consumes the session, never stores.
-    const challenge = await call(`/api/plugins/google-voice/devices/${accountId}/setup`, post({ purpose: "routing", address_id: (address.body.address as { id: string }).id }));
-    expect(challenge.status).toBe(200);
-    const marker = challenge.body.challenge as string;
-    expect(marker).toBeTruthy();
-    const probed = await deliver(WIZ_ADDRESS, gvMail(WIZ_ADDRESS, `Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nroute probe ${marker}\r\n`));
-    expect(probed).toBe(0);
-    const session = await call(`/api/plugins/google-voice/devices/${accountId}/setup/${(challenge.body.session as { id: string }).id}`);
-    expect((session.body.session as { consumed_at: string | null }).consumed_at).not.toBeNull();
-    let checks = (await call(`/api/plugins/google-voice/accounts/${accountId}/checks`)).body.checks as Record<string, { status: string; evidence_type?: string } | null>;
-    expect(checks.route).toMatchObject({ status: "passed", evidence_type: "received_message" });
-    expect(checks.domain).toMatchObject({ status: "passed" });
-
-    // Step 5 rehearsal: a user confirmation is distinct from a received result.
-    const confirmedOnce = await call(`/api/plugins/google-voice/accounts/${accountId}/checks`, post({ check_type: "gmail_forward", status: "user_confirmed" }));
-    expect(confirmedOnce.status).toBe(200);
-    checks = (await call(`/api/plugins/google-voice/accounts/${accountId}/checks`)).body.checks as Record<string, { status: string; evidence_type?: string } | null>;
-    expect(checks.gmail_forward).toMatchObject({ status: "user_confirmed" });
-    // The admin cannot self-declare a "passed" — only a real message can.
-    const fakePass = await call(`/api/plugins/google-voice/accounts/${accountId}/checks`, post({ check_type: "route", status: "passed" }));
-    expect(fakePass.status).toBe(400);
-
-    // Step 5: the confirmation mail lands in the isolated inbox with its code.
-    const confirmRaw = [
-      "From: Gmail <forward-noreply@google.com>",
-      `To: ${WIZ_ADDRESS}`,
-      "Subject: Gmail forwarding confirmation",
-      "Message-ID: <wiz-confirm@mail.example>",
-      WIZ_AUTH_OK,
-      "Content-Type: text/plain; charset=utf-8",
-      "",
-      "Your confirmation code is 458297",
-    ].join("\r\n");
-    expect(await deliver(WIZ_ADDRESS, confirmRaw)).toBe(0);
-    const inbox = await call(`/api/plugins/google-voice/verifications?account_id=${accountId}`);
-    expect(inbox.status).toBe(200);
-    const entry = (inbox.body.verifications as Array<{ id: string; code: string | null; consumed_at: number | null; source_state: string }>)[0];
-    expect(entry.code).toBe("458297");
-    expect(entry.consumed_at).toBeNull();
-    expect(entry.source_state).toBe("trusted");
-    const consumed = await call(`/api/plugins/google-voice/verifications/${entry.id}/consume`, post({}));
-    expect(consumed.status).toBe(200);
-    checks = (await call(`/api/plugins/google-voice/accounts/${accountId}/checks`)).body.checks as Record<string, { status: string; evidence_type?: string } | null>;
-    expect(checks.gmail_forward).toMatchObject({ status: "passed", evidence_type: "received_message" });
-
-    // Step 6: a real SMS stores through the full pipeline and completes setup.
-    expect(await deliver(WIZ_ADDRESS, gvMail(WIZ_ADDRESS, "Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nYour code is 31337\r\n"))).toBe(1);
-    const after = (await call("/api/plugins/google-voice/accounts")).body.accounts as Array<{ id: string; state: string }>;
-    expect(after.find((row) => row.id === accountId)?.state).toBe("active");
-
-    // Rotation: a new primary address; the old one stays live in parallel.
-    const rotated = await call(`/api/plugins/google-voice/accounts/${accountId}/rotate`, post({ domain_id: (domain.body.domain as { id: string }).id }));
-    expect(rotated.status).toBe(200);
-    expect(rotated.body.address).toContain("@wiz.example");
-    const addresses = (await call(`/api/plugins/google-voice/devices/${accountId}/addresses`)).body.addresses as Array<{ address: string; is_primary: number }>;
-    expect(addresses).toHaveLength(2);
-    expect(addresses.filter((row) => row.is_primary === 1)).toHaveLength(1);
-
-    // Pause refuses intake; resume restores it.
-    expect((await call(`/api/plugins/google-voice/accounts/${accountId}`, patchInit({ state: "paused" }))).status).toBe(200);
-    expect(await deliver(WIZ_ADDRESS, gvMail(WIZ_ADDRESS, "Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nwhile paused\r\n"))).toBe(1);
-    expect((await call(`/api/plugins/google-voice/accounts/${accountId}`, patchInit({ state: "active" }))).status).toBe(200);
-    expect(await deliver(WIZ_ADDRESS, gvMail(WIZ_ADDRESS, "Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nafter resume\r\n"))).toBe(2);
-
-    // Archive revokes every live address and keeps the history.
-    expect((await call(`/api/plugins/google-voice/accounts/${accountId}/archive`, post({}))).status).toBe(200);
-    const archivedAddresses = (await call(`/api/plugins/google-voice/devices/${accountId}/addresses`)).body.addresses as Array<{ address: string }>;
-    expect(archivedAddresses).toHaveLength(0);
-    expect((await call(`/api/plugins/google-voice/accounts/${accountId}`, patchInit({ state: "active" }))).status).toBe(400);
-
-    // The header strip reads evidence, not vibes.
-    const summary = await call("/api/plugins/google-voice/summary");
-    expect(summary.status).toBe(200);
-    expect(summary.body).toMatchObject({ ok: true });
-    expect(typeof summary.body.accounts).toBe("number");
+    const domainId = await addDomain("v5.example");
+    const created = await call("/api/plugins/google-voice/addresses",
+      post({ domain_id: domainId, mode: "custom", local_part: "my-phone_1", name: "主力号" }));
+    expect(created.status).toBe(200);
+    expect(created.body.address).toMatchObject({ address: "my-phone_1@v5.example", enabled: true, revision: 1, name: "主力号" });
+    // No external routing configured yet: listed, enabled, no mail, no gate.
+    const list = await call("/api/plugins/google-voice/addresses");
+    expect(list.body.addresses).toHaveLength(1);
+    // The address works immediately: a real delivery stores.
+    expect(await deliver("my-phone_1@v5.example", gvMail("my-phone_1@v5.example", "Your code is 458297"))).toBe(1);
   });
 
-  it("quarantines inconclusive authentication instead of storing or trusting it (v4 §10)", async () => {
+  it("returns an explicit conflict for a taken custom address, never overwriting", async () => {
     if (!hasGoogleVoice) return;
-    const domain = await call("/api/plugins/google-voice/domains", post({ domain: "wiz.example" }));
-    const account = await call("/api/plugins/google-voice/accounts", post({ name: "Voice B" }));
-    const accountId = (account.body.account as { id: string }).id;
-    const address = await call(`/api/plugins/google-voice/devices/${accountId}/addresses`, post({ domain_id: (domain.body.domain as { id: string }).id }));
-    const addr = (address.body.address as { address: string }).address;
+    const domainId = await addDomain("v5.example");
+    const first = await call("/api/plugins/google-voice/addresses",
+      post({ domain_id: domainId, mode: "custom", local_part: "taken" }));
+    expect(first.status).toBe(200);
+    const second = await call("/api/plugins/google-voice/addresses",
+      post({ domain_id: domainId, mode: "custom", local_part: "taken" }));
+    expect(second.status).toBe(409);
+    expect(second.body.code).toBe("ADDRESS_TAKEN");
+  });
 
-    // dmarc=fail on Cloudflare's own field: uncertain -> quarantined, not stored.
-    const broken = gvMail(addr, "Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nYour code is 999999\r\n")
-      .replace("dmarc=pass", "dmarc=fail");
-    expect(await deliver(addr, broken)).toBe(0);
-    const events = await db.prepare("SELECT state, reason FROM gv_ingest_events WHERE account_id = ?").bind(accountId).all<{ state: string; reason: string }>();
+  it("generates the deployed auto shape and honours a valid client preview", async () => {
+    if (!hasGoogleVoice) return;
+    const domainId = await addDomain("v5.example");
+    const auto = await call("/api/plugins/google-voice/addresses", post({ domain_id: domainId, mode: "auto" }));
+    expect(auto.status).toBe(200);
+    expect((auto.body.address as { address: string }).address).toMatch(/^gv[a-z2-7]{8}@v5\.example$/);
+    const withPreview = await call("/api/plugins/google-voice/addresses",
+      post({ domain_id: domainId, mode: "auto", local_part: "gvabcd2345" }));
+    expect((withPreview.body.address as { address: string }).address).toBe("gvabcd2345@v5.example");
+    // A malformed preview is regenerated server-side, never 500s.
+    const bogus = await call("/api/plugins/google-voice/addresses",
+      post({ domain_id: domainId, mode: "auto", local_part: "not an address!!" }));
+    expect(bogus.status).toBe(200);
+    expect((bogus.body.address as { address: string }).address).toMatch(/^gv[a-z2-7]{8}@v5\.example$/);
+  });
+
+  it("edits without changing the stable id; the old address stops receiving and is never reused", async () => {
+    if (!hasGoogleVoice) return;
+    const domainId = await addDomain("v5.example");
+    const created = await call("/api/plugins/google-voice/addresses",
+      post({ domain_id: domainId, mode: "custom", local_part: "old-name", name: "Old" }));
+    const address = created.body.address as { id: string; address: string; revision: number };
+    expect(await deliver(address.address, gvMail(address.address, "Your code is 111111"))).toBe(1);
+
+    // Name-only edit: same address, revision moves.
+    const renamed = await call(`/api/plugins/google-voice/addresses/${address.id}`,
+      patchInit({ revision: address.revision, name: "New name" }));
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.address).toMatchObject({ id: address.id, address: "old-name@v5.example", revision: 2 });
+
+    // Prefix edit: new address live immediately, old one reserved.
+    const moved = await call(`/api/plugins/google-voice/addresses/${address.id}`,
+      patchInit({ revision: 2, local_part: "new-name" }));
+    expect(moved.status).toBe(200);
+    expect(moved.body.address).toMatchObject({ id: address.id, address: "new-name@v5.example", revision: 3 });
+    expect(await deliver("old-name@v5.example", gvMail("old-name@v5.example", "late forward 222222"))).toBe(1);
+    expect(await deliver("new-name@v5.example", gvMail("new-name@v5.example", "Your code is 333333"))).toBe(2);
+    // The old address string is reserved forever.
+    const reuse = await call("/api/plugins/google-voice/addresses",
+      post({ domain_id: domainId, mode: "custom", local_part: "old-name" }));
+    expect(reuse.status).toBe(409);
+
+    // Stale revision -> explicit 409 conflict.
+    const stale = await call(`/api/plugins/google-voice/addresses/${address.id}`,
+      patchInit({ revision: 1, name: "conflict" }));
+    expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe("REVISION_CONFLICT");
+  });
+
+  it("soft-deletes: intake stops, history stays, the address is not handed out again", async () => {
+    if (!hasGoogleVoice) return;
+    const domainId = await addDomain("v5.example");
+    const created = await call("/api/plugins/google-voice/addresses",
+      post({ domain_id: domainId, mode: "custom", local_part: "doomed" }));
+    const address = created.body.address as { id: string; address: string };
+    expect(await deliver(address.address, gvMail(address.address, "Your code is 444444"))).toBe(1);
+
+    const removed = await call(`/api/plugins/google-voice/addresses/${address.id}`, { method: "DELETE" });
+    expect(removed.status).toBe(200);
+    // Late mail is refused and nothing new is stored.
+    expect(await deliver(address.address, gvMail(address.address, "after delete 555555"))).toBe(1);
+    // History is untouched and still queryable.
+    const history = await call("/api/v1/messages?source=google-voice");
+    expect(history.body.total).toBe(1);
+    // The deleted address cannot be re-created (default no reuse, v5 §2.2).
+    const again = await call("/api/plugins/google-voice/addresses",
+      post({ domain_id: domainId, mode: "custom", local_part: "doomed" }));
+    expect(again.status).toBe(409);
+  });
+
+  it("refuses to delete a domain that still has live addresses", async () => {
+    if (!hasGoogleVoice) return;
+    const domainId = await addDomain("v5.example");
+    const created = await call("/api/plugins/google-voice/addresses",
+      post({ domain_id: domainId, mode: "custom", local_part: "bound" }));
+    expect(created.status).toBe(200);
+    const bound = await call(`/api/plugins/google-voice/domains/${domainId}`, { method: "DELETE" });
+    expect(bound.status).toBe(409);
+    expect(bound.body.code).toBe("DOMAIN_IN_USE");
+  });
+
+  it("answers the removed v4 wizard endpoints with a short-lived 410, never a forced verification", async () => {
+    if (!hasGoogleVoice) return;
+    for (const [path, init] of [
+      ["/api/plugins/google-voice/accounts", {}],
+      ["/api/plugins/google-voice/accounts", post({ name: "x" })],
+      ["/api/plugins/google-voice/verifications", {}],
+      ["/api/plugins/google-voice/devices", post({})],
+      ["/api/plugins/google-voice/devices/11111111-1111-4111-8111-111111111111/setup", post({ purpose: "routing" })],
+    ] as const) {
+      const response = await call(path, init);
+      expect(response.status, path).toBe(410);
+      expect(response.body.code).toBe("GV_V4_REMOVED");
+    }
+  });
+
+});
+
+describe("google-voice v5 intake rules (v5 §4–§6)", () => {
+  const AUTH_OK = "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass header.from=gmail.com";
+  let mailSeq = 0;
+  const ADDRESS = "rules1234567@rules.example";
+
+  function mail(to: string, subject: string, text: string, auth = AUTH_OK): string {
+    mailSeq += 1;
+    return [
+      "From: Google Voice <voice-noreply@google.com>",
+      `To: ${to}`,
+      `Subject: ${subject}`,
+      `Message-ID: <rules-${mailSeq}@mail.example>`,
+      auth,
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      text,
+    ].join("\r\n");
+  }
+
+  function smsBody(text: string): string {
+    return `Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\n${text}\r\n`;
+  }
+
+  async function deliver(raw: string, to = ADDRESS): Promise<number> {
+    await worker.email({
+      from: "forwarder@gmail.com",
+      to,
+      headers: new Headers(),
+      rawSize: raw.length,
+      raw: new Blob([raw]).stream(),
+      setReject() {},
+    } as unknown as ForwardableEmailMessage, env(), ctx());
+    const count = await db.prepare("SELECT COUNT(*) AS total FROM messages").first<{ total: number }>();
+    return Number(count?.total ?? 0);
+  }
+
+  async function seedRuleAddress(): Promise<void> {
+    await db.prepare("INSERT INTO gv_email_domains (id, domain, enabled, created_at, updated_at) VALUES (?, 'rules.example', 1, 1, 1)")
+      .bind(crypto.randomUUID()).run();
+    await db.prepare(
+      "INSERT INTO gv_device_addresses (id, device_id, domain_id, address, is_primary, enabled, created_at, updated_at, revision, user_id) VALUES (?, '11111111-1111-4111-8111-111111111111', (SELECT id FROM gv_email_domains WHERE domain = 'rules.example'), ?, 0, 1, 1, 1, 1, (SELECT id FROM users LIMIT 1))",
+    ).bind(crypto.randomUUID(), ADDRESS).run();
+  }
+
+  async function settingsRevision(): Promise<number> {
+    const read = await call("/api/plugins/google-voice/settings");
+    expect(read.status).toBe(200);
+    return Number((read.body.settings as { revision: number }).revision);
+  }
+
+  beforeEach(async () => {
+    await db.prepare("DELETE FROM messages").run();
+    await db.prepare("DELETE FROM gv_device_addresses").run();
+    await db.prepare("DELETE FROM gv_email_domains").run();
+    await db.prepare("DELETE FROM gv_address_tombstones").run();
+    await db.prepare("DELETE FROM gv_diagnostic_daily").run();
+    await db.prepare("DELETE FROM gv_ingest_events").run();
+    await seedRuleAddress();
+    await call("/api/plugins/google-voice/enable", post({ enabled: true }));
+  });
+
+  it("default mode stores both ordinary SMS and verification codes", async () => {
+    if (!hasGoogleVoice) return;
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("See you at noon")))).toBe(1);
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Your code is 458297")))).toBe(2);
+  });
+
+  it("allowlist matches dictionary samples in English, French and Japanese", async () => {
+    if (!hasGoogleVoice) return;
+    const revision = await settingsRevision();
+    const saved = await call("/api/plugins/google-voice/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ revision, mode: "allowlist", smart_enabled: true, keywords: ["验证码"] }),
+    });
+    expect(saved.status).toBe(200);
+    const keywords = saved.body.keywords as Array<{ text: string; expansions: Array<{ term: string }> }>;
+    // The concept dictionary filled in synchronously on save.
+    const terms = keywords.find((keyword) => keyword.text === "验证码")?.expansions.map((row) => row.term) ?? [];
+    expect(terms).toContain("verification code");
+    expect(terms).toContain("otp");
+    expect(terms).toContain("認証コード");
+
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Your OTP is 458297")))).toBe(1);
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Votre code de vérification est 458297")))).toBe(2);
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("認証コードは458297です")))).toBe(3);
+    // An unrelated body is silently dropped (nothing stored, reason recorded).
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("See you at noon")))).toBe(3);
+    const events = await db.prepare("SELECT state, reason FROM gv_ingest_events").all<{ state: string; reason: string }>();
+    expect(events.results.some((row) => row.state === "rejected" && row.reason === "KEYWORD_NOT_MATCHED")).toBe(true);
+
+    // Smart matching off: literal Chinese only, the French expansion stops matching.
+    const revision2 = await settingsRevision();
+    const literal = await call("/api/plugins/google-voice/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ revision: revision2, smart_enabled: false }),
+    });
+    expect(literal.status).toBe(200);
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Votre code de vérification est 999999")))).toBe(3);
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("您的验证码是 888888")))).toBe(4);
+  });
+
+  it("refuses an empty allowlist and a stale revision", async () => {
+    if (!hasGoogleVoice) return;
+    const revision = await settingsRevision();
+    const empty = await call("/api/plugins/google-voice/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ revision, mode: "allowlist", keywords: [] }),
+    });
+    expect(empty.status).toBe(400);
+    expect(empty.body.code).toBe("EMPTY_ALLOWLIST");
+    const stale = await call("/api/plugins/google-voice/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ revision: revision + 100, mode: "allowlist", keywords: ["验证码"] }),
+    });
+    expect(stale.status).toBe(409);
+  });
+
+  it("previews rules without sending anything", async () => {
+    if (!hasGoogleVoice) return;
+    const revision = await settingsRevision();
+    await call("/api/plugins/google-voice/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ revision, mode: "allowlist", keywords: ["验证码"] }),
+    });
+    const hit = await call("/api/plugins/google-voice/filter/preview", post({ text: "Your verification code is 458297" }));
+    expect(hit.status).toBe(200);
+    expect(hit.body).toMatchObject({ matched: true, mode: "allowlist" });
+    const miss = await call("/api/plugins/google-voice/filter/preview", post({ text: "lunch at noon" }));
+    expect(miss.body).toMatchObject({ matched: false });
+  });
+
+  it("quarantines inconclusive authentication before any keyword rule runs", async () => {
+    if (!hasGoogleVoice) return;
+    const revision = await settingsRevision();
+    await call("/api/plugins/google-voice/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ revision, mode: "allowlist", keywords: ["验证码"] }),
+    });
+    // dmarc=fail on Cloudflare's own field with a keyword in the body: the
+    // source check comes first; a keyword hit never authenticates a sender.
+    const broken = mail(ADDRESS, "SMS from +15550100000", smsBody("您的验证码是 666666"), AUTH_OK.replace("dmarc=pass", "dmarc=fail"));
+    expect(await deliver(broken)).toBe(0);
+    const events = await db.prepare("SELECT state, reason FROM gv_ingest_events").all<{ state: string; reason: string }>();
     expect(events.results.some((row) => row.state === "quarantined" && row.reason === "AUTH_UNCERTAIN")).toBe(true);
-    // And the account never claimed a verified source.
-    const checks = (await call(`/api/plugins/google-voice/accounts/${accountId}/checks`)).body.checks as Record<string, { status: string } | null>;
-    expect(checks.sms_positive).toBeNull();
+  });
+
+  it("stores an unverified message only under the explicit compat policy, marked as such", async () => {
+    if (!hasGoogleVoice) return;
+    const broken = mail(ADDRESS, "SMS from +15550100000", smsBody("Your code is 777777"), AUTH_OK.replace("dmarc=pass", "dmarc=fail"));
+    expect(await deliver(broken)).toBe(0);
+    const revision = await settingsRevision();
+    const compat = await call("/api/plugins/google-voice/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ revision, compat_accept_unverified: true }),
+    });
+    expect(compat.status).toBe(200);
+    expect(await deliver(broken)).toBe(1);
+    const events = await db.prepare("SELECT state, reason FROM gv_ingest_events").all<{ state: string; reason: string }>();
+    expect(events.results.some((row) => row.state === "stored" && row.reason === "stored_unverified")).toBe(true);
+    const diag = await db.prepare("SELECT reason FROM gv_diagnostic_daily WHERE reason = 'unverified_stored'").all<{ reason: string }>();
+    expect(diag.results.length).toBeGreaterThan(0);
+  });
+
+  it("keeps Gmail confirmations out of the SMS inbox and expires them by design", async () => {
+    if (!hasGoogleVoice) return;
+    const confirmRaw = [
+      "From: Gmail <forward-noreply@google.com>",
+      `To: ${ADDRESS}`,
+      "Subject: Gmail Forwarding Confirmation - Receive Mail from me",
+      "Message-ID: <rules-confirm@mail.example>",
+      AUTH_OK,
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "Your confirmation code is 458297 https://mail.google.com/mail/u/0/mail-forward?verify=abc123",
+    ].join("\r\n");
+    expect(await deliver(confirmRaw)).toBe(0);
+    const list = await call("/api/plugins/google-voice/forward-confirmations");
+    expect(list.status).toBe(200);
+    const entry = (list.body.confirmations as Array<{ id: string; code: string | null; link: string | null; source_state: string }>)[0];
+    expect(entry.code).toBe("458297");
+    expect(entry.link).toContain("mail.google.com");
+    expect(entry.source_state).toBe("trusted");
+    const removed = await call(`/api/plugins/google-voice/forward-confirmations/${entry.id}`, { method: "DELETE" });
+    expect(removed.status).toBe(200);
+    const after = await call("/api/plugins/google-voice/forward-confirmations");
+    expect((after.body.confirmations as unknown[])).toHaveLength(0);
+  });
+
+  it("deduplicates a repeated delivery to a single stored SMS", async () => {
+    if (!hasGoogleVoice) return;
+    const raw = mail(ADDRESS, "SMS from +15550100000", smsBody("Your code is 458297"));
+    expect(await deliver(raw)).toBe(1);
+    expect(await deliver(raw)).toBe(1);
+    const events = await db.prepare("SELECT state FROM gv_ingest_events").all<{ state: string }>();
+    expect(events.results.some((row) => row.state === "duplicate")).toBe(true);
+  });
+
+  it("stops new intake when the plugin is disabled, keeping history visible", async () => {
+    if (!hasGoogleVoice) return;
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Your code is 121212")))).toBe(1);
+    await call("/api/plugins/google-voice/enable", post({ enabled: false }));
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Your code is 131313")))).toBe(1);
+    const history = await call("/api/v1/messages?source=google-voice");
+    expect(history.body.total).toBe(1);
+    await call("/api/plugins/google-voice/enable", post({ enabled: true }));
+  });
+});
+
+describe("google-voice v5 migration backfill (0029, data statements)", () => {
+  // The D1 runner applies each file once; these tests re-run the idempotent
+  // DATA statements of 0029 over a legacy-shaped database.
+  const OWNER = "11111111-1111-4111-8111-111111111111";
+
+  async function seedLegacy(): Promise<void> {
+    await db.prepare("DELETE FROM gv_device_addresses").run();
+    await db.prepare("DELETE FROM gv_email_domains").run();
+    await db.prepare("DELETE FROM gv_accounts").run();
+    await db.prepare("DELETE FROM gv_address_tombstones").run();
+    await db.prepare("DELETE FROM gv_filter_settings").run();
+    await db.prepare("DELETE FROM gv_keywords").run();
+    await db.prepare("DELETE FROM gv_keyword_expansions").run();
+    await db.prepare(
+      "INSERT INTO gv_email_domains (id, domain, enabled, created_at, updated_at) VALUES ('dom-1', 'legacy.example', 1, 1, 1)",
+    ).run();
+    for (const [deviceId, name, state, address, enabled] of [
+      ["22222222-2222-4222-8222-222222222222", "Voice A", "active", "aaa1111111@legacy.example", 1],
+      ["33333333-3333-4333-8333-333333333333", "Voice B", "paused", "bbb2222222@legacy.example", 1],
+      ["44444444-4444-4444-8444-444444444444", "Voice C", "setting_up", "ccc3333333@legacy.example", 1],
+    ] as const) {
+      await db.prepare(
+        "INSERT INTO gv_accounts (id, device_id, name, voice_number, state, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, 1, 1)",
+      ).bind(deviceId, deviceId, name, state).run();
+      await db.prepare(
+        "INSERT INTO gv_device_addresses (id, device_id, domain_id, address, is_primary, enabled, created_at, updated_at, revision, user_id) VALUES (?, ?, 'dom-1', ?, 1, ?, 1, 1, 1, ?)",
+      ).bind(crypto.randomUUID(), deviceId, address, enabled, OWNER).run();
+    }
+  }
+
+  async function runBackfill(): Promise<void> {
+    // Idempotent data statements copied from 0029 (the ALTERs already ran once
+    // in beforeAll and cannot re-run in SQLite).
+    await db.prepare(
+      "UPDATE gv_device_addresses SET user_id = (SELECT d.user_id FROM devices d WHERE d.id = gv_device_addresses.device_id) WHERE user_id IS NULL",
+    ).run();
+    await db.prepare(
+      "UPDATE gv_device_addresses SET name = (SELECT a.name FROM gv_accounts a WHERE a.device_id = gv_device_addresses.device_id) WHERE name IS NULL AND revoked_at IS NULL",
+    ).run();
+    await db.prepare(
+      "UPDATE gv_device_addresses SET enabled = 0, updated_at = 1 WHERE revoked_at IS NULL AND device_id IN (SELECT device_id FROM gv_accounts WHERE state = 'paused')",
+    ).run();
+    await db.prepare(
+      "INSERT OR IGNORE INTO gv_filter_settings (id, mode, smart_enabled, compat_accept_unverified, revision, rules_version, updated_at) VALUES (1, 'all', 1, 0, 1, 1, 1)",
+    ).run();
+    await db.prepare(
+      `INSERT OR IGNORE INTO gv_keywords (id, text, normalized, enabled, created_at, updated_at)
+       SELECT lower(hex(randomblob(16))), k.text, k.normalized, 1, 1, 1 FROM (
+         SELECT '验证码' AS text, '验证码' AS normalized
+         UNION ALL SELECT '登录', '登录'
+         UNION ALL SELECT '安全提醒', '安全提醒'
+       ) AS k WHERE NOT EXISTS (SELECT 1 FROM gv_keywords)`,
+    ).run();
+  }
+
+  it("migrates old accounts to equal addresses without enabling anything paused", async () => {
+    await seedLegacy();
+    await runBackfill();
+    const rows = await db.prepare(
+      "SELECT a.address, a.name, a.enabled, c.state FROM gv_device_addresses a JOIN gv_accounts c ON c.device_id = a.device_id ORDER BY a.address",
+    ).all<{ address: string; name: string; enabled: number; state: string }>();
+    for (const row of rows.results) {
+      if (row.state === "paused") expect(row.enabled, row.address).toBe(0);
+      else expect(row.enabled, row.address).toBe(1);
+      expect(row.name, row.address).toBeTruthy();
+    }
+    const settings = await db.prepare("SELECT COUNT(*) AS total FROM gv_filter_settings").first<{ total: number }>();
+    expect(settings?.total).toBe(1);
+    const keywords = await db.prepare("SELECT COUNT(*) AS total FROM gv_keywords").first<{ total: number }>();
+    expect(keywords?.total).toBe(3);
+
+    // Idempotent: re-running changes nothing.
+    await runBackfill();
+    const settingsAgain = await db.prepare("SELECT COUNT(*) AS total FROM gv_filter_settings").first<{ total: number }>();
+    expect(settingsAgain?.total).toBe(1);
+    const keywordsAgain = await db.prepare("SELECT COUNT(*) AS total FROM gv_keywords").first<{ total: number }>();
+    expect(keywordsAgain?.total).toBe(3);
   });
 });
 

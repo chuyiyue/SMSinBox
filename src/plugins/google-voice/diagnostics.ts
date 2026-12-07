@@ -1,18 +1,23 @@
-// Anonymous diagnostics: reasons and counts only, never bodies, senders,
-// subjects or MIME. Aggregated per address per day, retained 30 days (§GV §11).
+// Anonymous passive diagnostics (v5 §6): reasons and counts only, never
+// bodies, senders, subjects or MIME. Aggregated per address per day,
+// retained 7 days. The visible states derive from these counts plus the
+// address rows — the absence of mail never means "offline" or "route broken".
 import { errorText, logError } from "../../log";
 
 export type DiagnosticReason =
   | "valid_sms"
+  | "duplicate"
+  | "keyword_filtered"
   | "gmail_confirmation"
   | "irrelevant"
   | "auth_failed"
+  | "unverified_stored"
   | "unparsed"
-  | "duplicate"
   | "rate_limited"
-  | "unsupported";
+  | "unsupported"
+  | "too_large";
 
-export const DIAGNOSTIC_RETENTION_DAYS = 30;
+export const DIAGNOSTIC_RETENTION_DAYS = 7;
 
 export async function bumpDiagnostic(
   db: D1Database,

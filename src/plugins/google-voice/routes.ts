@@ -1,55 +1,54 @@
+// Google Voice plugin routes (v5 §2/§8). Addresses are independent and
+// equal: no wizard, no challenge codes, no primary/alias, no verification
+// gate. Every mutation keeps the core admin auth/CSRF/sensitive-session
+// machinery and uses a revision for optimistic concurrency (409 on conflict).
+//
+// The v4 wizard/verification endpoints are gone; short-lived 410 compat
+// stubs answer old clients so they can never force a verification again.
 import { json, readLimitedBytes } from "../../http";
 import { errorText, logError } from "../../log";
-import { findOwnedDevice } from "../../db";
 import type { PluginContext, RouteDefinition } from "../core/types";
 import { manifest } from "./manifest";
 import {
-  AccountError,
-  archiveAccount,
-  createAccount,
-  findAccount,
-  listAccountSummaries,
-  rotateAccountAddress,
-  updateAccountRow,
-  validateVoiceNumber,
-  type AccountState,
-} from "./accounts";
-import { CheckError, parseUserConfirmation, readChecks, recordCheck } from "./checks";
-import {
   AddressBookError,
+  AddressConflictError,
   addDomain,
   createAddress,
   deleteDomain,
-  listAddressesForDevice,
+  editAddress,
   listDomains,
-  normalizeDomainMode,
-  revokeAddress,
   setDomainEnabled,
-  setDomainOptions,
-  setPrimaryAddress,
+  softDeleteAddress,
 } from "./address-book";
-import { readDiagnostics } from "./diagnostics";
-import { createSession, deriveSetupStatus, findSession } from "./setup";
-import { consumeVerification, listVerifications } from "./verification";
-import { createVirtualDevice, listVirtualDevices, ownedVirtualDevice, validateVirtualDeviceName, VirtualDeviceError, GV_PLATFORM } from "./virtual-device";
+import { DIAGNOSTIC_RETENTION_DAYS, readDiagnostics } from "./diagnostics";
+import {
+  expandKeywordsInBackground,
+  generateAiExpansions,
+  KeywordError,
+  listExpansions,
+  listKeywords,
+  matchSmsKeywords,
+  parseKeywordTexts,
+  readFilterSettings,
+  saveAiExpansions,
+  saveKeywordSet,
+  syncDictionaryExpansions,
+  writeFilterSettings,
+  type FilterMode,
+} from "./keywords";
+import { deleteConfirmation, listConfirmations } from "./confirmations";
 import { routeParams } from "../core/router";
 
 export { manifest };
 
 export function isReady(_ctx: PluginContext): Promise<boolean> {
-  // Ready once the tables exist; domains/addresses are per-device and a device
-  // without an address simply gets no mail. There is no unsafe default to set.
+  // Ready once the tables exist; an address without external routing simply
+  // gets no mail. There is no unsafe default and nothing to force-verify.
   return Promise.resolve(true);
 }
 
-function deviceIdFromRequest(request: Request): string {
-  return routeParams(request).deviceId ?? "";
-}
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
 async function readJson(request: Request): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }> {
-  const bytes = await readLimitedBytes(request, 8 * 1024);
+  const bytes = await readLimitedBytes(request, 32 * 1024);
   if (bytes === null) return { ok: false, response: json({ ok: false, error: "请求体过大" }, 413) };
   if (bytes.byteLength === 0) return { ok: false, response: json({ ok: false, error: "请求体为空" }, 400) };
   try {
@@ -63,277 +62,215 @@ async function readJson(request: Request): Promise<{ ok: true; value: Record<str
   }
 }
 
-async function ownDevice(ctx: PluginContext, userId: string, deviceId: string): Promise<boolean> {
-  if (!UUID_RE.test(deviceId)) return false;
-  return Boolean(await findOwnedDevice(ctx.env.DB, userId, deviceId));
+function addressErrorResponse(error: unknown): Response {
+  if (error instanceof AddressConflictError) {
+    return json({ ok: false, error: error.message, code: error.code }, 409);
+  }
+  if (error instanceof AddressBookError) {
+    return json({ ok: false, error: error.message, code: error.code }, 400);
+  }
+  logError({ message: "gv_route_failed", error: errorText(error) });
+  return json({ ok: false, error: "服务器错误" }, 500);
+}
+
+interface AddressView {
+  id: string;
+  name: string | null;
+  address: string;
+  domain: string;
+  domain_id: string;
+  enabled: boolean;
+  revision: number;
+  created_at: number;
+  updated_at: number;
+  last_received_at: number | null;
+  device_id: string;
+}
+
+async function addressViews(db: D1Database): Promise<AddressView[]> {
+  const rows = await db
+    .prepare(
+      `SELECT a.id, a.name, a.address, d.domain, a.domain_id, a.enabled, a.revision,
+              a.created_at, a.updated_at, a.last_received_at, a.device_id
+       FROM gv_device_addresses a JOIN gv_email_domains d ON d.id = a.domain_id
+       WHERE a.revoked_at IS NULL
+       ORDER BY a.created_at ASC`,
+    )
+    .all<{
+      id: string; name: string | null; address: string; domain: string; domain_id: string;
+      enabled: number; revision: number; created_at: number; updated_at: number;
+      last_received_at: number | null; device_id: string;
+    }>();
+  return rows.results.map((row) => ({
+    id: row.id,
+    name: row.name,
+    address: row.address,
+    domain: row.domain,
+    domain_id: row.domain_id,
+    enabled: row.enabled === 1,
+    revision: row.revision,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    last_received_at: row.last_received_at,
+    device_id: row.device_id,
+  }));
+}
+
+/** JSON view of an address row (booleans, not D1 integers). */
+function addressJson(address: Record<string, unknown>, domain: string): Record<string, unknown> {
+  return {
+    id: address.id,
+    name: address.name ?? null,
+    address: address.address,
+    domain,
+    domain_id: address.domain_id,
+    enabled: address.enabled === 1,
+    revision: address.revision,
+    created_at: address.created_at,
+    updated_at: address.updated_at,
+    last_received_at: address.last_received_at ?? null,
+    device_id: address.device_id,
+  };
+}
+
+async function settingsView(db: D1Database): Promise<Record<string, unknown>> {
+  const settings = await readFilterSettings(db);
+  const keywords = await listKeywords(db);
+  const expansions = await listExpansions(db);
+  return {
+    settings: {
+      mode: settings.mode,
+      smart_enabled: settings.smartEnabled,
+      compat_accept_unverified: settings.compatAcceptUnverified,
+      revision: settings.revision,
+      rules_version: settings.rulesVersion,
+      updated_at: settings.updatedAt,
+    },
+    keywords: keywords.map((keyword) => ({
+      id: keyword.id,
+      text: keyword.text,
+      enabled: keyword.enabled === 1,
+      expansions: expansions
+        .filter((row) => row.keyword_id === keyword.id)
+        .map((row) => ({
+          term: row.term,
+          origin: row.origin,
+          enabled: row.enabled === 1,
+          generated_at: row.generated_at,
+        })),
+    })),
+  };
 }
 
 export const routes: readonly RouteDefinition[] = [
-  // ── Virtual devices (GV §4) ─────────────────────────────────────────────
+  // ── Addresses (v5 §2) ───────────────────────────────────────────────────
   {
-    path: "/devices",
+    path: "/addresses",
     method: "GET",
     auth: "admin",
-    handler: async ({ plugin, user }) => {
-      if (!user) return json({ ok: false, error: "未登录" }, 401);
-      const devices = await listVirtualDevices(plugin.env.DB, user.id);
-      return json({ ok: true, devices });
+    handler: async ({ plugin }) => {
+      const addresses = await addressViews(plugin.env.DB);
+      return json({ ok: true, addresses });
     },
   },
   {
-    path: "/devices",
+    path: "/addresses",
     method: "POST",
     auth: "admin-sensitive",
     handler: async ({ request, plugin, user }) => {
       if (!user) return json({ ok: false, error: "未登录" }, 401);
       const body = await readJson(request);
       if (!body.ok) return body.response;
+      const mode = body.value.mode === "custom" ? "custom" : "auto";
       try {
-        const device = await createVirtualDevice(plugin.env.DB, user.id, validateVirtualDeviceName(body.value.name), Date.now());
-        return json({ ok: true, device });
-      } catch (error) {
-        if (error instanceof VirtualDeviceError) return json({ ok: false, error: error.message }, 400);
-        logError({ message: "gv_virtual_device_failed", error: errorText(error) });
-        return json({ ok: false, error: "服务器错误" }, 500);
-      }
-    },
-  },
-
-  // ── Access accounts (02 v4 §2/§9) ────────────────────────────────────────
-  {
-    path: "/accounts",
-    method: "GET",
-    auth: "admin",
-    handler: async ({ plugin, user }) => {
-      if (!user) return json({ ok: false, error: "未登录" }, 401);
-      const accounts = await listAccountSummaries(plugin.env.DB);
-      const withChecks = await Promise.all(accounts.map(async (account) => ({
-        ...account,
-        checks: await readChecks(plugin.env.DB, account.id),
-      })));
-      return json({ ok: true, accounts: withChecks });
-    },
-  },
-  {
-    path: "/accounts",
-    method: "POST",
-    auth: "admin-sensitive",
-    handler: async ({ request, plugin, user }) => {
-      if (!user) return json({ ok: false, error: "未登录" }, 401);
-      const body = await readJson(request);
-      if (!body.ok) return body.response;
-      try {
-        const account = await createAccount(plugin.env.DB, user.id, {
+        const address = await createAddress(plugin.env.DB, {
+          userId: user.id,
+          domainId: String(body.value.domain_id ?? ""),
+          mode,
+          localPart: typeof body.value.local_part === "string" ? body.value.local_part : undefined,
           name: body.value.name,
-          voiceNumber: body.value.voice_number,
-        }, Date.now());
-        return json({ ok: true, account });
+          now: Date.now(),
+        });
+        const domain = (await listDomains(plugin.env.DB)).find((row) => row.id === address.domain_id);
+        return json({ ok: true, address: addressJson(address as unknown as Record<string, unknown>, domain?.domain ?? "") });
       } catch (error) {
-        if (error instanceof AccountError) return json({ ok: false, error: error.message }, 400);
-        logError({ message: "gv_account_create_failed", error: errorText(error) });
-        return json({ ok: false, error: "服务器错误" }, 500);
+        return addressErrorResponse(error);
       }
     },
   },
   {
-    path: "/accounts/:accountId",
+    path: "/addresses/:addressId",
     method: "PATCH",
     auth: "admin-sensitive",
-    handler: async ({ request, plugin, user }) => {
-      if (!user) return json({ ok: false, error: "未登录" }, 401);
-      const accountId = routeParams(request).accountId ?? "";
-      if (!UUID_RE.test(accountId)) return json({ ok: false, error: "账户不存在" }, 404);
-      const existing = await findAccount(plugin.env.DB, accountId);
-      if (!existing || !(await ownDevice(plugin, user.id, existing.device_id))) {
-        return json({ ok: false, error: "账户不存在" }, 404);
-      }
+    handler: async ({ request, plugin }) => {
+      const addressId = routeParams(request).addressId ?? "";
       const body = await readJson(request);
       if (!body.ok) return body.response;
-      const patch: { name?: string; voiceNumber?: string | null; state?: AccountState } = {};
-      if (body.value.name !== undefined) {
-        try {
-          patch.name = validateVirtualDeviceName(body.value.name);
-        } catch (error) {
-          if (error instanceof VirtualDeviceError) return json({ ok: false, error: error.message }, 400);
-          throw error;
-        }
+      const revision = body.value.revision;
+      if (typeof revision !== "number" || !Number.isSafeInteger(revision)) {
+        return json({ ok: false, error: "缺少 revision" }, 400);
       }
-      if (body.value.voice_number !== undefined) {
-        try {
-          patch.voiceNumber = validateVoiceNumber(body.value.voice_number);
-        } catch (error) {
-          if (error instanceof AccountError) return json({ ok: false, error: error.message }, 400);
-          throw error;
-        }
-      }
-      if (body.value.state !== undefined) patch.state = String(body.value.state) as AccountState;
-      if (patch.name === undefined && patch.voiceNumber === undefined && patch.state === undefined) {
-        return json({ ok: false, error: "没有要更新的内容" }, 400);
-      }
+      const patch: {
+        addressId: string;
+        expectedRevision: number;
+        name?: unknown;
+        localPart?: string;
+        domainId?: string;
+        enabled?: boolean;
+        now: number;
+      } = { addressId, expectedRevision: revision, now: Date.now() };
+      if (body.value.name !== undefined) patch.name = body.value.name;
+      if (typeof body.value.local_part === "string") patch.localPart = body.value.local_part;
+      if (typeof body.value.domain_id === "string") patch.domainId = body.value.domain_id;
+      if (typeof body.value.enabled === "boolean") patch.enabled = body.value.enabled;
       try {
-        const account = await updateAccountRow(plugin.env.DB, accountId, patch, Date.now());
-        if (!account) return json({ ok: false, error: "账户不存在" }, 404);
-        if (patch.name !== undefined) {
-          await plugin.env.DB.prepare("UPDATE devices SET name = ? WHERE id = ?").bind(patch.name, account.device_id).run();
-        }
-        return json({ ok: true, account });
+        const address = await editAddress(plugin.env.DB, patch);
+        if (!address) return json({ ok: false, error: "地址不存在" }, 404);
+        const domain = (await listDomains(plugin.env.DB)).find((row) => row.id === address.domain_id);
+        return json({ ok: true, address: addressJson(address as unknown as Record<string, unknown>, domain?.domain ?? "") });
       } catch (error) {
-        if (error instanceof AccountError) return json({ ok: false, error: error.message }, 400);
-        logError({ message: "gv_account_update_failed", error: errorText(error) });
-        return json({ ok: false, error: "服务器错误" }, 500);
+        return addressErrorResponse(error);
       }
     },
   },
   {
-    path: "/accounts/:accountId/rotate",
-    method: "POST",
+    path: "/addresses/:addressId",
+    method: "DELETE",
     auth: "admin-sensitive",
-    handler: async ({ request, plugin, user }) => {
-      if (!user) return json({ ok: false, error: "未登录" }, 401);
-      const accountId = routeParams(request).accountId ?? "";
-      const body = await readJson(request);
-      if (!body.ok) return body.response;
-      const account = await findAccount(plugin.env.DB, accountId);
-      if (!account || !(await ownDevice(plugin, user.id, account.device_id))) {
-        return json({ ok: false, error: "账户不存在" }, 404);
-      }
-      try {
-        const rotated = await rotateAccountAddress(plugin, account, String(body.value.domain_id ?? ""));
-        return json({ ok: true, ...rotated });
-      } catch (error) {
-        if (error instanceof AccountError || error instanceof AddressBookError) {
-          return json({ ok: false, error: error.message }, 400);
-        }
-        logError({ message: "gv_rotate_failed", error: errorText(error) });
-        return json({ ok: false, error: "服务器错误" }, 500);
-      }
-    },
-  },
-  {
-    path: "/accounts/:accountId/archive",
-    method: "POST",
-    auth: "admin-sensitive",
-    handler: async ({ request, plugin, user }) => {
-      if (!user) return json({ ok: false, error: "未登录" }, 401);
-      const accountId = routeParams(request).accountId ?? "";
-      const account = await findAccount(plugin.env.DB, accountId);
-      if (!account || !(await ownDevice(plugin, user.id, account.device_id))) {
-        return json({ ok: false, error: "账户不存在" }, 404);
-      }
-      await archiveAccount(plugin, account);
-      return json({ ok: true });
-    },
-  },
-  // A user confirmation is deliberately distinct from a received-message
-  // result (v4 §2/§6/§8): only pending/observed/untested can be set here.
-  {
-    path: "/accounts/:accountId/checks",
-    method: "POST",
-    auth: "admin-sensitive",
-    handler: async ({ request, plugin, user }) => {
-      if (!user) return json({ ok: false, error: "未登录" }, 401);
-      const accountId = routeParams(request).accountId ?? "";
-      const account = await findAccount(plugin.env.DB, accountId);
-      if (!account || !(await ownDevice(plugin, user.id, account.device_id))) {
-        return json({ ok: false, error: "账户不存在" }, 404);
-      }
-      const body = await readJson(request);
-      if (!body.ok) return body.response;
-      try {
-        const parsed = parseUserConfirmation(body.value);
-        await recordCheck(plugin.env.DB, { accountId, ...parsed, evidence: "user_confirmation" }, Date.now());
-        return json({ ok: true, checks: await readChecks(plugin.env.DB, accountId) });
-      } catch (error) {
-        if (error instanceof CheckError) return json({ ok: false, error: error.message }, 400);
-        logError({ message: "gv_check_record_failed", error: errorText(error) });
-        return json({ ok: false, error: "服务器错误" }, 500);
-      }
-    },
-  },
-  {
-    path: "/accounts/:accountId/checks",
-    method: "GET",
-    auth: "admin",
-    handler: async ({ request, plugin, user }) => {
-      if (!user) return json({ ok: false, error: "未登录" }, 401);
-      const accountId = routeParams(request).accountId ?? "";
-      const account = await findAccount(plugin.env.DB, accountId);
-      if (!account || !(await ownDevice(plugin, user.id, account.device_id))) {
-        return json({ ok: false, error: "账户不存在" }, 404);
-      }
-      return json({ ok: true, account, checks: await readChecks(plugin.env.DB, accountId) });
-    },
-  },
-
-  // ── Isolated Gmail verification inbox (02 v4 §7) ─────────────────────────
-  {
-    path: "/verifications",
-    method: "GET",
-    auth: "admin",
-    handler: async ({ plugin, url, user }) => {
-      if (!user) return json({ ok: false, error: "未登录" }, 401);
-      const accountId = url.searchParams.get("account_id") ?? "";
-      if (accountId && !UUID_RE.test(accountId)) return json({ ok: false, error: "账户不存在" }, 404);
-      // Admin-only detail: the payload (code / validated Google link) decrypts
-      // here and is never written to a log (v4 §7).
-      return json({ ok: true, verifications: await listVerifications(plugin, accountId) });
-    },
-  },
-  {
-    path: "/verifications/:verificationId/consume",
-    method: "POST",
-    auth: "admin-sensitive",
-    handler: async ({ request, plugin, user }) => {
-      if (!user) return json({ ok: false, error: "未登录" }, 401);
-      const verificationId = routeParams(request).verificationId ?? "";
-      const row = await plugin.env.DB
-        .prepare("SELECT id, account_id, consumed_at FROM gv_verifications WHERE id = ?")
-        .bind(verificationId)
-        .first<{ id: string; account_id: string; consumed_at: number | null }>();
-      if (!row) return json({ ok: false, error: "验证记录不存在" }, 404);
-      const consumed = await consumeVerification(plugin.env.DB, verificationId, Date.now());
-      if (consumed) {
-        // The admin completed the confirmation in Gmail; record the dimension
-        // with received-message evidence (a real confirmation mail arrived).
-        await recordCheck(plugin.env.DB, {
-          accountId: row.account_id, checkType: "gmail_forward", status: "passed", evidence: "received_message",
-        }, Date.now()).catch(() => undefined);
-      }
+    handler: async ({ request, plugin }) => {
+      const addressId = routeParams(request).addressId ?? "";
+      // Soft delete (v5 §2.2): one confirmation client-side; history and the
+      // address reservation are preserved, only intake stops.
+      const ok = await softDeleteAddress(plugin.env.DB, addressId, Date.now());
+      if (!ok) return json({ ok: false, error: "地址不存在" }, 404);
       return json({ ok: true });
     },
   },
 
-  // ── Domains ─────────────────────────────────────────────────────────────
+  // ── Domains (v5 §2/§3) ──────────────────────────────────────────────────
   {
     path: "/domains",
     method: "GET",
     auth: "admin",
     handler: async ({ plugin }) => {
       const domains = await listDomains(plugin.env.DB);
-      const now = Date.now();
-      // §3: per-domain status is derived from evidence (bindings, probes,
-      // recent auth failures), never from a single successful receive.
-      const enriched = await Promise.all(domains.map(async (domain) => {
-        const bound = await plugin.env.DB
-          .prepare("SELECT COUNT(*) AS total FROM gv_device_addresses WHERE domain_id = ? AND revoked_at IS NULL")
-          .bind(domain.id)
-          .first<{ total: number }>();
-        const recentAuthFailures = await plugin.env.DB
-          .prepare(
-            `SELECT COALESCE(SUM(count), 0) AS total FROM gv_diagnostic_daily
-             WHERE reason = 'auth_failed' AND day >= ?`,
-          )
-          .bind(new Date(now - 24 * 60 * 60 * 1000).toISOString().slice(0, 10))
-          .first<{ total: number }>();
-        let status: string;
-        if (domain.enabled !== 1) status = "停用";
-        else if ((recentAuthFailures?.total ?? 0) > 0) status = "异常";
-        else if (domain.last_probe_at !== null && now - domain.last_probe_at < 7 * 24 * 60 * 60 * 1000) status = "已测试";
-        else if ((bound?.total ?? 0) > 0) status = "待测试";
-        else status = "待配置";
-        return { ...domain, bound_addresses: bound?.total ?? 0, status };
-      }));
-      return json({ ok: true, domains: enriched });
+      const counts = await plugin.env.DB
+        .prepare("SELECT domain_id, COUNT(*) AS total FROM gv_device_addresses WHERE revoked_at IS NULL GROUP BY domain_id")
+        .all<{ domain_id: string; total: number }>();
+      const byDomain = new Map(counts.results.map((row) => [row.domain_id, Number(row.total)]));
+      return json({
+        ok: true,
+        domains: domains.map((domain) => ({
+          id: domain.id,
+          domain: domain.domain,
+          enabled: domain.enabled === 1,
+          mode: domain.mode,
+          is_default: domain.is_default === 1,
+          created_at: domain.created_at,
+          updated_at: domain.updated_at,
+          bound_addresses: byDomain.get(domain.id) ?? 0,
+        })),
+      });
     },
   },
   {
@@ -344,16 +281,10 @@ export const routes: readonly RouteDefinition[] = [
       const body = await readJson(request);
       if (!body.ok) return body.response;
       try {
-        const domain = await addDomain(plugin.env.DB, String(body.value.domain ?? ""), Date.now(), {
-          mode: normalizeDomainMode(body.value.mode),
-          zoneId: typeof body.value.zone_id === "string" ? body.value.zone_id : null,
-          isDefault: body.value.is_default === true,
-        });
+        const domain = await addDomain(plugin.env.DB, String(body.value.domain ?? ""), Date.now());
         return json({ ok: true, domain });
       } catch (error) {
-        if (error instanceof AddressBookError) return json({ ok: false, error: error.message }, 400);
-        logError({ message: "gv_domain_add_failed", error: errorText(error) });
-        return json({ ok: false, error: "服务器错误" }, 500);
+        return addressErrorResponse(error);
       }
     },
   },
@@ -363,204 +294,228 @@ export const routes: readonly RouteDefinition[] = [
     auth: "admin-sensitive",
     handler: async ({ request, plugin }) => {
       const domainId = routeParams(request).domainId ?? "";
+      const body = await readJson(request);
+      if (!body.ok) return body.response;
+      if (typeof body.value.enabled !== "boolean") {
+        return json({ ok: false, error: "没有要更新的内容" }, 400);
+      }
+      const updated = await setDomainEnabled(plugin.env.DB, domainId, body.value.enabled, Date.now());
+      if (!updated) return json({ ok: false, error: "域名不存在" }, 404);
+      return json({ ok: true });
+    },
+  },
+  {
+    path: "/domains/:domainId",
+    method: "DELETE",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin }) => {
+      const domainId = routeParams(request).domainId ?? "";
+      const result = await deleteDomain(plugin.env.DB, domainId);
+      if (!result.ok) {
+        return json({ ok: false, error: `仍有 ${result.bound} 个地址绑定该域名，请先修改或删除地址`, code: "DOMAIN_IN_USE" }, 409);
+      }
+      return json({ ok: true });
+    },
+  },
+
+  // ── Filter settings and keywords (v5 §4/§5) ──────────────────────────────
+  {
+    path: "/settings",
+    method: "GET",
+    auth: "admin",
+    handler: async ({ plugin }) => json({ ok: true, ...(await settingsView(plugin.env.DB)) }),
+  },
+  {
+    path: "/settings",
+    method: "PUT",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin, ctx }) => {
       const body = await readJson(request);
       if (!body.ok) return body.response;
       const value = body.value;
-      if (typeof value.enabled === "boolean") {
-        const updated = await setDomainEnabled(plugin.env.DB, domainId, value.enabled, Date.now());
-        if (!updated) return json({ ok: false, error: "域名不存在" }, 404);
+      const revision = value.revision;
+      if (typeof revision !== "number" || !Number.isSafeInteger(revision)) {
+        return json({ ok: false, error: "缺少 revision" }, 400);
       }
-      const wantsOptions = value.mode !== undefined || value.zone_id !== undefined ||
-        value.is_default !== undefined || value.dns_checked_at !== undefined;
-      if (wantsOptions) {
-        const dnsCheckedAt = typeof value.dns_checked_at === "number" && Number.isSafeInteger(value.dns_checked_at)
-          ? value.dns_checked_at
-          : undefined;
-        const updated = await setDomainOptions(plugin.env.DB, domainId, {
-          mode: value.mode !== undefined ? normalizeDomainMode(value.mode) : undefined,
-          zoneId: value.zone_id === null || typeof value.zone_id === "string" ? value.zone_id : undefined,
-          isDefault: value.is_default === undefined ? undefined : value.is_default === true,
-          dnsCheckedAt,
-        }, Date.now());
-        if (!updated) return json({ ok: false, error: "域名不存在" }, 404);
+      const current = await readFilterSettings(plugin.env.DB);
+      if (current.revision !== revision) {
+        return json({ ok: false, error: "设置已被更新，请刷新后重试", code: "REVISION_CONFLICT" }, 409);
       }
-      if (typeof value.enabled !== "boolean" && !wantsOptions) {
-        return json({ ok: false, error: "没有要更新的内容" }, 400);
+      const wantsMode = value.mode === "all" || value.mode === "allowlist" ? (value.mode as FilterMode) : undefined;
+      const effectiveMode = wantsMode ?? current.mode;
+      const hasKeywords = Array.isArray(value.keywords);
+      let parsedKeywords: string[] | null = null;
+      if (hasKeywords) {
+        try {
+          parsedKeywords = parseKeywordTexts(value.keywords as readonly unknown[]);
+        } catch (error) {
+          if (error instanceof KeywordError) return json({ ok: false, error: error.message }, 400);
+          throw error;
+        }
+        if (effectiveMode === "allowlist" && parsedKeywords.length === 0) {
+          return json({ ok: false, error: "关键词白名单至少需要一个有效关键词，请先切换回全部短信", code: "EMPTY_ALLOWLIST" }, 400);
+        }
       }
+      if (hasKeywords) {
+        try {
+          await saveKeywordSet(plugin.env.DB, value.keywords as readonly unknown[], Date.now());
+        } catch (error) {
+          if (error instanceof KeywordError) return json({ ok: false, error: error.message }, 400);
+          throw error;
+        }
+      }
+      const wantsSettings = wantsMode !== undefined ||
+        typeof value.smart_enabled === "boolean" ||
+        typeof value.compat_accept_unverified === "boolean";
+      if (wantsSettings) {
+        try {
+          const updated = await writeFilterSettings(plugin.env.DB, {
+            expectedRevision: revision,
+            mode: wantsMode,
+            smartEnabled: typeof value.smart_enabled === "boolean" ? value.smart_enabled : undefined,
+            compatAcceptUnverified: typeof value.compat_accept_unverified === "boolean" ? value.compat_accept_unverified : undefined,
+            now: Date.now(),
+          });
+          if (!updated) {
+            return json({ ok: false, error: "设置已被更新，请刷新后重试", code: "REVISION_CONFLICT" }, 409);
+          }
+        } catch (error) {
+          if (error instanceof KeywordError) return json({ ok: false, error: error.message }, 400);
+          throw error;
+        }
+      }
+      // AI expansion is asynchronous (v5 §5.2): literal + dictionary rules are
+      // already live; a failure here never blocks or relaxes anything.
+      if (hasKeywords) {
+        ctx.waitUntil(expandKeywordsInBackground(plugin.env, plugin.env.DB, Date.now()).catch((error) => {
+          logError({ message: "gv_keyword_expansion_failed", error: errorText(error) });
+        }));
+      }
+      return json({ ok: true, ...(await settingsView(plugin.env.DB)) });
+    },
+  },
+  {
+    path: "/filter/preview",
+    method: "POST",
+    auth: "admin",
+    handler: async ({ request, plugin }) => {
+      const body = await readJson(request);
+      if (!body.ok) return body.response;
+      const text = body.value.text;
+      if (typeof text !== "string" || text.length === 0) {
+        return json({ ok: false, error: "请输入要预览的文本" }, 400);
+      }
+      if (text.length > 16 * 1024) {
+        return json({ ok: false, error: "文本过长" }, 400);
+      }
+      const settings = await readFilterSettings(plugin.env.DB);
+      const match = await matchSmsKeywords(plugin.env.DB, text, settings);
+      return json({
+        ok: true,
+        mode: settings.mode,
+        smart_enabled: settings.smartEnabled,
+        matched: match.matched,
+        matched_keyword: match.keyword,
+        matched_term: match.term,
+      });
+    },
+  },
+  {
+    path: "/keywords/:keywordId/expansions",
+    method: "DELETE",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin, url }) => {
+      const keywordId = routeParams(request).keywordId ?? "";
+      const term = url.searchParams.get("term") ?? "";
+      if (!term) return json({ ok: false, error: "缺少扩展词" }, 400);
+      const result = await plugin.env.DB
+        .prepare("UPDATE gv_keyword_expansions SET enabled = 0 WHERE keyword_id = ? AND normalized = ?")
+        .bind(keywordId, term)
+        .run();
+      if (!result.meta.changes) return json({ ok: false, error: "扩展词不存在" }, 404);
       return json({ ok: true });
     },
   },
   {
-    path: "/domains/:domainId",
+    path: "/keywords/:keywordId/expand",
+    method: "POST",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin, ctx }) => {
+      const keywordId = routeParams(request).keywordId ?? "";
+      const keyword = (await listKeywords(plugin.env.DB)).find((row) => row.id === keywordId);
+      if (!keyword) return json({ ok: false, error: "关键词不存在" }, 404);
+      await syncDictionaryExpansions(plugin.env.DB, keyword, Date.now()).catch(() => undefined);
+      ctx.waitUntil((async () => {
+        const terms = await generateAiExpansions(plugin.env, keyword.text);
+        if (terms && terms.length > 0) {
+          await saveAiExpansions(plugin.env.DB, keyword, terms, Date.now()).catch(() => undefined);
+        }
+      })());
+      return json({ ok: true, queued: true });
+    },
+  },
+
+  // ── Forward confirmations (v5 §3) ────────────────────────────────────────
+  {
+    path: "/forward-confirmations",
+    method: "GET",
+    auth: "admin",
+    handler: async ({ plugin, url }) => {
+      const addressId = url.searchParams.get("address_id") ?? "";
+      const confirmations = await listConfirmations(plugin.env.DB, (stored) => plugin.openSecret(stored), addressId);
+      return json({ ok: true, confirmations });
+    },
+  },
+  {
+    path: "/forward-confirmations/:confirmationId",
     method: "DELETE",
     auth: "admin-sensitive",
     handler: async ({ request, plugin }) => {
-      const domainId = routeParams(request).domainId ?? "";
-      const result = await deleteDomain(plugin.env.DB, domainId, Date.now());
-      if (!result.ok) {
-        return json({ ok: false, error: `仍有 ${result.bound} 个地址绑定该域名，请先迁移`, code: "DOMAIN_IN_USE" }, 409);
-      }
+      const confirmationId = routeParams(request).confirmationId ?? "";
+      const ok = await deleteConfirmation(plugin.env.DB, confirmationId);
+      if (!ok) return json({ ok: false, error: "确认记录不存在" }, 404);
       return json({ ok: true });
     },
   },
 
-  // ── Addresses ───────────────────────────────────────────────────────────
+  // ── Passive diagnostics (v5 §6) ─────────────────────────────────────────
   {
-    path: "/devices/:deviceId/addresses",
+    path: "/diagnostics",
     method: "GET",
     auth: "admin",
-    handler: async ({ request, plugin, user }) => {
-      const deviceId = deviceIdFromRequest(request);
-      if (!user || !(await ownDevice(plugin, user.id, deviceId))) return json({ ok: false, error: "设备不存在" }, 404);
-      const addresses = await listAddressesForDevice(plugin.env.DB, deviceId);
-      return json({ ok: true, addresses });
-    },
-  },
-  {
-    path: "/devices/:deviceId/addresses",
-    method: "POST",
-    auth: "admin-sensitive",
-    handler: async ({ request, plugin, user }) => {
-      const deviceId = deviceIdFromRequest(request);
-      if (!user || !(await ownDevice(plugin, user.id, deviceId))) return json({ ok: false, error: "设备不存在" }, 404);
-      const body = await readJson(request);
-      if (!body.ok) return body.response;
-      const mode = body.value.mode === "custom" ? "custom" : "random";
-      try {
-        const address = await createAddress(plugin.env.DB, {
-          deviceId,
-          domainId: String(body.value.domain_id ?? ""),
-          mode,
-          localPart: typeof body.value.local_part === "string" ? body.value.local_part : undefined,
-          isPrimary: typeof body.value.is_primary === "boolean" ? body.value.is_primary : undefined,
-          now: Date.now(),
+    handler: async ({ plugin }) => {
+      const db = plugin.env.DB;
+      const addresses = await addressViews(db);
+      const perAddress = [];
+      for (const address of addresses) {
+        const summary = await readDiagnostics(db, address.id);
+        perAddress.push({
+          address_id: address.id,
+          address: address.address,
+          enabled: address.enabled,
+          last_received_at: address.last_received_at,
+          status: addressStatus(address, summary),
+          counts: summary.counts,
         });
-        return json({ ok: true, address });
-      } catch (error) {
-        if (error instanceof AddressBookError) return json({ ok: false, error: error.message }, 400);
-        logError({ message: "gv_address_create_failed", error: errorText(error) });
-        return json({ ok: false, error: "服务器错误" }, 500);
       }
-    },
-  },
-  {
-    path: "/devices/:deviceId/addresses/:addressId",
-    method: "PATCH",
-    auth: "admin-sensitive",
-    handler: async ({ request, plugin, user }) => {
-      const deviceId = deviceIdFromRequest(request);
-      const addressId = routeParams(request).addressId ?? "";
-      if (!user || !(await ownDevice(plugin, user.id, deviceId))) return json({ ok: false, error: "设备不存在" }, 404);
-      const body = await readJson(request);
-      if (!body.ok) return body.response;
-      if (body.value.is_primary === true) {
-        const ok = await setPrimaryAddress(plugin.env.DB, deviceId, addressId, Date.now());
-        if (!ok) return json({ ok: false, error: "地址不存在" }, 404);
-        return json({ ok: true, is_primary: true });
-      }
-      return json({ ok: false, error: "没有要更新的内容" }, 400);
-    },
-  },
-  {
-    path: "/devices/:deviceId/addresses/:addressId",
-    method: "DELETE",
-    auth: "admin-sensitive",
-    handler: async ({ request, plugin, user }) => {
-      const deviceId = deviceIdFromRequest(request);
-      const addressId = routeParams(request).addressId ?? "";
-      if (!user || !(await ownDevice(plugin, user.id, deviceId))) return json({ ok: false, error: "设备不存在" }, 404);
-      // Revoke reserves a tombstone: the address is never handed out again.
-      const ok = await revokeAddress(plugin.env.DB, deviceId, addressId, Date.now());
-      if (!ok) return json({ ok: false, error: "地址不存在" }, 404);
-      return json({ ok: true });
-    },
-  },
-
-  // ── Setup / diagnostics ─────────────────────────────────────────────────
-  {
-    path: "/devices/:deviceId/setup",
-    method: "POST",
-    auth: "admin-sensitive",
-    handler: async ({ request, plugin, user }) => {
-      const deviceId = deviceIdFromRequest(request);
-      if (!user || !(await ownDevice(plugin, user.id, deviceId))) return json({ ok: false, error: "设备不存在" }, 404);
-      const body = await readJson(request);
-      if (!body.ok) return body.response;
-      const purpose = body.value.purpose;
-      if (purpose !== "routing" && purpose !== "sms_test" && purpose !== "negative_test") {
-        return json({ ok: false, error: "目的无效" }, 400);
-      }
-      const addressId = String(body.value.address_id ?? "");
-      const addresses = await listAddressesForDevice(plugin.env.DB, deviceId);
-      if (!addresses.some((row) => row.id === addressId)) return json({ ok: false, error: "地址不存在" }, 404);
-      const created = await createSession(plugin.env.DB, {
-        deviceId,
-        addressId,
-        purpose,
-        ttlMinutes: 15,
-        now: Date.now(),
-      });
-      return json({ ok: true, session: { id: created.session.id, purpose, expires_at: created.session.expires_at }, challenge: created.challenge });
-    },
-  },
-  {
-    path: "/devices/:deviceId/setup/:sessionId",
-    method: "GET",
-    auth: "admin",
-    handler: async ({ request, plugin, user }) => {
-      const deviceId = deviceIdFromRequest(request);
-      const sessionId = routeParams(request).sessionId ?? "";
-      if (!user || !(await ownDevice(plugin, user.id, deviceId))) return json({ ok: false, error: "设备不存在" }, 404);
-      const session = await findSession(plugin.env.DB, deviceId, sessionId);
-      if (!session) return json({ ok: false, error: "会话不存在" }, 404);
-      // Never expose the raw confirmation payload in a cacheable/list response;
-      // the admin confirmation step is a separate sensitive route.
-      const confirmation = session.encrypted_confirmation
-        ? await plugin.openSecret(session.encrypted_confirmation)
-        : null;
-      return json({
-        ok: true,
-        session: {
-          id: session.id,
-          purpose: session.purpose,
-          expires_at: session.expires_at,
-          consumed_at: session.consumed_at,
-        },
-        confirmation: confirmation ? JSON.parse(confirmation) : null,
-      });
-    },
-  },
-  {
-    path: "/devices/:deviceId/diagnostics",
-    method: "GET",
-    auth: "admin",
-    handler: async ({ request, plugin, user }) => {
-      const deviceId = deviceIdFromRequest(request);
-      if (!user || !(await ownDevice(plugin, user.id, deviceId))) return json({ ok: false, error: "设备不存在" }, 404);
-      const addresses = await listAddressesForDevice(plugin.env.DB, deviceId);
-      const diagnostics = await Promise.all(addresses.map((address) => readDiagnostics(plugin.env.DB, address.id)));
-      // §5.2 evidence-based status model, derived per device.
-      const setupStatus = await deriveSetupStatus(plugin.env.DB, deviceId, Date.now());
-      const isVirtual = Boolean(await ownedVirtualDevice(plugin.env.DB, user.id, deviceId));
-      // v4 §9/§10: per-dimension checks plus the quarantine trail (reason,
-      // time and digest only — the quarantined content is long gone).
-      const checks = await readChecks(plugin.env.DB, deviceId);
-      const events = await plugin.env.DB
+      const day = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const daily = await db
+        .prepare("SELECT reason, SUM(count) AS total FROM gv_diagnostic_daily WHERE day >= ? GROUP BY reason")
+        .bind(day)
+        .all<{ reason: string; total: number }>();
+      const counts24h: Record<string, number> = {};
+      for (const row of daily.results) counts24h[row.reason] = Number(row.total ?? 0);
+      const events = await db
         .prepare(
-          `SELECT state, reason, error_code, created_at FROM gv_ingest_events
-           WHERE account_id = ? ORDER BY created_at DESC LIMIT 20`,
+          "SELECT state, reason, address_id, created_at FROM gv_ingest_events ORDER BY created_at DESC LIMIT 20",
         )
-        .bind(deviceId)
         .all();
       return json({
         ok: true,
-        addresses,
-        diagnostics,
-        setup_status: setupStatus,
-        checks,
-        ingest_events: events.results,
-        virtual: isVirtual,
-        platform: isVirtual ? GV_PLATFORM : null,
+        retention_days: DIAGNOSTIC_RETENTION_DAYS,
+        addresses: perAddress,
+        counts_24h: counts24h,
+        events: events.results,
       });
     },
   },
@@ -569,35 +524,75 @@ export const routes: readonly RouteDefinition[] = [
     method: "GET",
     auth: "admin",
     handler: async ({ plugin }) => {
-      // v4 §2 header strip: enabled state comes from the plugin status; the
-      // rest is derived from evidence, never from a single successful receive.
-      const accounts = await plugin.env.DB
-        .prepare("SELECT COUNT(*) AS total FROM gv_accounts WHERE state != 'archived'")
-        .first<{ total: number }>();
-      const active = await plugin.env.DB
-        .prepare("SELECT COUNT(*) AS total FROM gv_accounts WHERE state = 'active'")
-        .first<{ total: number }>();
-      const last = await plugin.env.DB
-        .prepare("SELECT MAX(last_received_at) AS last FROM gv_device_addresses WHERE revoked_at IS NULL")
-        .first<{ last: number | null }>();
+      const db = plugin.env.DB;
+      const addresses = await addressViews(db);
+      const last = addresses.reduce(
+        (max, row) => (row.last_received_at && (!max || row.last_received_at > max) ? row.last_received_at : max),
+        null as number | null,
+      );
       const day = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-      const anomalies = await plugin.env.DB
-        .prepare("SELECT COALESCE(SUM(count), 0) AS total FROM gv_diagnostic_daily WHERE reason IN ('auth_failed', 'unparsed', 'unsupported') AND day >= ?")
+      const filtered = await db
+        .prepare("SELECT COALESCE(SUM(count), 0) AS total FROM gv_diagnostic_daily WHERE reason = 'keyword_filtered' AND day >= ?")
         .bind(day)
         .first<{ total: number }>();
-      const quarantined = await plugin.env.DB
-        .prepare("SELECT COUNT(*) AS total FROM gv_ingest_events WHERE state = 'quarantined' AND created_at >= ?")
-        .bind(Date.now() - 24 * 60 * 60 * 1000)
+      const anomalies = await db
+        .prepare(
+          "SELECT COALESCE(SUM(count), 0) AS total FROM gv_diagnostic_daily WHERE reason IN ('auth_failed', 'unparsed', 'unsupported', 'rate_limited', 'too_large') AND day >= ?",
+        )
+        .bind(day)
         .first<{ total: number }>();
       return json({
         ok: true,
-        accounts: accounts?.total ?? 0,
-        active_accounts: active?.total ?? 0,
-        last_received_at: last?.last ?? null,
-        anomalies_24h: (anomalies?.total ?? 0) + (quarantined?.total ?? 0),
+        addresses: addresses.length,
+        enabled_addresses: addresses.filter((row) => row.enabled).length,
+        last_received_at: last,
+        filtered_24h: filtered?.total ?? 0,
+        anomalies_24h: anomalies?.total ?? 0,
       });
     },
   },
+
+  // ── v4 compat stubs (v5 §10 step 6): short-lived, explicit, never forcing verification ──
+  ...legacyRoutes([
+    ["GET", "/accounts"],
+    ["POST", "/accounts"],
+    ["PATCH", "/accounts/:accountId"],
+    ["POST", "/accounts/:accountId/rotate"],
+    ["POST", "/accounts/:accountId/archive"],
+    ["GET", "/accounts/:accountId/checks"],
+    ["POST", "/accounts/:accountId/checks"],
+    ["GET", "/verifications"],
+    ["POST", "/verifications/:verificationId/consume"],
+    ["GET", "/devices"],
+    ["POST", "/devices"],
+    ["GET", "/devices/:deviceId/addresses"],
+    ["POST", "/devices/:deviceId/addresses"],
+    ["PATCH", "/devices/:deviceId/addresses/:addressId"],
+    ["DELETE", "/devices/:deviceId/addresses/:addressId"],
+    ["POST", "/devices/:deviceId/setup"],
+    ["GET", "/devices/:deviceId/setup/:sessionId"],
+    ["GET", "/devices/:deviceId/diagnostics"],
+  ] as const),
 ];
 
-export type { RouteDefinition };
+/** The visible per-address state (v5 §6); no mail never means "broken". */
+function addressStatus(
+  address: { enabled: boolean; last_received_at: number | null },
+  summary: { counts: Record<string, number> },
+): string {
+  if (!address.enabled) return "disabled";
+  if (address.last_received_at) return "enabled";
+  if ((summary.counts.valid_sms ?? 0) > 0 || (summary.counts.duplicate ?? 0) > 0) return "enabled";
+  if (Object.keys(summary.counts).length > 0) return "filtered";
+  return "no_mail";
+}
+
+function legacyRoutes(entries: ReadonlyArray<readonly [RouteDefinition["method"], string]>): RouteDefinition[] {
+  const message = "此接口属于已移除的 v4 向导流程，请升级客户端并使用新的地址与设置接口";
+  return entries.map(([method, path]) => ({
+    path,
+    method,
+    auth: method === "GET" ? ("admin" as const) : ("admin-sensitive" as const),
+    handler: async () => json({ ok: false, error: message, code: "GV_V4_REMOVED" }, 410),
+  }));
+}

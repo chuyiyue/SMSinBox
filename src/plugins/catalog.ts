@@ -22,14 +22,14 @@ export const PLUGIN_CATALOG = [
   {
     id: "google-voice",
     nameKey: "plugin.googleVoice",
-    version: "1.0.0",
+    version: "2.0.0",
     sdk: "^3.0.0",
     stability: "stable",
     entry: "../plugins/google-voice/index.ts",
     menu: { key: "google-voice", href: "/google-voice.html", icon: "icon-inbox" },
-    eventHandlers: ["email"],
+    eventHandlers: ["email", "scheduled"],
     permissions: ["plugin:google-voice:manage"],
-    migrations: ["0024_google_voice.sql"],
+    migrations: ["0024_google_voice.sql", "0029_google_voice_v5.sql"],
     sources: [{ id: "google-voice", iconKey: "icon-mail" }],
   },
   {
