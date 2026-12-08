@@ -27,18 +27,12 @@ const PANEL_FILES = [
   "public/plugin-panels-shared.js",
   "public/plugin-config-panels.js",
   "public/plugin-config-panels-gv.js",
-  "public/plugin-config-panels-gv-wizard.js",
   "public/plugin-config-panels-sms.js",
 ];
 
 // Dynamic t() families in the panels: every member must exist in both locales.
 const PANEL_DYNAMIC_KEYS = [
-  "gv.check.pending", "gv.check.observed",
-  "gv.wizard.routingStep1", "gv.wizard.routingStep2", "gv.wizard.routingStep3",
-  "gv.wizard.routingStep4", "gv.wizard.routingStep5",
-  "gv.wizard.noticeStep1", "gv.wizard.noticeStep2",
-  "gv.wizard.forwardStep1", "gv.wizard.forwardStep2",
-  "gv.wizard.forwardStep3", "gv.wizard.forwardStep4",
+  "gv.guide.step1", "gv.guide.step2", "gv.guide.step3", "gv.guide.noToken",
 ];
 
 describe("plugin config panels (plugins page)", () => {
@@ -60,7 +54,7 @@ describe("plugin config panels (plugins page)", () => {
         keys.add(match[1] ?? "");
       }
     }
-    expect(keys.size).toBeGreaterThan(150);
+    expect(keys.size).toBeGreaterThan(100);
     for (const key of keys) {
       expect(MESSAGES["zh-CN"][key], key).toBeTruthy();
       expect(MESSAGES.en[key], key).toBeTruthy();
@@ -89,7 +83,7 @@ describe("plugin config panels (plugins page)", () => {
       expect(sw, file).toContain(`"${file.slice("public".length)}"`);
     }
     // The precache list changed, so the cache version must have moved too.
-    expect(sw).toContain("smsinbox-shell-v3");
+    expect(sw).toContain("smsinbox-shell-v4");
   });
 });
 

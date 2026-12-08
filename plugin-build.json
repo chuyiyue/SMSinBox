@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "coreVersion": "0.2.7",
+  "coreVersion": "0.2.16",
   "selectedIds": [
     "google-voice",
     "sms-activation"
@@ -8,12 +8,12 @@
   "plugins": [
     {
       "id": "google-voice",
-      "version": "1.0.0"
+      "version": "2.0.0"
     },
     {
       "id": "sms-activation",
       "version": "1.0.0"
     }
   ],
-  "buildId": "291acf310fc55bd3"
+  "buildId": "ca92c16b65069393"
 }

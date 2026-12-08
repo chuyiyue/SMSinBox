@@ -45,7 +45,7 @@ plugin=all npm run build
 
 区分 `compiled`（编译包含）/ `enabled`（管理员意图）/ `visible`（导航显示）/ `ready`（配置健康）/ `draining`（存量收尾）。
 
-- 新安装插件**默认停用**；首次启用前展示配置向导。
+- 新安装插件**默认停用**；启用后直接进入配置面板，无强制向导或验证门槛
 - `plugin_settings(plugin_id PRIMARY KEY, enabled, visible, config_version, updated_at)`；配置更新使用版本条件写入。
 - 状态缺失默认停用，数据库故障拒绝新业务。重新部署**不覆盖**管理员选择。
 - 未构建插件在管理页只读显示“未包含，需重新部署”，不提供安装按钮。
@@ -91,13 +91,14 @@ node scripts/preflight-plugins.mjs   # 需要可访问生产 D1 时才有效
 
 ### Google Voice
 
-专属随机/自定义邮箱、多域名、Catch-all、Gmail 定向转发验证、正反向测试、来源认证、无关邮件拒绝。全部运行于主 Worker 的 `email` handler，无独立 Worker/RPC/独立 D1。邮件通过统一 ingest 写入核心短信。
+专属随机/自定义邮箱、多域名、Catch-all、全局接收关键词规则、来源认证、无关邮件拒绝（v5：无向导、无挑战码、无主邮箱、无验证状态机）。全部运行于主 Worker 的 `email` handler，无独立 Worker/RPC/独立 D1。邮件通过统一 ingest 写入核心短信。
 
-- 路由按 **envelope recipient** 精确匹配地址，不使用可伪造的 To/Cc 头。
-- 来源认证读取 raw 中**第一个** `Authentication-Results`，要求 `authserv-id` 为 `mx.cloudflare.net` 且 `dmarc=pass` 命中可信转发域；Gmail 转发证明的是**转发者**，不是原始 Voice 发件人。
-- 验证邮件与短信分离，确认链接**不会**被 Worker 自动访问。
-- 撤销地址保留墓碑，永不重新分配。
-- `POST /api/plugins/google-voice/devices` 创建 `platform=google-voice` 虚拟设备（无心跳、无可签发凭证，仅邮件路径经统一 ingest 写入）；诊断接口派生 §5.2 四维状态（routing / forwarding_confirmation / sms_test / 诊断）与域名状态（待配置/待测试/已测试/异常/停用）。
+- 路由按 **envelope recipient** 精确匹配地址，不使用可伪造的 To/Cc 头；地址保存即启用，外部路由只是指引不是门槛。
+- 来源认证读取 raw 中**第一个** `Authentication-Results`，要求 `authserv-id` 为 `mx.cloudflare.net` 且 `dmarc=pass` 命中可信转发域；Gmail 转发证明的是**转发者**，不是原始 Voice 发件人。证据不足默认拒收/隔离，只有管理员显式开启兼容策略才入库并标记未认证。
+- 接收模式默认全部短信；关键词白名单开启后正文命中任一关键词或其词典/AI 扩展才入库（OR 逻辑，空列表拒绝启用）。
+- Gmail 转发确认邮件与短信分离，短期加密保存，确认链接**不会**被 Worker 自动访问或渲染。
+- 删除/改址保留占用记录（墓碑），旧地址立即停收且永不重新分配；软删除保留历史短信。
+- 虚拟来源设备（`platform=google-voice`，无心跳、无可签发凭证）是适配层细节：新地址一址一设备，不作为管理对象暴露；诊断只保留原因码与聚合计数（7 天）。
 - 邮件限流分三档：按地址 20/分钟、按设备 60/分钟、全局 300/分钟。
 
 ### 临时短信

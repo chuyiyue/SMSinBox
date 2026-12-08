@@ -45,6 +45,7 @@ const EXPECTED_MIGRATIONS = [
   "0026_unified_inbox_sources.sql",
   "0027_inbox_source_preferences.sql",
   "0028_google_voice_v4.sql",
+  "0029_google_voice_v5.sql",
 ];
 const TABLES = [
   "api_tokens",
@@ -73,6 +74,9 @@ const TABLES = [
   "gv_ingest_events",
   "gv_setup_checks",
   "gv_setup_sessions",
+  "gv_filter_settings",
+  "gv_keywords",
+  "gv_keyword_expansions",
   "gv_verifications",
   "plugin_config",
   "plugin_settings",

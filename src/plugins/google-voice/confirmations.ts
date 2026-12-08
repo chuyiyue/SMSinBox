@@ -1,0 +1,115 @@
+// Short-lived Gmail forward confirmations (v5 §3). Gmail itself demands a
+// one-time confirmation before it will forward to a new address; when that
+// confirmation mail arrives, only the identified confirmation info (a code
+// and/or a strictly validated Google link) is stored — sealed with
+// CONTENT_KEY, admin-only, ~24 h retention. It never enters the SMS inbox,
+// never triggers notifications or AI, is never fetched, and no HTML is ever
+// rendered. A link is only surfaced when it provably points at Gmail's own
+// forward-settings surface; an unknown origin shows the code only.
+import { errorText, logError } from "../../log";
+
+export interface ConfirmationRow {
+  id: string;
+  address_id: string;
+  encrypted_payload: string;
+  source_state: string;
+  expires_at: number;
+  created_at: number;
+}
+
+export interface ConfirmationView {
+  id: string;
+  address_id: string;
+  source_state: string;
+  expires_at: number;
+  created_at: number;
+  code: string | null;
+  link: string | null;
+}
+
+export const CONFIRMATION_TTL_MS = 24 * 60 * 60 * 1000;
+
+export async function recordConfirmation(
+  db: D1Database,
+  input: { addressId: string; encrypted: string; trusted: boolean },
+  now: number,
+): Promise<void> {
+  // account_id is a v4 column kept for schema compatibility; it carries no
+  // meaning here.
+  await db
+    .prepare(
+      `INSERT INTO gv_verifications (id, account_id, address_id, encrypted_payload, source_state, expires_at, consumed_at, created_at)
+       VALUES (?, '', ?, ?, ?, ?, NULL, ?)`,
+    )
+    .bind(crypto.randomUUID(), input.addressId, input.encrypted, input.trusted ? "trusted" : "unverified_source", now + CONFIRMATION_TTL_MS, now)
+    .run();
+}
+
+export async function listConfirmations(
+  db: D1Database,
+  open: (stored: string) => Promise<string | null>,
+  addressId: string,
+): Promise<ConfirmationView[]> {
+  const rows = addressId
+    ? await db
+      .prepare("SELECT id, address_id, encrypted_payload, source_state, expires_at, created_at FROM gv_verifications WHERE address_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 50")
+      .bind(addressId, Date.now())
+      .all<ConfirmationRow>()
+    : await db
+      .prepare("SELECT id, address_id, encrypted_payload, source_state, expires_at, created_at FROM gv_verifications WHERE expires_at > ? ORDER BY created_at DESC LIMIT 50")
+      .bind(Date.now())
+      .all<ConfirmationRow>();
+  const views: ConfirmationView[] = [];
+  for (const row of rows.results) {
+    let code: string | null = null;
+    let link: string | null = null;
+    const opened = await open(row.encrypted_payload);
+    if (opened) {
+      try {
+        const payload = JSON.parse(opened) as { code?: unknown; link?: unknown };
+        code = typeof payload.code === "string" ? payload.code : null;
+        link = typeof payload.link === "string" ? payload.link : null;
+      } catch {
+        // A damaged payload shows as an unreadable entry, never as an error.
+      }
+    }
+    views.push({
+      id: row.id,
+      address_id: row.address_id,
+      source_state: row.source_state,
+      expires_at: row.expires_at,
+      created_at: row.created_at,
+      code,
+      link,
+    });
+  }
+  return views;
+}
+
+export async function deleteConfirmation(db: D1Database, id: string): Promise<boolean> {
+  const result = await db.prepare("DELETE FROM gv_verifications WHERE id = ?").bind(id).run();
+  return Boolean(result.meta.changes);
+}
+
+/** Prune expired entries; retention stays short (v5 §3). */
+export async function pruneConfirmations(db: D1Database, now: number): Promise<void> {
+  try {
+    await db.prepare("DELETE FROM gv_verifications WHERE expires_at < ?").bind(now - 60 * 60 * 1000).run();
+  } catch (error) {
+    logError({ message: "gv_confirmation_prune_failed", error: errorText(error) });
+  }
+}
+
+/** A minimal, verified-looking HTTPS confirmation hint (never fetched). */
+export function isGoogleConfirmationLink(raw: string): boolean {
+  // Only an exact Google mail-settings host + path is surfaced; anything else
+  // is ignored so we never display an attacker-controlled URL as "the link".
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:") return false;
+    if (url.hostname !== "mail.google.com") return false;
+    return /^\/mail\/u\/\d+\/(?:mail[-_]?forward|settings)/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
