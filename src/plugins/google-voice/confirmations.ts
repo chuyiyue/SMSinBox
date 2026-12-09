@@ -29,6 +29,32 @@ export interface ConfirmationView {
 
 export const CONFIRMATION_TTL_MS = 24 * 60 * 60 * 1000;
 
+// Deployments without CONTENT_KEY cannot seal (ctx.sealSecret returns null);
+// the confirmation payload is then stored behind this marker instead, so the
+// admin read path can tell the two storage shapes apart. The record stays
+// admin-only with the same 24 h TTL; it never enters notifications, AI, logs
+// or any HTML rendering.
+export const PLAIN_CONFIRMATION_PREFIX = "plain1:";
+
+export function plainConfirmationPayload(payload: string): string {
+  return PLAIN_CONFIRMATION_PREFIX + payload;
+}
+
+/**
+ * One reveal path for a stored confirmation payload: sealed first (deployments
+ * with CONTENT_KEY), then the plain marker (deployments without). Anything
+ * else is unreadable and shows as an empty entry, never as an error.
+ */
+export async function openConfirmationPayload(
+  stored: string,
+  open: (stored: string) => Promise<string | null>,
+): Promise<string | null> {
+  const opened = await open(stored);
+  if (opened !== null) return opened;
+  if (stored.startsWith(PLAIN_CONFIRMATION_PREFIX)) return stored.slice(PLAIN_CONFIRMATION_PREFIX.length);
+  return null;
+}
+
 export async function recordConfirmation(
   db: D1Database,
   input: { addressId: string; encrypted: string; trusted: boolean },
@@ -63,7 +89,7 @@ export async function listConfirmations(
   for (const row of rows.results) {
     let code: string | null = null;
     let link: string | null = null;
-    const opened = await open(row.encrypted_payload);
+    const opened = await openConfirmationPayload(row.encrypted_payload, open);
     if (opened) {
       try {
         const payload = JSON.parse(opened) as { code?: unknown; link?: unknown };

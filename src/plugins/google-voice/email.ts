@@ -32,7 +32,7 @@ import { resolveIncomingAddress, touchAddressReceived } from "./address-book";
 import { headerBlockOf, verifySource } from "./auth";
 import { bumpDiagnostic } from "./diagnostics";
 import { deliveryKeyDigest, recordDeliveryKey } from "./delivery";
-import { isGoogleConfirmationLink, recordConfirmation } from "./confirmations";
+import { isGoogleConfirmationLink, plainConfirmationPayload, recordConfirmation } from "./confirmations";
 import { matchSmsKeywords, readFilterSettings } from "./keywords";
 import { parseMime, primaryTextPart, type MimePart } from "./mime";
 import { classify } from "./parser";
@@ -391,7 +391,11 @@ async function handleGmailConfirmation(
   const safeLink = [...text.matchAll(/https:\/\/[^\s"'<>]+/gi)]
     .map((match) => match[0])
     .find((link) => isGoogleConfirmationLink(link)) ?? null;
-  const sealed = await ctx.sealSecret(JSON.stringify({ code, link: safeLink }));
-  if (!sealed) return;
-  await recordConfirmation(ctx.env.DB, { addressId, encrypted: sealed, trusted }, now);
+  const payload = JSON.stringify({ code, link: safeLink });
+  // With CONTENT_KEY the payload is sealed as before; without it (plaintext
+  // deployments) sealSecret returns null and the payload is stored behind the
+  // plain marker so the admin read path can still reveal it. Either way the
+  // record lands in gv_verifications with the same 24 h TTL.
+  const sealed = await ctx.sealSecret(payload);
+  await recordConfirmation(ctx.env.DB, { addressId, encrypted: sealed ?? plainConfirmationPayload(payload), trusted }, now);
 }
