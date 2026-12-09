@@ -35,6 +35,8 @@
         </header>
         <div class="page" data-plugin-panel>
           <p id="google-voice-error" class="callout danger" role="alert" data-plugin-error hidden></p>
+          <!-- One plugin, one card: the header strip, the toggles and the
+               config form share a single flat section (0.2.23). -->
           <section class="settings-section panel stack">
             <div class="plugin-card-head">
               <h2 data-i18n="plugin.googleVoice">Google Voice</h2>
@@ -44,9 +46,7 @@
               <label class="filter-field"><span class="filter-label" data-i18n="plugin.enabledLabel">启用</span><input type="checkbox" data-plugin-enable /></label>
               <label class="filter-field"><span class="filter-label" data-i18n="plugin.visibleLabel">在导航显示</span><input type="checkbox" data-plugin-visible /></label>
             </div>
-          </section>
-          <section class="settings-section panel stack">
-            <h2 data-i18n="plugin.configTitle">配置</h2>
+            <h3 data-i18n="plugin.configTitle">配置</h3>
             <form data-plugin-config class="stack"></form>
           </section>
         </div>

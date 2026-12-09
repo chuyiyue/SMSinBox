@@ -87,6 +87,82 @@ describe("plugin config panels (plugins page)", () => {
   });
 });
 
+// The Google Voice settings panel was flattened in 0.2.23 (Roye's UI pass):
+// one plugin, one flat card — rare surfaces moved behind default-collapsed
+// folds (the notify page's advanced-block pattern), the persistent summary
+// strip and the per-control hint lines were deleted, and the two necessary
+// long explanations now sit behind the circle-alert icon. These assertions
+// pin the simplified shape so a future edit cannot quietly re-grow the old
+// layout, while every pre-simplification control stays reachable.
+describe("google voice settings panel shape", () => {
+  const gv = readFileSync("public/plugin-config-panels-gv.js", "utf8");
+
+  it("keeps the entry route and the two tab keys", () => {
+    expect(gv).toContain('const GV = "google-voice"');
+    expect(gv).toContain('key: "addresses"');
+    expect(gv).toContain('key: "settings"');
+  });
+
+  it("drops the persistent banner and the permanent hint lines", () => {
+    expect(gv).not.toContain("plugin-summary");
+    expect(gv).not.toContain('"/summary"');
+    // Hint paragraphs deleted in 0.2.23 must not come back.
+    for (const key of [
+      "gv.settings.strictSourceHint",
+      "gv.settings.smartHint",
+      "gv.settings.keywordsHint",
+      "gv.settings.filteredHint",
+      "gv.diagnostics.hint",
+    ]) {
+      expect(gv, key).not.toContain(`t("${key}")`);
+    }
+  });
+
+  it("folds the six rare surfaces and keeps the long explanations behind the icon", () => {
+    // Default-collapsed folds: domains, connect guide, expansions, rule
+    // preview, filtered view, diagnostics.
+    const folds = [...gv.matchAll(/fold\("([a-zA-Z.]+)"/g)].map((match) => match[1]).sort();
+    expect(folds).toEqual([
+      "gv.diagnostics.title",
+      "gv.domains.title",
+      "gv.guide.title",
+      "gv.settings.expansions",
+      "gv.settings.filteredTitle",
+      "gv.settings.previewTitle",
+    ]);
+    // The two necessary long explanations sit behind the circle-alert icon:
+    // the mode hint rides on the section heading, the master-switch hint on
+    // its field.
+    expect(gv).toContain('heading("gv.settings.mode", "gv.settings.modeHint")');
+    expect(gv).toContain('hintTip("gv.settings.filterMasterHint")');
+  });
+
+  it("keeps every pre-simplification control reachable", () => {
+    // One code path per control surface; folding moved controls, never
+    // removed them: address CRUD, domains, forward confirmations, settings
+    // PUT, keyword expansion terms, expansion regeneration, rule preview,
+    // filtered/quarantined release and delete, diagnostics.
+    for (const fragment of [
+      "/addresses",
+      "/domains",
+      "/forward-confirmations",
+      "/settings",
+      "/keywords/",
+      "/expand",
+      "/filter/preview",
+      "/filtered/messages/",
+      "/filtered/quarantine/",
+      "/diagnostics",
+    ]) {
+      expect(gv, fragment).toContain(fragment);
+    }
+    // The connect guide still auto-opens after an address is saved, so the
+    // first-run flow is unchanged.
+    expect(gv).toContain("data-gv-guide");
+  });
+});
+
+
 describe("site consistency", () => {
   it("uses the same navigation and shell on every app page", () => {
     // The HTML shells carry no nav links: the boot renders them from the registry.
@@ -614,7 +690,10 @@ describe("site consistency", () => {
     const sprite = readFileSync("public/icons.svg", "utf8");
     const defined = new Set([...sprite.matchAll(/<symbol id="(icon-[a-z-]+)"/g)].map((m) => m[1]));
     const referenced = new Set();
-    const sources = [...pages, "public/login.html", "public/registry.js", "public/sidebar-boot.js", "public/common.js", "public/ui.js", "public/inbox.js", "public/devices.js", "public/device-detail.js", "public/notify.js"];
+    // plugin-config-panels-gv.js joins the scanned sources in 0.2.23: the
+    // simplified settings panel references the shared sprite directly for
+    // its circle-alert hint icons, so its references must be counted too.
+    const sources = [...pages, "public/login.html", "public/registry.js", "public/sidebar-boot.js", "public/common.js", "public/ui.js", "public/inbox.js", "public/devices.js", "public/device-detail.js", "public/notify.js", "public/plugin-config-panels-gv.js"];
     for (const file of sources) {
       const text = readFileSync(file, "utf8");
       for (const m of text.matchAll(/icons\.svg#(icon-[a-z-]+)/g)) referenced.add(m[1]);

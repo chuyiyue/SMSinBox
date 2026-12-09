@@ -1370,15 +1370,24 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
 
 .plugin-tabs { margin: 6px 0 12px; }
 
-.plugin-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 18px;
-  margin: 4px 0 12px;
+/* Advanced folds inside a plugin panel (settings simplification, 0.2.23):
+   rare surfaces reuse the notify page's default-collapsed fold pattern, so
+   the card stays one flat surface with no nested boxes and no permanent
+   banners. */
+.plugin-fold { margin: 10px 0 0; }
+
+/* Circle-alert hint icon: the only place a long explanation survives —
+   folded behind the icon, never a permanent hint line. */
+.plugin-hint-tip { display: inline-block; }
+.plugin-hint-tip summary {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  list-style: none;
 }
-.plugin-summary-item { display: flex; flex-direction: column; min-width: 0; }
-.plugin-summary-label { font-size: var(--fs-xs); color: var(--text-2); }
-.plugin-summary-value { font-weight: 600; }
+.plugin-hint-tip summary::-webkit-details-marker { display: none; }
+.plugin-hint-tip summary .icon { width: 14px; height: 14px; color: var(--text-3); }
+.plugin-hint-tip p { margin: 6px 0 0; }
 
 .plugin-record { padding: 12px 0; }
 .plugin-record + .plugin-record { border-top: 1px solid var(--border); }
