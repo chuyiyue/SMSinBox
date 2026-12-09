@@ -135,6 +135,8 @@ import {
   parseChannelInput,
   recordPushResults,
   redactConfig,
+  webhookTemplateWarnings,
+  type WebhookConfig,
 } from "../notify";
 import { newDeviceTokenId, resolveDeviceJwtSecret, signDeviceToken } from "../device-jwt";
 import { buildRawPayload } from "../parse";
@@ -1151,8 +1153,12 @@ async function createNotification(request: Request, env: Env): Promise<Response>
     note,
   });
   logInfo({ message: "notify_channel_created", channel_id: id, user_id: user.id, kind: parsed.kind });
+  // Unknown {{variables}} in a webhook template are preserved verbatim at
+  // send time; surface them as a save-time hint instead of failing.
+  const warnings = parsed.kind === "webhook" ? webhookTemplateWarnings(parsed.config as WebhookConfig) : [];
   return json({
     ok: true,
+    ...(warnings.length > 0 ? { warnings } : {}),
     channel: presentChannel({
       id,
       kind: parsed.kind,
@@ -1200,6 +1206,7 @@ async function updateNotification(request: Request, env: Env, rawId: string): Pr
     note = readChannelNote(record.note);
     if (note === null) return json({ ok: false, error: "备注需要 80 个字符以内" }, 400);
   }
+  let warnings: string[] = [];
   let channelDto: ReturnType<typeof presentChannel> | null = null;
   if (hasConfig) {
     if (!record.config || typeof record.config !== "object" || Array.isArray(record.config)) {
@@ -1215,13 +1222,16 @@ async function updateNotification(request: Request, env: Env, rawId: string): Pr
     if (!updated) return json({ ok: false, error: "渠道不存在" }, 404);
     logInfo({ message: "notify_channel_config_set", channel_id: id, user_id: user.id });
     channelDto = presentChannel({ ...stored, config: merged.config });
+    if (stored.kind === "webhook") {
+      warnings = webhookTemplateWarnings(merged.config as WebhookConfig);
+    }
   }
   if (hasNote) {
     const updated = await updateNotifyChannelNote(env.DB, user.id, id, note as string);
     if (!updated) return json({ ok: false, error: "渠道不存在" }, 404);
     logInfo({ message: "notify_channel_note_set", channel_id: id, user_id: user.id });
   }
-  return json({ ok: true, id, ...(hasNote ? { note } : {}), ...(channelDto ? { channel: channelDto } : {}) });
+  return json({ ok: true, id, ...(warnings.length > 0 ? { warnings } : {}), ...(hasNote ? { note } : {}), ...(channelDto ? { channel: channelDto } : {}) });
 }
 
 async function removeNotification(request: Request, env: Env, rawId: string): Promise<Response> {
