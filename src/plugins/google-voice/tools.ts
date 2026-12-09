@@ -222,10 +222,11 @@ export const tools: readonly McpToolDefinition[] = [
       properties: {
         mode: { type: "string", enum: ["all", "allowlist"] },
         smart_enabled: boolSchema,
-        compat_accept_unverified: boolSchema,
+        filter_enabled: boolSchema,
+        strict_source: boolSchema,
         keywords: { type: "array", items: stringSchema },
       },
-      required: ["mode", "smart_enabled", "compat_accept_unverified", "keywords"],
+      required: ["mode", "smart_enabled", "filter_enabled", "strict_source", "keywords"],
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
     permission: "devices:read",
@@ -243,6 +244,8 @@ export const tools: readonly McpToolDefinition[] = [
       const lines = [
         `接收模式: ${settings.mode === "allowlist" ? "关键词白名单" : "全部短信"}`,
         `智能匹配: ${settings.smartEnabled ? "开" : "关"}`,
+        `过滤总开关: ${settings.filterEnabled ? "开" : "关"}`,
+        `来源严格模式: ${settings.strictSource ? "开" : "关"}`,
       ];
       for (const keyword of keywordViews) {
         lines.push(`- ${keyword.text}${keyword.expansions.length ? `（扩展: ${keyword.expansions.join(", ")}）` : ""}`);
@@ -250,7 +253,8 @@ export const tools: readonly McpToolDefinition[] = [
       return text(lines.join("\n"), {
         mode: settings.mode,
         smart_enabled: settings.smartEnabled,
-        compat_accept_unverified: settings.compatAcceptUnverified,
+        filter_enabled: settings.filterEnabled,
+        strict_source: settings.strictSource,
         keywords: keywordViews.map((keyword) => keyword.text),
       });
     },
@@ -266,7 +270,8 @@ export const tools: readonly McpToolDefinition[] = [
         revision: { ...integerSchema, description: "当前设置 revision" },
         mode: { type: "string", enum: ["all", "allowlist"] },
         smart_enabled: boolSchema,
-        compat_accept_unverified: boolSchema,
+        filter_enabled: boolSchema,
+        strict_source: boolSchema,
         keywords: { type: "array", items: stringSchema, description: "完整关键词列表（替换保存）" },
       },
       additionalProperties: false,
@@ -299,13 +304,14 @@ export const tools: readonly McpToolDefinition[] = [
           throw error;
         }
       }
-      if (mode !== undefined || typeof args.smart_enabled === "boolean" || typeof args.compat_accept_unverified === "boolean") {
+      if (mode !== undefined || typeof args.smart_enabled === "boolean" || typeof args.filter_enabled === "boolean" || typeof args.strict_source === "boolean") {
         try {
           const updated = await writeFilterSettings(plugin.env.DB, {
             expectedRevision: revision,
             mode,
             smartEnabled: typeof args.smart_enabled === "boolean" ? args.smart_enabled : undefined,
-            compatAcceptUnverified: typeof args.compat_accept_unverified === "boolean" ? args.compat_accept_unverified : undefined,
+            filterEnabled: typeof args.filter_enabled === "boolean" ? args.filter_enabled : undefined,
+            strictSource: typeof args.strict_source === "boolean" ? args.strict_source : undefined,
             now: Date.now(),
           });
           if (!updated) return text("设置已被更新，请刷新后重试", null);

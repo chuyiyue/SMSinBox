@@ -8,6 +8,7 @@ export type DiagnosticReason =
   | "valid_sms"
   | "duplicate"
   | "keyword_filtered"
+  | "source_filtered"
   | "gmail_confirmation"
   | "irrelevant"
   | "auth_failed"

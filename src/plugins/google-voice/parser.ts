@@ -28,8 +28,32 @@ export interface ParsedVoiceSms {
   externalId: string | null;
 }
 
-const GMAIL_CONFIRM_RE = /(?:gmail|google)\s*(?:mail)?\s*(?:forwarding|forward)\b[^]*?(?:confirmation|verify|verification)|confirm(?:ation)?\s+(?:to\s+)?forward/i;
-const GMAIL_CONFIRM_LINK_RE = /https?:\/\/mail\.google\.com\/mail\/u\/\d+\/(?:mail_?forward|settings)/i;
+// Gmail forward confirmation subjects across the localisations Gmail sends:
+// English ("Gmail Forwarding Confirmation"), Chinese (「Gmail 转发确认」/
+// 「转发验证」), Japanese (「転送の確認」), French, Spanish, German, Russian
+// and Portuguese. A Chinese confirmation used to fall through to the
+// non-Voice reject and die with the content (2026-12-09 incident); it must
+// be recognised before anything else runs.
+const GMAIL_CONFIRM_RE = new RegExp(
+  [
+    "(?:gmail|google)\\s*(?:mail)?\\s*(?:forwarding|forward)\\b[^]*?(?:confirmation|verify|verification)",
+    "confirm(?:ation)?\\s+(?:to\\s+)?forward",
+    "(?:gmail|google)[^\\n]{0,24}转发(?:邮件)?(?:确认|验证|通知)",
+    "(?:确认|验证)\\s*转发到",
+    "(?:gmail|google)[^\\n]{0,24}転送[^\\n]{0,8}(?:確認|承認)",
+    "confirmation\\s+de\\s+transfert",
+    "confirmaci[oó]n\\s+de\\s+reenv[ií]o",
+    "best[aä]tigung\\s+(?:der\\s+)?weiterleitung",
+    "подтверждение\\s+переадресации",
+    "confirma[çc][ãa]o\\s+de\\s+encaminhamento",
+  ].join("|"),
+  "i",
+);
+// Widened: modern Gmail confirmation links live under /mail/u/<n>/ with the
+// target either in the path (mail-forward, settings) or in the fragment
+// (#settings/fwdandpop). isGoogleConfirmationLink() still validates each
+// candidate against the mail.google.com host before anything is surfaced.
+const GMAIL_CONFIRM_LINK_RE = /https?:\/\/mail\.google\.com\/mail\/u\/\d+\/[^\s"'<>]*(?:mail[-_]?forward|settings|fwd)[^\s"'<>]*/i;
 
 /**
  * Classify a message. `subject` and `text` are already decoded plain text.

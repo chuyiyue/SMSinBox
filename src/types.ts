@@ -41,6 +41,10 @@ export interface MessageRecord {
   source_type: string;
   source_ref: string | null;
   source_external_id: string | null;
+  /** Google Voice intake metadata (receive-first); NULL for other sources. */
+  gv_filter_state: string | null;
+  gv_filter_reason: string | null;
+  gv_source_state: string | null;
 }
 
 export interface MessageView {
@@ -61,6 +65,10 @@ export interface MessageView {
   source_type: string;
   source_ref: string | null;
   source_external_id: string | null;
+  /** Google Voice intake metadata (receive-first); NULL for other sources. */
+  gv_filter_state: string | null;
+  gv_filter_reason: string | null;
+  gv_source_state: string | null;
 }
 
 export type PushState = "none" | "active" | "revoked";

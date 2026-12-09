@@ -37,8 +37,11 @@
 - `0027_inbox_source_preferences.sql`
 - `0028_google_voice_v4.sql`
 - `0029_google_voice_v5.sql`
+- `0030_google_voice_receive_first.sql`
 
 `0029_google_voice_v5.sql` 只给 Google Voice 的地址表追加 `name`、`revision`、`user_id` 列并新增全局接收规则表（`gv_filter_settings`、`gv_keywords`、`gv_keyword_expansions`）。它把旧账户名称复制到地址名称，不重新启用任何已停用的地址，不删短信，也不改历史关联；过期挑战会话与过期确认记录会被清理。跑之前照常先备份 D1。
+
+`0030_google_voice_receive_first.sql` 只做加法：给 `messages` 追加可空的 `gv_filter_state`、`gv_filter_reason`、`gv_source_state` 三个元数据列，给 `gv_filter_settings` 追加默认关闭的 `filter_enabled`、`strict_source` 两个开关，并新增隔离邮件表 `gv_quarantine`。它不改已有短信（新列全部为 NULL，默认视图照常显示），不删行，不动历史迁移；旧消息按新规则默认全部显示。跑之前照常先备份 D1。
 
 `0005_device_push.sql` 只追加 `push_token_hash`、`push_revoked_at` 和唯一索引。它不改已有 `token_hash`，不改短信，不删行。SQLite 的唯一索引允许多个 NULL，还没签发推送链接的旧设备可以共存。
 

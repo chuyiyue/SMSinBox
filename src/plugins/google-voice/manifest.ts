@@ -11,7 +11,7 @@ export const manifest: PluginManifest = {
   menu: { key: "google-voice", href: "/google-voice.html", icon: "icon-inbox" },
   routes: ["/api/plugins/google-voice/..."],
   permissions: ["plugin:google-voice:manage"],
-  migrations: ["0024_google_voice.sql", "0029_google_voice_v5.sql"],
+  migrations: ["0024_google_voice.sql", "0029_google_voice_v5.sql", "0030_google_voice_receive_first.sql"],
   eventHandlers: ["email", "scheduled"],
   // No wizard state, no challenge TTL: intake rules live in gv_filter_settings,
   // addresses in the address book. maxRawBytes bounds the raw MIME size

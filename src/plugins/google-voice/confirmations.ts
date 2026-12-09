@@ -100,15 +100,21 @@ export async function pruneConfirmations(db: D1Database, now: number): Promise<v
   }
 }
 
-/** A minimal, verified-looking HTTPS confirmation hint (never fetched). */
+/**
+ * A verified-looking HTTPS confirmation hint (never fetched). The target may
+ * sit in the path (mail-forward, settings) or in the fragment
+ * (#settings/fwdandpop, the shape current Gmail links use); the host must
+ * still be Gmail's own mail settings surface so an attacker-controlled URL is
+ * never displayed as "the link".
+ */
 export function isGoogleConfirmationLink(raw: string): boolean {
-  // Only an exact Google mail-settings host + path is surfaced; anything else
-  // is ignored so we never display an attacker-controlled URL as "the link".
   try {
     const url = new URL(raw);
     if (url.protocol !== "https:") return false;
     if (url.hostname !== "mail.google.com") return false;
-    return /^\/mail\/u\/\d+\/(?:mail[-_]?forward|settings)/.test(url.pathname);
+    if (!/^\/mail\/u\/\d+/.test(url.pathname)) return false;
+    if (/\/(?:mail[-_]?forward|settings)/i.test(url.pathname)) return true;
+    return /(?:settings|forward|fwd)/i.test(url.hash);
   } catch {
     return false;
   }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { classify, parseVoiceBody, quotedHistoryIndex } from "../src/plugins/google-voice/parser";
 import { parseAuthenticationResults, verifySource, headerBlockOf, domainOf } from "../src/plugins/google-voice/auth";
 import { parseMime, primaryTextPart, stripHtml } from "../src/plugins/google-voice/mime";
+import { isGoogleConfirmationLink } from "../src/plugins/google-voice/confirmations";
 import { decodeQuotedPrintable } from "../src/plugins/core/email-limits";
 import {
   normalizeDomain,
@@ -124,6 +125,49 @@ describe("classification", () => {
       "Subject: New voicemail from +15550100000",
     );
     expect(classifyRaw(voicemail)).toMatchObject({ kind: "unsupported", reason: "voicemail" });
+  });
+
+  it("recognises Gmail forwarding confirmations in Chinese and other languages", () => {
+    // Chinese (the 2026-12-09 incident shape) with the fragment-style link.
+    const zh = mime("您的确认码是 458297。请打开以下链接确认转发：https://mail.google.com/mail/u/0/#settings/fwdandpop")
+      .replace("Subject: SMS from +15550100000", "Subject: Gmail 转发确认 - 接收来自我的邮件");
+    expect(classifyRaw(zh).kind).toBe("gmail_confirmation");
+    // Chinese subject alone, without a link in the body.
+    const zhSubjectOnly = mime("请确认转发设置")
+      .replace("Subject: SMS from +15550100000", "Subject: Gmail 转发验证 - 接收来自我的邮件");
+    expect(classifyRaw(zhSubjectOnly).kind).toBe("gmail_confirmation");
+    // Japanese, French, Spanish, German, Russian and Portuguese subjects.
+    const ja = mime("Hello")
+      .replace("Subject: SMS from +15550100000", "Subject: Gmail 転送の確認");
+    expect(classifyRaw(ja).kind).toBe("gmail_confirmation");
+    const fr = mime("Hello")
+      .replace("Subject: SMS from +15550100000", "Subject: Confirmation de transfert Gmail");
+    expect(classifyRaw(fr).kind).toBe("gmail_confirmation");
+    const es = mime("Hello")
+      .replace("Subject: SMS from +15550100000", "Subject: Confirmación de reenvío de Gmail");
+    expect(classifyRaw(es).kind).toBe("gmail_confirmation");
+    const de = mime("Hello")
+      .replace("Subject: SMS from +15550100000", "Subject: Bestätigung der Weiterleitung");
+    expect(classifyRaw(de).kind).toBe("gmail_confirmation");
+    const ru = mime("Hello")
+      .replace("Subject: SMS from +15550100000", "Subject: Подтверждение переадресации Gmail");
+    expect(classifyRaw(ru).kind).toBe("gmail_confirmation");
+    const pt = mime("Hello")
+      .replace("Subject: SMS from +15550100000", "Subject: Confirmação de encaminhamento do Gmail");
+    expect(classifyRaw(pt).kind).toBe("gmail_confirmation");
+  });
+
+  it("does not mistake an ordinary Voice SMS for a confirmation", () => {
+    const ordinary = mime("Google Voice\r\nFrom: +1 555 010 0000\r\nTo: +1 555 010 1111\r\n\r\nCheck https://mail.google.com/mail/u/0/#inbox when you can\r\n");
+    expect(classifyRaw(ordinary).kind).toBe("voice_sms");
+  });
+
+  it("accepts fragment-style Gmail confirmation links and refuses lookalikes", () => {
+    expect(isGoogleConfirmationLink("https://mail.google.com/mail/u/0/#settings/fwdandpop")).toBe(true);
+    expect(isGoogleConfirmationLink("https://mail.google.com/mail/u/0/mail-forward?verify=abc123")).toBe(true);
+    expect(isGoogleConfirmationLink("https://mail.google.com/mail/u/0/#inbox")).toBe(false);
+    expect(isGoogleConfirmationLink("https://evil.example/mail/u/0/#settings/fwdandpop")).toBe(false);
+    expect(isGoogleConfirmationLink("http://mail.google.com/mail/u/0/mail-forward")).toBe(false);
   });
 
   it("drops quoted reply history from the body", () => {

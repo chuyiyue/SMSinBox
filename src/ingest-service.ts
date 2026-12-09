@@ -41,6 +41,22 @@ export interface IngestStoreInput {
    * It wins over AI/regex recognition and is stored with code_source "provider".
    */
   providerCode?: string | null;
+  /**
+   * Google Voice intake metadata (receive-first): the source verdict and the
+   * display-layer filter verdict. `filterState: "hidden"` keeps the message
+   * out of notifications and AI processing; it stays stored and the admin
+   * can release it.
+   */
+  gv?: {
+    filterState: "hidden" | null;
+    filterReason: string | null;
+    sourceState: string;
+  };
+  /**
+   * False restricts code recognition to the local regex (no Workers AI call);
+   * used for display-filtered messages.
+   */
+  recognize?: boolean;
 }
 
 export type IngestStoreResult =
@@ -81,8 +97,11 @@ export async function storeIngestMessage(
   if (!guard.ok) return { ok: false, status: guard.status, error: guard.error };
 
   // A provider-supplied code is authoritative for its message; recognition
-  // only runs when the source did not provide one (never overwrite it).
-  const recognized = input.providerCode ? { code: input.providerCode, source: "provider" as const } : await recognizeCode(env, sms.content);
+  // only runs when the source did not provide one (never overwrite it). A
+  // display-filtered message gets the regex path only (no AI call).
+  const recognized = input.providerCode
+    ? { code: input.providerCode, source: "provider" as const }
+    : await recognizeCode(env, sms.content, input.recognize !== false);
   const code = recognized.code;
   const { translation, locale } = input.translate === false
     ? { translation: null as null, locale: "zh-CN" as const }
@@ -115,7 +134,8 @@ export async function storeIngestMessage(
       sourceType: input.source?.source_type ?? "device",
       sourceRef: input.source?.source_ref ?? null,
       sourceExternalId: input.source?.source_external_id ?? null,
-    }, plan.write, locale);
+      gv: input.gv ?? null,
+    }, plan.write, input.gv?.filterState === "hidden" ? undefined : locale);
   } catch (error) {
     if (!isDedupConstraint(error, plan)) throw error;
     const raced = await duplicateResult(env, device.id, await findDedupMatch(env.DB, plan, device.id, contentKey, keys), now, contentKey);
@@ -141,7 +161,10 @@ export async function storeIngestMessage(
     return { ok: false, status: 503, error: currentGuard.ok ? DEDUP_UNAVAILABLE : currentGuard.error };
   }
 
-  scheduleSmsNotifications(ctx, env, id);
+  // A display-filtered (hidden) message never enters the notification
+  // outbox: the filter applies to notifications too. Releasing it later is a
+  // display action and does not retroactively notify.
+  if (input.gv?.filterState !== "hidden") scheduleSmsNotifications(ctx, env, id);
   await touchSmsDevice(env, device.id, now);
   logInfo({
     message: "sms_stored",

@@ -10,6 +10,7 @@ import { tools } from "./tools";
 import { pruneConfirmations } from "./confirmations";
 import { pruneDiagnostics } from "./diagnostics";
 import { pruneDeliveryKeys } from "./delivery";
+import { pruneQuarantine } from "./quarantine";
 
 /** Housekeeping (v5 §3/§6): short-lived confirmations and anonymous diagnostics. */
 async function scheduled(ctx: PluginContext): Promise<void> {
@@ -17,6 +18,7 @@ async function scheduled(ctx: PluginContext): Promise<void> {
   await pruneConfirmations(ctx.env.DB, now);
   await pruneDiagnostics(ctx.env.DB, now);
   await pruneDeliveryKeys(ctx.env.DB, now);
+  await pruneQuarantine(ctx.env.DB, now);
   // Intake bookkeeping is diagnostic metadata only; 7 days covers the
   // realistic Gmail retry window with margin.
   await ctx.env.DB

@@ -20,6 +20,10 @@ export interface FilterSettingsRow {
   mode: FilterMode;
   smartEnabled: boolean;
   compatAcceptUnverified: boolean;
+  /** Master display-filter switch; OFF hides nothing (receive-first default). */
+  filterEnabled: boolean;
+  /** Strict source mode: hide unverified/uncertain messages from the inbox. */
+  strictSource: boolean;
   revision: number;
   rulesVersion: number;
   updatedAt: number;
@@ -50,6 +54,8 @@ export const DEFAULT_SETTINGS: FilterSettingsRow = {
   mode: "all",
   smartEnabled: true,
   compatAcceptUnverified: false,
+  filterEnabled: false,
+  strictSource: false,
   revision: 1,
   rulesVersion: 1,
   updatedAt: 0,
@@ -58,14 +64,16 @@ export const DEFAULT_SETTINGS: FilterSettingsRow = {
 export async function readFilterSettings(db: D1Database): Promise<FilterSettingsRow> {
   const row = await db
     .prepare(
-      "SELECT mode, smart_enabled, compat_accept_unverified, revision, rules_version, updated_at FROM gv_filter_settings WHERE id = 1",
+      "SELECT mode, smart_enabled, compat_accept_unverified, filter_enabled, strict_source, revision, rules_version, updated_at FROM gv_filter_settings WHERE id = 1",
     )
-    .first<{ mode: FilterMode; smart_enabled: number; compat_accept_unverified: number; revision: number; rules_version: number; updated_at: number }>();
+    .first<{ mode: FilterMode; smart_enabled: number; compat_accept_unverified: number; filter_enabled: number; strict_source: number; revision: number; rules_version: number; updated_at: number }>();
   if (!row) return { ...DEFAULT_SETTINGS };
   return {
     mode: row.mode === "allowlist" ? "allowlist" : "all",
     smartEnabled: row.smart_enabled === 1,
     compatAcceptUnverified: row.compat_accept_unverified === 1,
+    filterEnabled: row.filter_enabled === 1,
+    strictSource: row.strict_source === 1,
     revision: row.revision,
     rulesVersion: row.rules_version,
     updatedAt: row.updated_at,
@@ -82,7 +90,7 @@ export async function readFilterSettings(db: D1Database): Promise<FilterSettings
 async function ensureFilterSettingsRow(db: D1Database, now: number): Promise<void> {
   await db
     .prepare(
-      "INSERT OR IGNORE INTO gv_filter_settings (id, mode, smart_enabled, compat_accept_unverified, revision, rules_version, updated_at) VALUES (1, 'all', 1, 0, 1, 1, ?)",
+      "INSERT OR IGNORE INTO gv_filter_settings (id, mode, smart_enabled, compat_accept_unverified, filter_enabled, strict_source, revision, rules_version, updated_at) VALUES (1, 'all', 1, 0, 0, 0, 1, 1, ?)",
     )
     .bind(now)
     .run();
@@ -95,15 +103,19 @@ export async function writeFilterSettings(
     mode?: FilterMode;
     smartEnabled?: boolean;
     compatAcceptUnverified?: boolean;
+    filterEnabled?: boolean;
+    strictSource?: boolean;
     now: number;
   },
 ): Promise<FilterSettingsRow | null> {
   await ensureFilterSettingsRow(db, input.now);
-  const current = await readFilterSettings(db);
-  if (current.revision !== input.expectedRevision) return null;
-  const mode = input.mode ?? current.mode;
-  const smartEnabled = input.smartEnabled ?? current.smartEnabled;
-  const compat = input.compatAcceptUnverified ?? current.compatAcceptUnverified;
+  const previous = await readFilterSettings(db);
+  if (previous.revision !== input.expectedRevision) return null;
+  const mode = input.mode ?? previous.mode;
+  const smartEnabled = input.smartEnabled ?? previous.smartEnabled;
+  const compat = input.compatAcceptUnverified ?? previous.compatAcceptUnverified;
+  const filterEnabled = input.filterEnabled ?? previous.filterEnabled;
+  const strictSource = input.strictSource ?? previous.strictSource;
   if (mode === "allowlist") {
     const usable = await countEnabledKeywords(db);
     if (usable === 0) throw new KeywordError("关键词白名单至少需要一个有效关键词");
@@ -111,13 +123,70 @@ export async function writeFilterSettings(
   const result = await db
     .prepare(
       `UPDATE gv_filter_settings
-       SET mode = ?, smart_enabled = ?, compat_accept_unverified = ?, revision = revision + 1, updated_at = ?
+       SET mode = ?, smart_enabled = ?, compat_accept_unverified = ?, filter_enabled = ?, strict_source = ?, revision = revision + 1, updated_at = ?
        WHERE id = 1 AND revision = ?`,
     )
-    .bind(mode, smartEnabled ? 1 : 0, compat ? 1 : 0, input.now, input.expectedRevision)
+    .bind(mode, smartEnabled ? 1 : 0, compat ? 1 : 0, filterEnabled ? 1 : 0, strictSource ? 1 : 0, input.now, input.expectedRevision)
     .run();
   if (!result.meta.changes) return null;
-  return readFilterSettings(db);
+  const updated = await readFilterSettings(db);
+  // The toggles take effect immediately for messages that are already stored:
+  // turning a filter off unhides what it hid; turning strict source on hides
+  // the unverified mail that arrived while it was off. The admin's per-message
+  // release always wins.
+  await syncFilterDisplayState(db, previous, updated).catch((error) => {
+    logError({ message: "gv_filter_sync_failed", error: errorText(error) });
+  });
+  return updated;
+}
+
+/**
+ * Re-align stored Google Voice messages with the new filter settings (display
+ * layer only; intake already stamps every new message). Rules:
+ *   - keyword hiding off  -> hidden-by-keyword rows are shown again
+ *   - strict source off   -> hidden-by-source rows are shown again
+ *   - master off          -> everything hidden is shown again
+ *   - strict source on    -> stored unverified/uncertain GV messages are
+ *                            hidden retroactively; released rows keep the
+ *                            admin override
+ * The filter reason stays on the row as metadata for the admin.
+ */
+export async function syncFilterDisplayState(
+  db: D1Database,
+  previous: FilterSettingsRow,
+  next: FilterSettingsRow,
+): Promise<void> {
+  const keywordPrev = previous.filterEnabled && previous.mode === "allowlist";
+  const keywordNext = next.filterEnabled && next.mode === "allowlist";
+  const strictPrev = previous.filterEnabled && previous.strictSource;
+  const strictNext = next.filterEnabled && next.strictSource;
+  const statements: D1PreparedStatement[] = [];
+  if (keywordPrev && !keywordNext) statements.push(unhideStatement(db, "keyword_not_matched"));
+  if (strictPrev && !strictNext) statements.push(unhideStatement(db, "unverified_source"));
+  if (previous.filterEnabled && !next.filterEnabled) {
+    statements.push(unhideStatement(db, "keyword_not_matched"));
+    statements.push(unhideStatement(db, "unverified_source"));
+  }
+  if (strictNext && !strictPrev) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE messages SET gv_filter_state = 'hidden', gv_filter_reason = 'unverified_source'
+           WHERE source_type = 'google-voice' AND gv_filter_state IS NULL
+             AND gv_source_state IN ('unverified', 'uncertain')`,
+        ),
+    );
+  }
+  if (statements.length > 0) await db.batch(statements);
+}
+
+function unhideStatement(db: D1Database, reason: string): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE messages SET gv_filter_state = NULL
+       WHERE source_type = 'google-voice' AND gv_filter_state = 'hidden' AND gv_filter_reason = ?`,
+    )
+    .bind(reason);
 }
 
 export async function countEnabledKeywords(db: D1Database): Promise<number> {

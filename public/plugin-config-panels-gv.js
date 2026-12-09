@@ -523,6 +523,8 @@ async function renderGvSettings(panel) {
   const keywords = Array.isArray(body.keywords) ? body.keywords : [];
 
   // Mode (v5 §4): two explicit modes; the allowlist needs at least one word.
+  // Receive-first: a mode only decides display; unmatched mail is stored and
+  // shows up in the filtered view below.
   const modeCard = el("section", "plugin-record");
   modeCard.append(el("h3", null, t("gv.settings.mode")));
   const allLabel = el("label", "filter-field");
@@ -540,16 +542,22 @@ async function renderGvSettings(panel) {
   modeCard.append(allLabel, allowLabel);
   panel.append(modeCard);
 
-  // Smart matching + compat policy.
+  // Display-filter toggles (receive-first, default all OFF): the master
+  // switch and the strict source mode. Nothing is filtered unless the admin
+  // turns these on; intake never drops mail regardless.
   const togglesCard = el("section", "plugin-record");
+  const master = el("input");
+  master.type = "checkbox";
+  master.checked = settings.filter_enabled === true;
+  togglesCard.append(field(t("gv.settings.filterMaster"), master, t("gv.settings.filterMasterHint")));
+  const strict = el("input");
+  strict.type = "checkbox";
+  strict.checked = settings.strict_source === true;
+  togglesCard.append(field(t("gv.settings.strictSource"), strict, t("gv.settings.strictSourceHint")));
   const smart = el("input");
   smart.type = "checkbox";
   smart.checked = settings.smart_enabled !== false;
   togglesCard.append(field(t("gv.settings.smart"), smart, t("gv.settings.smartHint")));
-  const compat = el("input");
-  compat.type = "checkbox";
-  compat.checked = settings.compat_accept_unverified === true;
-  togglesCard.append(field(t("gv.settings.compat"), compat, t("gv.settings.compatHint")));
   panel.append(togglesCard);
 
   // Keywords tag editor (v5 §4).
@@ -651,7 +659,8 @@ async function renderGvSettings(panel) {
       revision,
       mode: allowRadio.checked ? "allowlist" : "all",
       smart_enabled: smart.checked,
-      compat_accept_unverified: compat.checked,
+      filter_enabled: master.checked,
+      strict_source: strict.checked,
       keywords: [...list],
     };
     const result = await put(`/api/plugins/${GV}/settings`, payload);
@@ -693,6 +702,10 @@ async function renderGvSettings(panel) {
   previewCard.append(previewText, previewRun, previewResult);
   panel.append(previewCard);
 
+  // Filtered / quarantined view (receive-first): everything the display rules
+  // hid, in full, with release and delete per item.
+  panel.append(gvFilteredCard());
+
   // Passive diagnostics (v5 §6): reasons and counts only.
   const diagCard = el("section", "plugin-record");
   diagCard.append(el("h3", null, t("gv.diagnostics.title")));
@@ -725,6 +738,134 @@ async function renderGvSettings(panel) {
       diagRows.append(el("p", "empty", t("gv.diagnostics.noEvents")));
     }
   })();
+}
+
+// Filtered / quarantined view (receive-first): hidden Voice SMS and
+// quarantined non-SMS mail in full, with per-item release and delete.
+function gvFilteredCard() {
+  const card = el("section", "plugin-record");
+  card.append(el("h3", null, t("gv.settings.filteredTitle")));
+  card.append(el("p", "subtle", t("gv.settings.filteredHint")));
+  const list = el("div", "stack");
+  card.append(list);
+  void (async () => {
+    const { ok, body } = await gvApi("/filtered");
+    if (!ok) return;
+    const hidden = Array.isArray(body.hidden) ? body.hidden : [];
+    const quarantined = Array.isArray(body.quarantined) ? body.quarantined : [];
+    if (hidden.length === 0 && quarantined.length === 0) {
+      list.append(el("p", "empty", t("gv.settings.filteredEmpty")));
+      return;
+    }
+    const reasonLabel = { keyword_not_matched: t("gv.filtered.reasonKeyword"), unverified_source: t("gv.filtered.reasonSource") };
+    const sourceLabel = { trusted: t("gv.filtered.sourceTrusted"), unverified: t("gv.filtered.sourceUnverified"), uncertain: t("gv.filtered.sourceUncertain") };
+    for (const item of hidden) {
+      const row = el("div", "plugin-address-line");
+      const head = [formatDateTime(item.received_at), item.from || "", sourceLabel[item.source_state] || item.source_state || ""];
+      if (item.filter_reason) head.push(reasonLabel[item.filter_reason] || item.filter_reason);
+      row.append(el("span", "subtle", head.join(" · ")));
+      const content = el("span", "plugin-mono");
+      content.textContent = item.content || "";
+      content.style.wordBreak = "break-all";
+      row.append(content);
+      const release = button("gv.filtered.release", "secondary plugin-mini");
+      release.addEventListener("click", async () => {
+        const result = await post(`/api/plugins/${GV}/filtered/messages/${item.id}/release`, {});
+        if (result.ok) {
+          toast(t("plugin.saved"));
+          row.remove();
+        } else {
+          toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
+        }
+      });
+      row.append(release);
+      const remove = button("common.delete", "ghost plugin-mini");
+      remove.addEventListener("click", async () => {
+        const confirmed = await openModal({
+          title: t("common.delete"),
+          text: t("gv.filtered.deleteConfirm"),
+          confirmLabel: t("common.delete"),
+          danger: true,
+        });
+        if (!confirmed) return;
+        const result = await del(`/api/plugins/${GV}/filtered/messages/${item.id}`);
+        if (result.ok) {
+          row.remove();
+        } else {
+          toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
+        }
+      });
+      row.append(remove);
+      list.append(row);
+    }
+    for (const item of quarantined) {
+      const row = el("div", "plugin-address-line");
+      const head = [
+        formatDateTime(item.created_at),
+        item.sender || "",
+        item.subject || "",
+        item.classification,
+        sourceLabel[item.source_state] || item.source_state || "",
+      ];
+      row.append(el("span", "subtle", head.join(" · ")));
+      const content = el("span", "plugin-mono");
+      content.textContent = item.content || "";
+      content.style.wordBreak = "break-all";
+      row.append(content);
+      if (item.released) row.append(badge(t("gv.filtered.released"), "is-ok"));
+      const release = button("gv.filtered.release", "secondary plugin-mini");
+      release.addEventListener("click", async () => {
+        const result = await post(`/api/plugins/${GV}/filtered/quarantine/${item.id}/release`, {});
+        if (result.ok) {
+          toast(t("plugin.saved"));
+          row.replaceWith(gvQuarantineReleasedRow(item, sourceLabel));
+        } else {
+          toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
+        }
+      });
+      row.append(release);
+      const remove = button("common.delete", "ghost plugin-mini");
+      remove.addEventListener("click", async () => {
+        const result = await del(`/api/plugins/${GV}/filtered/quarantine/${item.id}`);
+        if (result.ok) {
+          row.remove();
+        } else {
+          toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
+        }
+      });
+      row.append(remove);
+      list.append(row);
+    }
+  })();
+  return card;
+}
+
+function gvQuarantineReleasedRow(item, sourceLabel) {
+  const row = el("div", "plugin-address-line");
+  const head = [
+    formatDateTime(item.created_at),
+    item.sender || "",
+    item.subject || "",
+    item.classification,
+    sourceLabel[item.source_state] || item.source_state || "",
+  ];
+  row.append(el("span", "subtle", head.join(" · ")));
+  const content = el("span", "plugin-mono");
+  content.textContent = item.content || "";
+  content.style.wordBreak = "break-all";
+  row.append(content);
+  row.append(badge(t("gv.filtered.released"), "is-ok"));
+  const remove = button("common.delete", "ghost plugin-mini");
+  remove.addEventListener("click", async () => {
+    const result = await del(`/api/plugins/${GV}/filtered/quarantine/${item.id}`);
+    if (result.ok) {
+      row.remove();
+    } else {
+      toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
+    }
+  });
+  row.append(remove);
+  return row;
 }
 
 export { renderGoogleVoicePanel };
