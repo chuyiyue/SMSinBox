@@ -1,7 +1,14 @@
-// Google Voice panel (v5 §2/§3/§4): two areas only — inbox addresses and
+// Google Voice panel (v5 §2/§3/§4): two tabs only — inbox addresses and
 // settings. No wizard, no challenge codes, no route tests, no primary
 // address. Saving an address makes it ready to receive; external routing is
 // a collapsible one-time guide, never a gate.
+// Layout (settings simplification, 0.2.23): one plugin, one flat card. The
+// controls an admin actually touches stay visible; one-time or rare surfaces
+// (domains, connect guide with forward confirmations, expansions, rule
+// preview, filtered view, diagnostics) sit behind default-collapsed folds —
+// the same pattern as the notify page's webhook/bark advanced blocks. Long
+// explanations fold behind the circle-alert hint icon instead of running as
+// permanent hint lines; redundant hints were deleted outright.
 import { toast, t, formatDateTime } from "./common.js";
 import { openModal } from "./ui.js";
 import { el, button, field, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows } from "./plugin-panels-shared.js";
@@ -15,11 +22,44 @@ function gvApi(path, init) {
   return call(`/api/plugins/${GV}${path}`, init);
 }
 
+// ─── Presentation helpers ───────────────────────────────────────────────────
+
+/** A default-collapsed fold: the notify page's advanced-block pattern. */
+function fold(titleKey, extraClass) {
+  const card = el("details", `fold plugin-fold${extraClass ? ` ${extraClass}` : ""}`);
+  card.append(el("summary", null, t(titleKey)));
+  return card;
+}
+
+/** Circle-alert hint icon: the few necessary long explanations live behind it. */
+function hintTip(textKey) {
+  const tip = el("details", "plugin-hint-tip");
+  const icon = el("summary");
+  icon.setAttribute("aria-label", t("gv.settings.hint"));
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", "/icons.svg#icon-circle-alert");
+  svg.append(use);
+  icon.append(svg);
+  tip.append(icon, el("p", "subtle", t(textKey)));
+  return tip;
+}
+
+/** A section heading, with an optional hint icon instead of a hint line. */
+function heading(labelKey, hintKey) {
+  const head = el("h3", "plugin-record-head");
+  head.append(el("span", null, t(labelKey)));
+  if (hintKey) head.append(hintTip(hintKey));
+  return head;
+}
+
 // ─── Panel shell ────────────────────────────────────────────────────────────
 
 function renderGoogleVoicePanel(host, plugin) {
   pluginEnabled = Boolean(plugin.status && plugin.status.enabled);
-  host.append(gvSummary(plugin));
   const tabs = el("div", "tabs plugin-tabs");
   const views = [
     { key: "addresses", label: t("gv.tab.addresses"), render: renderGvAddresses },
@@ -48,43 +88,6 @@ function renderGoogleVoicePanel(host, plugin) {
   void views[0].render(panels.get(active));
 }
 
-/** Header strip (v5 §2): plugin toggle state, address count, last receive. */
-function gvSummary(plugin) {
-  const strip = el("div", "plugin-summary");
-  const enabled = Boolean(plugin.status && plugin.status.enabled);
-  const items = [
-    [enabled ? t("gv.summary.pluginOn") : t("gv.summary.pluginOff"), enabled ? "is-ok" : "is-muted"],
-    ["—", ""],
-    ["—", ""],
-  ];
-  const values = [];
-  items.forEach(([value, tone], index) => {
-    const item = el("div", "plugin-summary-item");
-    if (index === 0) {
-      item.append(badge(value, tone));
-    } else {
-      item.append(el("span", "plugin-summary-value", value));
-    }
-    if (index === 1) item.prepend(el("span", "plugin-summary-label", t("gv.summary.addresses")));
-    if (index === 2) item.prepend(el("span", "plugin-summary-label", t("gv.summary.lastReceived")));
-    values.push((data) => {
-      const node = item.querySelector(".plugin-summary-value");
-      if (node) node.textContent = data;
-    });
-    strip.append(item);
-  });
-  void (async () => {
-    const { ok, body } = await gvApi("/summary");
-    if (!ok) {
-      strip.replaceWith(disabledHint());
-      return;
-    }
-    values[1](String(body.addresses ?? 0));
-    values[2](body.last_received_at ? formatDateTime(body.last_received_at) : t("gv.summary.never"));
-  })();
-  return strip;
-}
-
 // ─── Tab: inbox addresses ───────────────────────────────────────────────────
 
 async function loadAddresses() {
@@ -111,21 +114,21 @@ async function renderGvAddresses(panel) {
     return;
   }
 
-  panel.append(gvGuideCard(domains.domains));
-
+  // The common path first: the address book, flat. One-time surfaces fold
+  // below (domains, connect guide with the forward confirmations).
   const toolbar = el("div", "plugin-toolbar");
   const add = button("gv.address.add", "primary");
   add.addEventListener("click", () => void openGvAddressDialog(panel, domains.domains));
   toolbar.append(add);
   panel.append(toolbar);
 
-  panel.append(gvDomainsBlock(domains.domains, panel));
-
   if (addresses.addresses.length === 0) {
     panel.append(el("p", "empty", t("gv.address.empty")));
-    return;
   }
   for (const address of addresses.addresses) panel.append(gvAddressRecord(address, panel));
+
+  panel.append(gvDomainsBlock(domains.domains, panel));
+  panel.append(gvGuideCard(domains.domains));
 }
 
 // ─── Address records ────────────────────────────────────────────────────────
@@ -189,11 +192,10 @@ function gvAddressRecord(address, panel) {
   return record;
 }
 
-// ─── Domains block (inline management, v5 §2.1) ─────────────────────────────
+// ─── Domains (advanced fold, v5 §2.1) ───────────────────────────────────────
 
 function gvDomainsBlock(domains, panel) {
-  const block = el("details", "plugin-record gv-domains");
-  block.append(el("summary", null, t("gv.domains.title")));
+  const block = fold("gv.domains.title", "gv-domains");
   const body = el("div", "stack");
 
   const form = el("form", "plugin-form");
@@ -254,12 +256,11 @@ function gvDomainsBlock(domains, panel) {
   return block;
 }
 
-// ─── Collapsible how-to-connect card (v5 §3) ───────────────────────────────
+// ─── Collapsible how-to-connect fold (v5 §3) ───────────────────────────────
 
 function gvGuideCard(domains) {
-  const card = el("details", "plugin-record gv-guide");
+  const card = fold("gv.guide.title", "gv-guide");
   card.setAttribute("data-gv-guide", "");
-  card.append(el("summary", null, t("gv.guide.title")));
   const body = el("div", "stack");
   const steps = ["gv.guide.step1", "gv.guide.step2", "gv.guide.step3", "gv.guide.noToken"];
   for (const key of steps) body.append(el("p", "subtle", t(key)));
@@ -522,11 +523,12 @@ async function renderGvSettings(panel) {
   let revision = Number(settings.revision ?? 1);
   const keywords = Array.isArray(body.keywords) ? body.keywords : [];
 
-  // Mode (v5 §4): two explicit modes; the allowlist needs at least one word.
-  // Receive-first: a mode only decides display; unmatched mail is stored and
-  // shows up in the filtered view below.
+  // Visible group: mode, the display-filter switches and the keyword
+  // allowlist — the controls an admin actually touches. Receive-first: a
+  // mode only decides display; unmatched mail is stored and shows up in
+  // the filtered fold below.
   const modeCard = el("section", "plugin-record");
-  modeCard.append(el("h3", null, t("gv.settings.mode")));
+  modeCard.append(heading("gv.settings.mode", "gv.settings.modeHint"));
   const allLabel = el("label", "filter-field");
   const allRadio = el("input");
   allRadio.type = "radio";
@@ -549,24 +551,27 @@ async function renderGvSettings(panel) {
   const master = el("input");
   master.type = "checkbox";
   master.checked = settings.filter_enabled === true;
-  togglesCard.append(field(t("gv.settings.filterMaster"), master, t("gv.settings.filterMasterHint")));
+  const masterField = field(t("gv.settings.filterMaster"), master);
+  masterField.append(hintTip("gv.settings.filterMasterHint"));
+  togglesCard.append(masterField);
   const strict = el("input");
   strict.type = "checkbox";
   strict.checked = settings.strict_source === true;
-  togglesCard.append(field(t("gv.settings.strictSource"), strict, t("gv.settings.strictSourceHint")));
+  togglesCard.append(field(t("gv.settings.strictSource"), strict));
   const smart = el("input");
   smart.type = "checkbox";
   smart.checked = settings.smart_enabled !== false;
-  togglesCard.append(field(t("gv.settings.smart"), smart, t("gv.settings.smartHint")));
+  togglesCard.append(field(t("gv.settings.smart"), smart));
   panel.append(togglesCard);
 
-  // Keywords tag editor (v5 §4).
+  // Keywords tag editor (v5 §4): chips plus one batch input, saved together
+  // with the mode and switches above in a single settings PUT.
   const keywordsCard = el("section", "plugin-record");
-  keywordsCard.append(el("h3", null, t("gv.settings.keywords")));
-  keywordsCard.append(el("p", "subtle", t("gv.settings.keywordsHint")));
+  keywordsCard.append(heading("gv.settings.keywords"));
   const chips = el("div", "plugin-keyword-chips");
   const list = new Set(keywords.map((keyword) => keyword.text));
   const input = textField("", { placeholder: t("gv.settings.keywordPlaceholder"), maxlength: 128 });
+  input.setAttribute("aria-label", t("gv.settings.keywords"));
   const saveKeywords = button("gv.settings.saveKeywords", "primary");
 
   function paintChips() {
@@ -603,13 +608,12 @@ async function renderGvSettings(panel) {
   });
   input.addEventListener("blur", () => addFromInput());
   paintChips();
-  keywordsCard.append(chips, field(t("gv.settings.keywords"), input));
-  keywordsCard.append(saveKeywords);
+  keywordsCard.append(chips, input, saveKeywords);
   panel.append(keywordsCard);
 
-  // Expansions viewer (v5 §5.2): inspect, remove a wrong term, regenerate.
-  const expansionsCard = el("section", "plugin-record");
-  expansionsCard.append(el("h3", null, t("gv.settings.expansions")));
+  // Expansions viewer (v5 §5.2) — advanced fold: inspect, remove a wrong
+  // term, regenerate.
+  const expansionsCard = fold("gv.settings.expansions", "gv-expansions");
   const expansionsList = el("div", "stack");
   expansionsCard.append(expansionsList);
   panel.append(expansionsCard);
@@ -617,7 +621,7 @@ async function renderGvSettings(panel) {
   function paintExpansions(rows) {
     expansionsList.replaceChildren();
     if (!rows.length) {
-      expansionsList.append(el("p", "empty", t("gv.settings.keywords")));
+      expansionsList.append(el("p", "empty", t("gv.settings.expansionsEmpty")));
       return;
     }
     for (const keyword of rows) {
@@ -675,9 +679,9 @@ async function renderGvSettings(panel) {
   }
   saveKeywords.addEventListener("click", () => void saveAll());
 
-  // Rule preview (v5 §4): local computation via the backend, no mail is sent.
-  const previewCard = el("section", "plugin-record");
-  previewCard.append(el("h3", null, t("gv.settings.previewTitle")));
+  // Rule preview (v5 §4) — advanced fold: local computation via the backend,
+  // no mail is sent.
+  const previewCard = fold("gv.settings.previewTitle", "gv-preview");
   const previewText = el("textarea", "plugin-keyword-preview");
   previewText.rows = 3;
   previewText.placeholder = t("gv.settings.previewPlaceholder");
@@ -702,14 +706,12 @@ async function renderGvSettings(panel) {
   previewCard.append(previewText, previewRun, previewResult);
   panel.append(previewCard);
 
-  // Filtered / quarantined view (receive-first): everything the display rules
-  // hid, in full, with release and delete per item.
+  // Filtered / quarantined view (receive-first) — advanced fold: everything
+  // the display rules hid, in full, with release and delete per item.
   panel.append(gvFilteredCard());
 
-  // Passive diagnostics (v5 §6): reasons and counts only.
-  const diagCard = el("section", "plugin-record");
-  diagCard.append(el("h3", null, t("gv.diagnostics.title")));
-  diagCard.append(el("p", "subtle", t("gv.diagnostics.hint")));
+  // Passive diagnostics (v5 §6) — advanced fold: reasons and counts only.
+  const diagCard = fold("gv.diagnostics.title", "gv-diagnostics");
   const diagRows = el("div", "stack");
   diagCard.append(diagRows);
   panel.append(diagCard);
@@ -743,9 +745,7 @@ async function renderGvSettings(panel) {
 // Filtered / quarantined view (receive-first): hidden Voice SMS and
 // quarantined non-SMS mail in full, with per-item release and delete.
 function gvFilteredCard() {
-  const card = el("section", "plugin-record");
-  card.append(el("h3", null, t("gv.settings.filteredTitle")));
-  card.append(el("p", "subtle", t("gv.settings.filteredHint")));
+  const card = fold("gv.settings.filteredTitle", "gv-filtered");
   const list = el("div", "stack");
   card.append(list);
   void (async () => {
