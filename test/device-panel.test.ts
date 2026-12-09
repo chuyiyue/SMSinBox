@@ -300,6 +300,26 @@ describe("devices page", () => {
     expect(js).not.toContain("view.shortcut");
   });
 
+  it("drops the stale-note row from device cards but keeps stale info in the drawer", () => {
+    const devicesJs = readFileSync("public/devices.js", "utf8");
+    const detailJs = readFileSync("public/device-detail.js", "utf8");
+    const storeJs = readFileSync("public/device-store.js", "utf8");
+    // Cards render the same rows for stale and normal devices: no stale-note
+    // insertion, so a stale device cannot grow an extra line.
+    expect(devicesJs).not.toContain("stale-note");
+    expect(devicesJs).not.toContain("devices.staleNote");
+    expect(devicesJs).toContain("body.append(facts, actions)");
+    // The drawer still shows the stale state (warn presence dot + label with
+    // the last report time) computed in the device store.
+    expect(detailJs).toContain("presenceDot(deviceStateOf(device))");
+    expect(detailJs).toContain("presenceLabel(deviceStateOf(device))");
+    expect(storeJs).toContain("stale: false");
+    expect(storeJs).toContain('key: stale ? "stale" : "recent"');
+    // The i18n key is gone from both locales once nothing references it.
+    expect(MESSAGES["zh-CN"]).not.toHaveProperty("devices.staleNote");
+    expect(MESSAGES.en).not.toHaveProperty("devices.staleNote");
+  });
+
   it("keeps the yellow credential box and the phone breakpoints", () => {
     expect(readFileSync("public/css/tokens.css", "utf8")).toContain("--warn-bg: #fff7e8");
     expect(css).toMatch(/\.token-box \{ background: var\(--warn-bg\);/);

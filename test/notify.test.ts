@@ -813,35 +813,97 @@ describe("meowpush", () => {
     expect(JSON.stringify(body)).not.toContain(PUSH_KEY);
   });
 
-  it("reports a clear error when testing a disabled channel", async () => {
-    const stored = row({ kind: "meowpush", config: JSON.stringify({ push_key: PUSH_KEY }), enabled: 0 });
+  it("test-sends a disabled channel without changing its enabled state", async () => {
+    const pushKey = "mpdvSecretKey12345";
+    const stored = row({ kind: "meowpush", config: JSON.stringify({ push_key: pushKey }), enabled: 0 });
+    const inserts: unknown[][] = [];
+    const updates: unknown[][] = [];
     const db = {
       prepare(sql: string) {
+        let args: unknown[] = [];
         const statement = {
-          bind() { return statement; },
+          bind(...values: unknown[]) { args = values; return statement; },
           async first() {
             if (sql.includes("FROM sessions s")) return sessionUser();
             if (sql.includes("FROM notify_channels")) return stored;
             return null;
           },
           async all() { return { results: [] }; },
-          async run() { return { meta: { changes: 1 } }; },
+          async run() {
+            if (sql.includes("INSERT INTO push_logs")) inserts.push(args);
+            if (sql.includes("UPDATE notify_channels")) updates.push(args);
+            return { meta: { changes: 1 } };
+          },
         };
         return statement;
       },
     } as unknown as D1Database;
-    const response = await handleApi(
-      new Request("https://sms.example/api/v1/notifications/11111111-1111-4111-8111-111111111111/test", {
-        method: "POST",
-        headers: { cookie: "smsinbox_session=sms_session_token_value", "content-type": "application/json" },
-        body: "{}",
-      }),
-      authedEnv(db),
-    );
-    expect(response.status).toBe(409);
-    const body = await response.json() as { ok: boolean; error: string };
-    expect(body.ok).toBe(false);
-    expect(body.error).toContain("渠道未启用");
+    let fetches = 0;
+    vi.stubGlobal("fetch", async () => {
+      fetches += 1;
+      return Response.json({ accepted: 1, failed: 0, results: [{ key: pushKey, status: "accepted" }] });
+    });
+    try {
+      const response = await handleApi(
+        new Request("https://sms.example/api/v1/notifications/11111111-1111-4111-8111-111111111111/test", {
+          method: "POST",
+          headers: { cookie: "smsinbox_session=sms_session_token_value", "content-type": "application/json" },
+          body: "{}",
+        }),
+        authedEnv(db),
+      );
+      expect(response.status).toBe(200);
+      const body = await response.json() as { ok: boolean };
+      expect(body.ok).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // The disabled channel really received the test push...
+    expect(fetches).toBe(1);
+    // ...a source=test push log was recorded...
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]?.[5]).toBe("test");
+    // ...and the channel's enabled flag was left untouched.
+    expect(updates).toHaveLength(0);
+  });
+
+  it("deliverChannels skips disabled channels unless the test bypass is passed", async () => {
+    const disabled = channel({
+      kind: "webhook",
+      config: { url: "https://gateway.example.com/push" },
+      enabled: false,
+    });
+    const enabled = channel({
+      id: "22222222-2222-4222-8222-222222222222",
+      kind: "webhook",
+      config: { url: "https://gateway.example.com/push" },
+      enabled: true,
+    });
+    const payload = { title: "t", text: "x" };
+    const makeDeps = (calls: string[]): NotifyDeps => ({
+      fetch: async (input) => {
+        calls.push(String(input));
+        return Response.json({ ok: true });
+      },
+      openSmtp: async () => {
+        throw new Error("unused");
+      },
+    });
+
+    // Default (real SMS) path: the disabled channel is skipped entirely.
+    const realCalls: string[] = [];
+    const realResults = await deliverChannels([disabled, enabled], payload, makeDeps(realCalls));
+    expect(realCalls).toHaveLength(1);
+    expect(realResults).toEqual([{ id: enabled.id, kind: "webhook", ok: true }]);
+
+    // Test-only bypass: the disabled channel is delivered to as well.
+    const testCalls: string[] = [];
+    const testResults = await deliverChannels([disabled, enabled], payload, makeDeps(testCalls), { includeDisabled: true });
+    expect(testCalls).toHaveLength(2);
+    expect(testResults).toEqual([
+      { id: disabled.id, kind: "webhook", ok: true },
+      { id: enabled.id, kind: "webhook", ok: true },
+    ]);
   });
 });
 

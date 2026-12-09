@@ -21,7 +21,7 @@ import {
 } from "./common.js";
 import { deviceStateOf, ensureDevices, getDevices, noteDeviceSeen, refreshDevices } from "./device-store.js";
 import { registerView } from "./shell.js";
-import { addFact, credentialBoxes, describeDevice, DEVICE_TYPES, isStale, presenceDot, presenceLabel, pushConfirm, pushIdOf } from "./device-panel.js";
+import { addFact, credentialBoxes, describeDevice, DEVICE_TYPES, presenceDot, presenceLabel, pushConfirm, pushIdOf } from "./device-panel.js";
 import { closeDeviceDetail, openDeviceDetail, removeDevice, runPush } from "./device-detail.js";
 import { applyI18n, t } from "./i18n.js";
 
@@ -751,12 +751,6 @@ function renderDevice(device, entry) {
   });
   actions.append(more);
 
-  if (isStale(view.received)) {
-    const note = document.createElement("p");
-    note.className = "stale-note";
-    note.textContent = t("devices.staleNote");
-    body.append(note);
-  }
   body.append(facts, actions);
   row.append(head, body);
   return row;
