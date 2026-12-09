@@ -66,10 +66,6 @@ function renderPluginCard(plugin) {
   head.append(title, badge);
   card.append(head);
 
-  const meta = el("p", "plugin-meta");
-  meta.textContent = t("plugin.versionLine", { version: plugin.version, sdk: plugin.sdk });
-  card.append(meta);
-
   if (!plugin.compiled) return card;
 
   const actions = el("div", "plugin-actions");
