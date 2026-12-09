@@ -1,6 +1,7 @@
 # SMSinBox Bark 推送渠道升级报告 — 可选自定义请求头 (0.2.17)
 
 - 分支：`feat/bark-headers`（基于 `origin/main` `71773d8`，0.2.16）
+- PR：**https://github.com/chuyiyue/SMSinBox/pull/130**（`gh pr create --base main`，未合 main、未部署，等 Roye 确认）
 - 设计文档：`~/workspace/user/files/SMSinBox-Bark.md`（§3–§4 已逐条实现，§5 逐条验收见下）
 - 版本：main 为 0.2.16 → bump 到 **0.2.17**（package.json + package-lock.json；package-lock 此前停留在 0.2.15，一并补齐）
 
