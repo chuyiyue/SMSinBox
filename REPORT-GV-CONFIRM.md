@@ -1,6 +1,8 @@
 # REPORT-GV-CONFIRM — Google Voice 转发确认码在无 CONTENT_KEY 部署上存不进去的修复
 
-- 分支：`fix/gv-confirmation-no-content-key`（基底 `origin/main` = bb562f9f，0.2.21）
+- 分支：`fix/gv-confirmation-no-content-key`（基底 `origin/main` = bb562f9f，0.2.21），已推送
+- 提交：`bbf1f0a`（fix(gv): store forward confirmation without CONTENT_KEY (0.2.22)）
+- PR：https://github.com/chuyiyue/SMSinBox/pull/134（base main，未合并、未部署）
 - 版本：0.2.21 → **0.2.22**（`package.json`；`src/version.ts` 直接 import package.json，自动同步）
 
 ## 根因
