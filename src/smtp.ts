@@ -1,3 +1,5 @@
+import { bytesToBase64 } from "./auth";
+
 export class SmtpError extends Error {
   constructor(message: string, readonly code: number | null = null) {
     super(message);
@@ -152,8 +154,5 @@ function smtpCode(line: string): number {
 }
 
 function base64(value: string): string {
-  const bytes = new TextEncoder().encode(value);
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  return bytesToBase64(new TextEncoder().encode(value));
 }

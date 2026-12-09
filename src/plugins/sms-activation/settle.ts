@@ -5,7 +5,7 @@
 import { errorText, logError } from "../../log";
 import type { PluginContext } from "../core/types";
 import { reconcileUnknownOrder, syncOrder } from "./purchase";
-import { appendEvent, findAccount, listOpenOrders } from "./store";
+import { appendEvent, listOpenOrders } from "./store";
 
 export const LEASE_KEY = "settle";
 export const LEASE_TTL_MS = 45_000;
@@ -38,4 +38,3 @@ async function anyAccountEnabled(ctx: PluginContext): Promise<boolean> {
   return Boolean(row);
 }
 
-export { findAccount };

@@ -46,22 +46,25 @@ export async function sealMessage(
   };
 }
 
-export async function revealText(key: ContentKey, stored: string, encrypted: boolean): Promise<string> {
+// One reveal path for every stored field; only the failure fallback differs
+// per caller (unreadable marker / null / empty string).
+async function reveal(key: ContentKey, stored: string, encrypted: boolean): Promise<string | null> {
   if (!encrypted) return stored;
-  if (key.state !== "on") return UNREADABLE_CONTENT;
-  return (await decryptString(key.raw, stored)) ?? UNREADABLE_CONTENT;
-}
-
-export async function revealCode(key: ContentKey, stored: string | null, encrypted: boolean): Promise<string | null> {
-  if (!encrypted || stored === null) return stored;
   if (key.state !== "on") return null;
   return decryptString(key.raw, stored);
 }
 
+export async function revealText(key: ContentKey, stored: string, encrypted: boolean): Promise<string> {
+  return (await reveal(key, stored, encrypted)) ?? UNREADABLE_CONTENT;
+}
+
+export async function revealCode(key: ContentKey, stored: string | null, encrypted: boolean): Promise<string | null> {
+  if (stored === null) return null;
+  return reveal(key, stored, encrypted);
+}
+
 export async function revealRaw(key: ContentKey, stored: string, encrypted: boolean): Promise<string> {
-  if (!encrypted) return stored;
-  if (key.state !== "on") return "";
-  return (await decryptString(key.raw, stored)) ?? "";
+  return (await reveal(key, stored, encrypted)) ?? "";
 }
 
 // Callers outside message storage (TOTP secrets) reuse the same AES-GCM envelope.

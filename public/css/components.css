@@ -46,7 +46,6 @@ input:focus, select:focus, textarea:focus {
 
 input.is-invalid, select.is-invalid, textarea.is-invalid { border-color: var(--danger); }
 
-.field-error { margin: 4px 0 0; color: var(--danger-text); font-size: var(--fs-xs); }
 
 .password-field { position: relative; }
 .password-field input { padding-right: 44px; }
@@ -100,7 +99,7 @@ input.is-invalid, select.is-invalid, textarea.is-invalid { border-color: var(--d
 .callout.danger { background: var(--danger-soft); }
 .callout.ok { background: var(--success-soft); color: var(--success-text); }
 
-.badge, .tag, .status-pill {
+.badge, .tag {
   display: inline-flex;
   align-items: center;
   min-height: 22px;
@@ -119,10 +118,6 @@ input.is-invalid, select.is-invalid, textarea.is-invalid { border-color: var(--d
 }
 
 .tag { border-radius: var(--r-sm); color: var(--text-3); font-weight: 500; }
-
-.status-pill[data-push="active"] { background: var(--success-soft); color: var(--success-text); }
-.status-pill[data-push="revoked"] { background: var(--danger-soft); color: var(--danger-text); }
-.status-pill[data-push="none"] { background: var(--bg-sunken); color: var(--text-3); }
 
 .chip {
   font-family: var(--font-mono);
@@ -530,14 +525,6 @@ dialog.modal::backdrop { background: var(--overlay); }
   color: var(--accent-text);
 }
 
-.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.compare article {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  padding: 16px;
-}
-
 .stack { display: grid; gap: 12px; }
 
 details.fold {
@@ -549,13 +536,6 @@ details.fold {
 
 details.fold summary { cursor: pointer; font-weight: 600; }
 details.fold[open] summary { margin-bottom: 8px; }
-
-.limits {
-  background: var(--warning-soft);
-  color: var(--warning-text);
-  border-radius: var(--r-md);
-  padding: 12px 14px;
-}
 
 .stale-note { margin: 0; color: var(--warning-text); font-size: var(--fs-sm); }
 
@@ -574,86 +554,11 @@ kbd {
    inbox now; other pages adopt them in Phase 2.
    ------------------------------------------------------------------------- */
 
-/* FilterBar */
-.filterbar,
-.filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  align-items: end;
-  justify-content: space-between;
-  margin-bottom: var(--space-2);
-}
-
-.filters { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: end; }
+/* FilterBar: the inbox page (pages.css) owns the concrete layout. */
 .filters label { min-width: 140px; }
 
-/* CodeChip: tap to copy with an inline "copied" state. */
-.code-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 3px 9px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  font-family: var(--font-mono);
-  font-size: var(--fs-sm);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.08em;
-  line-height: 1.3;
-  cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
-}
 
-.code-chip:hover { background: var(--surface-hover); border-color: var(--border-strong); }
-.code-chip .icon { width: 13px; height: 13px; opacity: 0.55; }
-.code-chip.is-copied {
-  background: var(--success-soft);
-  border-color: transparent;
-  color: var(--success-text);
-}
-.code-chip.is-copied .icon { display: none; }
 
-/* StatusIndicator: a dot plus optional text. */
-.status-indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-2);
-  font-size: var(--fs-sm);
-  white-space: nowrap;
-}
-
-.status-indicator::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--text-3);
-}
-
-.status-indicator[data-status="ok"] { color: var(--success-text); }
-.status-indicator[data-status="ok"]::before { background: var(--success); }
-.status-indicator[data-status="warn"] { color: var(--warning-text); }
-.status-indicator[data-status="warn"]::before { background: var(--warning); }
-.status-indicator[data-status="danger"] { color: var(--danger-text); }
-.status-indicator[data-status="danger"]::before { background: var(--danger); }
-.status-indicator[data-status="idle"] { color: var(--text-3); }
-.status-indicator[data-status="idle"]::before { background: var(--text-3); }
-
-/* EmptyState */
-.empty-state .icon,
-.empty-state-icon {
-  width: 32px;
-  height: 32px;
-  color: var(--text-3);
-  opacity: 0.7;
-}
 
 .empty-state .empty-actions {
   display: flex;
@@ -663,11 +568,6 @@ kbd {
   margin-top: var(--space-1);
 }
 
-/* ConfigDialog / ConfirmDialog sit on the shared modal primitive. */
-.config-dialog .modal-card { width: min(560px, 100%); }
-.confirm-dialog .modal-card { width: min(420px, 100%); }
-.config-dialog form { display: grid; gap: var(--space-3); }
-.config-dialog .modal-actions { margin-top: var(--space-5); }
 
 @keyframes drawer-in {
   from { transform: translateX(24px); opacity: 0; }
@@ -691,14 +591,14 @@ kbd {
   .modal, dialog.modal, dialog.modal.wide { width: 100%; max-height: 92dvh; }
   dialog.modal, dialog.modal.wide { position: fixed; inset: auto 0 0 0; height: fit-content; margin: 0; }
   .modal-card { border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
-  .compare, .kind-grid { grid-template-columns: 1fr; }
+  .kind-grid { grid-template-columns: 1fr; }
   .toasts {
     left: 50%;
     right: auto;
     bottom: calc(env(safe-area-inset-bottom) + 12px);
     transform: translateX(-50%);
   }
-  button.chip, .code-chip { min-height: 36px; }
+  button.chip { min-height: 36px; }
   .segment { min-height: 44px; }
 }
 

@@ -2,7 +2,6 @@
 // Google Voice email. Bounded and defensive: it never fetches remote parts,
 // never executes HTML, and returns plain text only.
 import { decodeQuotedPrintable } from "../core/email-limits";
-import { decodeMimeHeader } from "../core/email-limits";
 
 export const MAX_MIME_DEPTH = 8;
 export const MAX_PARTS = 50;
@@ -151,8 +150,3 @@ export function stripHtml(input: string): string {
     .trim();
 }
 
-/** Decode a header value once (subject has encoded-words). */
-export function decodedHeader(headers: Map<string, string>, name: string): string {
-  const value = headers.get(name.toLowerCase()) ?? "";
-  return value ? decodeMimeHeader(value) : "";
-}

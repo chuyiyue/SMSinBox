@@ -119,10 +119,6 @@ export function isKnownSourceType(value: string): boolean {
   return (SOURCE_TYPES as readonly string[]).includes(value);
 }
 
-export function findSourceDescriptor(id: string): SourceDescriptor | null {
-  return SOURCE_CATALOG.find((entry) => entry.id === id) ?? null;
-}
-
 /** A source id is format-legal when it is a plain lowercase slug (04 §7). */
 export const SOURCE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const MAX_SOURCE_FILTER = 32;
@@ -180,12 +176,6 @@ function dedupeSourceIds(parts: string[]): string[] | { ok: false; error: string
     if (!isValidSourceIdFormat(part)) return { ok: false, error: `来源 ID 非法: ${part}` };
   }
   return unique;
-}
-
-/** Legacy single-param form (`?source=a,b`); null means "all sources". */
-export function parseSourceFilter(raw: string | null): SourceSelection {
-  if (raw === null) return { ok: true, sources: null };
-  return parseSourceSelection({ mode: null, values: [raw] });
 }
 
 // ─── Per-user source preference (04 §5) ─────────────────────────────────────

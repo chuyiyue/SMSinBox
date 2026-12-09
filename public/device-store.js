@@ -40,11 +40,6 @@ export function readInboxDeviceParam(search = "") {
   return String(params.get("device") || params.get("device_id") || "");
 }
 
-export function inboxDeviceHref(id) {
-  const next = String(id || "");
-  return next ? `/?device=${encodeURIComponent(next)}` : "/";
-}
-
 export function getDevices() {
   return state.devices;
 }

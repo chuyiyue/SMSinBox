@@ -5,10 +5,9 @@
 //
 // The v4 wizard/verification endpoints are gone; short-lived 410 compat
 // stubs answer old clients so they can never force a verification again.
-import { json, readLimitedBytes } from "../../http";
+import { json, readJsonBody } from "../../http";
 import { errorText, logError } from "../../log";
 import type { PluginContext, RouteDefinition } from "../core/types";
-import { manifest } from "./manifest";
 import {
   AddressBookError,
   AddressConflictError,
@@ -39,27 +38,11 @@ import {
 import { deleteConfirmation, listConfirmations } from "./confirmations";
 import { routeParams } from "../core/router";
 
-export { manifest };
 
 export function isReady(_ctx: PluginContext): Promise<boolean> {
   // Ready once the tables exist; an address without external routing simply
   // gets no mail. There is no unsafe default and nothing to force-verify.
   return Promise.resolve(true);
-}
-
-async function readJson(request: Request): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }> {
-  const bytes = await readLimitedBytes(request, 32 * 1024);
-  if (bytes === null) return { ok: false, response: json({ ok: false, error: "请求体过大" }, 413) };
-  if (bytes.byteLength === 0) return { ok: false, response: json({ ok: false, error: "请求体为空" }, 400) };
-  try {
-    const value = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      return { ok: false, response: json({ ok: false, error: "请求体无效" }, 400) };
-    }
-    return { ok: true, value: value as Record<string, unknown> };
-  } catch {
-    return { ok: false, response: json({ ok: false, error: "JSON 无法解析" }, 400) };
-  }
 }
 
 function addressErrorResponse(error: unknown): Response {
@@ -178,13 +161,12 @@ export const routes: readonly RouteDefinition[] = [
     method: "POST",
     auth: "admin-sensitive",
     handler: async ({ request, plugin, user }) => {
-      if (!user) return json({ ok: false, error: "未登录" }, 401);
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 32 * 1024, true);
       if (!body.ok) return body.response;
       const mode = body.value.mode === "custom" ? "custom" : "auto";
       try {
         const address = await createAddress(plugin.env.DB, {
-          userId: user.id,
+          userId: user!.id,
           domainId: String(body.value.domain_id ?? ""),
           mode,
           localPart: typeof body.value.local_part === "string" ? body.value.local_part : undefined,
@@ -204,7 +186,7 @@ export const routes: readonly RouteDefinition[] = [
     auth: "admin-sensitive",
     handler: async ({ request, plugin }) => {
       const addressId = routeParams(request).addressId ?? "";
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 32 * 1024, true);
       if (!body.ok) return body.response;
       const revision = body.value.revision;
       if (typeof revision !== "number" || !Number.isSafeInteger(revision)) {
@@ -278,7 +260,7 @@ export const routes: readonly RouteDefinition[] = [
     method: "POST",
     auth: "admin-sensitive",
     handler: async ({ request, plugin }) => {
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 32 * 1024, true);
       if (!body.ok) return body.response;
       try {
         const domain = await addDomain(plugin.env.DB, String(body.value.domain ?? ""), Date.now());
@@ -294,7 +276,7 @@ export const routes: readonly RouteDefinition[] = [
     auth: "admin-sensitive",
     handler: async ({ request, plugin }) => {
       const domainId = routeParams(request).domainId ?? "";
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 32 * 1024, true);
       if (!body.ok) return body.response;
       if (typeof body.value.enabled !== "boolean") {
         return json({ ok: false, error: "没有要更新的内容" }, 400);
@@ -330,7 +312,7 @@ export const routes: readonly RouteDefinition[] = [
     method: "PUT",
     auth: "admin-sensitive",
     handler: async ({ request, plugin, ctx }) => {
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 32 * 1024, true);
       if (!body.ok) return body.response;
       const value = body.value;
       const revision = value.revision;
@@ -399,7 +381,7 @@ export const routes: readonly RouteDefinition[] = [
     method: "POST",
     auth: "admin",
     handler: async ({ request, plugin }) => {
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 32 * 1024, true);
       if (!body.ok) return body.response;
       const text = body.value.text;
       if (typeof text !== "string" || text.length === 0) {

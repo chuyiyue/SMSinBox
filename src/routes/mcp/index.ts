@@ -8,13 +8,10 @@ import { hasPermission, requireExtToken } from "../ext-auth";
 import { executeMcpTool, MCP_TOOL_REGISTRY } from "./tools";
 import {
   availablePluginTools,
-  coreToolNameConflict,
   executePluginTool,
   resolvePluginToolCall,
   toolListEntry,
 } from "../../plugins/core/mcp";
-
-export { parseTimestamp } from "./format";
 
 type WaitCtx = { waitUntil(promise: Promise<unknown>): void };
 
@@ -142,17 +139,8 @@ export async function handleMcp(request: Request, env: Env, ctx: WaitCtx = { wai
     const toolName = typeof params?.name === "string" ? params.name : "";
     const args = (params?.arguments && typeof params.arguments === "object" ? params.arguments : {}) as Record<string, unknown>;
 
-    if (coreToolNameConflict(toolName, CORE_TOOL_NAMES)) {
-      // Core tools win the name; a plugin can never intercept them.
-      const tool = MCP_TOOL_REGISTRY.find(({ name }) => name === toolName);
-      if (!tool) {
-        return json({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool: ${toolName}` } });
-      }
-      const callResult = await executeMcpTool(tool, args, env, token, new URL(request.url).origin, request.signal);
-      return json({ jsonrpc: "2.0", id, result: callResult });
-    }
-
-    // Core tool lookup first; then a plugin tool (re-validated at call time).
+    // Core tool lookup first; core tools win the name, a plugin can never
+    // intercept them. Then a plugin tool (re-validated at call time).
     const coreTool = MCP_TOOL_REGISTRY.find(({ name }) => name === toolName);
     if (coreTool) {
       const callResult = await executeMcpTool(coreTool, args, env, token, new URL(request.url).origin, request.signal);

@@ -46,8 +46,3 @@ export const PLUGIN_CATALOG = [
     sources: [{ id: "sms-activation", iconKey: "icon-message-square" }],
   },
 ];
-
-export function catalogIds() {
-  // Directory order is the catalog order; keep it stable and sorted.
-  return PLUGIN_CATALOG.map((plugin) => plugin.id);
-}

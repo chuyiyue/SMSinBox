@@ -28,7 +28,8 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env, ct
   }
 
   const now = Date.now();
-  let accepted = false;
+  // Only one email plugin runs for a given message: the first compiled,
+  // enabled handler decides, and its disposition is returned as-is.
   for (const { id, module } of handlers) {
     let status;
     try {
@@ -66,24 +67,13 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env, ct
         },
         pluginCtx,
       );
-      if (outcome.action === "accept") {
-        accepted = true;
-      } else {
-        // The plugin already rejected (or intentionally dropped); do not try
-        // another handler for the same message.
-        return outcome.action === "reject" ? "reject" : "accept";
-      }
+      return outcome.action;
     } catch (error) {
       logError({ message: "email_plugin_failed", plugin_id: id, error: errorText(error) });
       message.setReject("Plugin failed to process this message");
       return "reject";
     }
-    // Only one email plugin runs for a given message in the first cut.
-    break;
   }
-  if (!accepted) {
-    message.setReject("Email intake is disabled");
-    return "reject";
-  }
-  return "accept";
+  message.setReject("Email intake is disabled");
+  return "reject";
 }

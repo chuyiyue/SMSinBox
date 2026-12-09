@@ -84,3 +84,31 @@ export async function readLimitedBytes(request: Request, maxBytes: number): Prom
   }
   return bytes;
 }
+
+export type JsonBodyResult = { ok: true; value: unknown } | { ok: false; response: Response };
+
+export async function readJsonBody(request: Request, maxBytes: number, requireObject?: false): Promise<JsonBodyResult>;
+export async function readJsonBody(
+  request: Request,
+  maxBytes: number,
+  requireObject: true,
+): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }>;
+export async function readJsonBody(
+  request: Request,
+  maxBytes: number,
+  requireObject?: boolean,
+): Promise<JsonBodyResult> {
+  const bytes = await readLimitedBytes(request, maxBytes);
+  if (bytes === null) return { ok: false, response: json({ ok: false, error: "请求体过大" }, 413) };
+  if (bytes.byteLength === 0) return { ok: false, response: json({ ok: false, error: "请求体为空" }, 400) };
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return { ok: false, response: json({ ok: false, error: "JSON 无法解析" }, 400) };
+  }
+  if (requireObject && (!value || typeof value !== "object" || Array.isArray(value))) {
+    return { ok: false, response: json({ ok: false, error: "请求体无效" }, 400) };
+  }
+  return { ok: true, value };
+}

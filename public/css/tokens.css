@@ -38,6 +38,10 @@
   --text: #18181b;
   --text-2: #52525b;
   --text-3: #71717a;
+  --text-muted: #888;
+
+  /* Neutral chip fill (message source badge). */
+  --chip-bg: rgba(127, 127, 127, 0.14);
 
   /* Neutral primary. Kept under the old accent names so shared components
      keep working, but every value is grayscale now. */

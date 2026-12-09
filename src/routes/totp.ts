@@ -26,7 +26,7 @@ import {
   replaceRecoveryCodes,
   setTotpPending,
 } from "../db";
-import { json, readCookie, readLimitedBytes, rejectsSensitiveWrite } from "../http";
+import { json, readCookie, readJsonBody, rejectsSensitiveWrite } from "../http";
 import { logInfo } from "../log";
 import { issueSession, requireUser } from "../session";
 import { SESSION_COOKIE } from "../auth";
@@ -123,7 +123,7 @@ export async function enableTotpHandler(request: Request, env: Env): Promise<Res
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024, true);
   if (!body.ok) return body.response;
   const code = readCode(body.value.code);
   if (!code) return json({ ok: false, error: "请输入验证器上的 6 位验证码" }, 400);
@@ -169,7 +169,7 @@ export async function disableTotp(request: Request, env: Env): Promise<Response>
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024, true);
   if (!body.ok) return body.response;
   const password = readPassword(body.value.password);
   const code = readCode(body.value.code);
@@ -212,7 +212,7 @@ export async function regenerateRecoveryCodes(request: Request, env: Env): Promi
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024, true);
   if (!body.ok) return body.response;
   const password = readPassword(body.value.password);
   const code = readCode(body.value.code);
@@ -282,7 +282,7 @@ export async function startTotpChallenge(env: Env, user: { id: string; username:
 // POST /api/v1/auth/totp/verify { ticket, code }
 export async function verifyTotpLogin(request: Request, env: Env): Promise<Response> {
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024, true);
   if (!body.ok) return body.response;
   const ticket = readTicket(body.value.ticket);
   const code = readCode(body.value.code);
@@ -378,23 +378,7 @@ export async function verifySecondFactor(
   return { ok: false, error: "验证码不正确" };
 }
 
-async function readJson(
-  request: Request,
-): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }> {
-  const bytes = await readLimitedBytes(request, 8 * 1024);
-  if (bytes === null) return { ok: false, response: json({ ok: false, error: "请求体过大" }, 413) };
-  if (bytes.byteLength === 0) return { ok: false, response: json({ ok: false, error: "请求体为空" }, 400) };
-  let value: unknown;
-  try {
-    value = JSON.parse(new TextDecoder().decode(bytes));
-  } catch {
-    return { ok: false, response: json({ ok: false, error: "JSON 无法解析" }, 400) };
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return { ok: false, response: json({ ok: false, error: "请求体无效" }, 400) };
-  }
-  return { ok: true, value: value as Record<string, unknown> };
-}
+
 
 function readCode(value: unknown): string | null {
   if (typeof value !== "string") return null;

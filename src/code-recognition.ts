@@ -1,4 +1,4 @@
-import { DEFAULT_AI_MODEL, readChatResponse, resolveAiModel } from "./ai-model";
+import { DEFAULT_AI_MODEL, readChatResponse, resolveAiModel, withTimeout } from "./ai-model";
 import { extractCode, foldDigits } from "./extract";
 import { logError } from "./log";
 import type { CodeSource } from "./types";
@@ -105,16 +105,4 @@ function appearsStandalone(haystack: string, candidate: string): boolean {
   }
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("ai_timeout")), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
+

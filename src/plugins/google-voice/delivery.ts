@@ -5,6 +5,7 @@
 // body; it is recorded in gv_delivery_keys AND used as source_external_id,
 // whose unique index makes the dedup atomic at insert time.
 import { sha256Hex } from "../../auth";
+import { isUniqueViolation } from "../../db";
 import { logError, errorText } from "../../log";
 
 export async function deliveryKeyDigest(
@@ -25,7 +26,7 @@ export async function recordDeliveryKey(db: D1Database, deviceId: string, keyDig
       .run();
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes("UNIQUE constraint failed")) return false;
+    if (isUniqueViolation(error)) return false;
     logError({ message: "gv_delivery_key_failed", error: errorText(error) });
     throw error;
   }

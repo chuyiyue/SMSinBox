@@ -9,6 +9,7 @@
 // Addresses are never re-used: deleting or editing away an address writes a
 // reservation (tombstone) in the same batch, so a stale Gmail forward can
 // never leak into a different address (v5 §2.2).
+import { isUniqueViolation } from "../../db";
 import { errorText, logError } from "../../log";
 import { createVirtualDevice } from "./virtual-device";
 
@@ -84,9 +85,6 @@ export function normalizeDomain(raw: string): string {
   return host;
 }
 
-export function normalizeDomainMode(raw: unknown): DomainMode {
-  return raw === "catch-all" ? "catch-all" : "per-address";
-}
 
 /** Random local part: `gv` + 8 base32 chars, no symbols (40 bits from 5 random bytes). */
 export function randomLocalPart(): string {
@@ -437,8 +435,4 @@ export async function touchAddressReceived(db: D1Database, addressId: string, no
   } catch (error) {
     logError({ message: "gv_address_touch_failed", error: errorText(error) });
   }
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  return error instanceof Error && error.message.includes("UNIQUE constraint failed");
 }

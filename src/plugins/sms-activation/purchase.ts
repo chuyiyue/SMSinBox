@@ -29,7 +29,6 @@ import {
 import { toMinorUnits } from "./money";
 import {
   appendEvent,
-  confirmOrder,
   consumeProviderRate,
   PROVIDER_RPS_LIMIT,
   findAccount,
@@ -383,4 +382,3 @@ function matchesOrder(row: Record<string, unknown>, order: OrderRow): boolean {
   return service === order.service && country === order.country;
 }
 
-export { confirmOrder };

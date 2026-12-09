@@ -44,3 +44,19 @@ export function readChatResponse(output: unknown): string | null {
   }
   return null;
 }
+
+// Shared by both AI features (translate.ts, code-recognition.ts): reject with
+// "ai_timeout" when the model does not answer in time.
+export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("ai_timeout")), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}

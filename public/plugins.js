@@ -13,6 +13,7 @@ import { api, initShell, isUnauthorized, loadNav, showNotice, toast } from "./co
 import { applyI18n, t } from "./i18n.js";
 import { registerView } from "./shell.js";
 import { attachPluginPanel } from "./plugin-config-panels.js";
+import { el } from "./plugin-panels-shared.js";
 
 let pluginList;
 let pluginError;
@@ -20,13 +21,6 @@ let plugins = [];
 // Per-plugin config_version for the optimistic-concurrency save of the
 // generic schema form.
 const configVersions = new Map();
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 
 async function loadPlugins() {
   try {

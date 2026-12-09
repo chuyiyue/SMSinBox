@@ -1,4 +1,4 @@
-import { readChatResponse, resolveAiModel } from "./ai-model";
+import { readChatResponse, resolveAiModel, withTimeout } from "./ai-model";
 import { errorText, logError } from "./log";
 
 // Many-to-many translation. Cloudflare's published example passes full
@@ -48,59 +48,43 @@ export const M2M_LANG_NAME: Record<string, string> = {
   "zh-Hans": "chinese",
 };
 
-// Shown on bilingual pushes. Unknown codes fall back to the code itself.
-export const SOURCE_LANG_LABEL: Record<string, string> = {
-  en: "英语",
-  ja: "日语",
-  ko: "韩语",
-  ru: "俄语",
-  uk: "乌克兰语",
-  th: "泰语",
-  ar: "阿拉伯语",
-  hi: "印地语",
-  el: "希腊语",
-  he: "希伯来语",
-  fr: "法语",
-  de: "德语",
-  es: "西班牙语",
-  it: "意大利语",
-  pt: "葡萄牙语",
-  nl: "荷兰语",
-  vi: "越南语",
-  id: "印尼语",
-  "zh-Hant": "繁体中文",
-  "zh-Hans": "简体中文",
+// Shown on bilingual pushes, one row per language code in both UI languages.
+// Unknown codes fall back to the code itself.
+const SOURCE_LANG_NAMES: Record<string, { zh: string; en: string }> = {
+  en: { zh: "英语", en: "English" },
+  ja: { zh: "日语", en: "Japanese" },
+  ko: { zh: "韩语", en: "Korean" },
+  ru: { zh: "俄语", en: "Russian" },
+  uk: { zh: "乌克兰语", en: "Ukrainian" },
+  th: { zh: "泰语", en: "Thai" },
+  ar: { zh: "阿拉伯语", en: "Arabic" },
+  hi: { zh: "印地语", en: "Hindi" },
+  el: { zh: "希腊语", en: "Greek" },
+  he: { zh: "希伯来语", en: "Hebrew" },
+  fr: { zh: "法语", en: "French" },
+  de: { zh: "德语", en: "German" },
+  es: { zh: "西班牙语", en: "Spanish" },
+  it: { zh: "意大利语", en: "Italian" },
+  pt: { zh: "葡萄牙语", en: "Portuguese" },
+  nl: { zh: "荷兰语", en: "Dutch" },
+  vi: { zh: "越南语", en: "Vietnamese" },
+  id: { zh: "印尼语", en: "Indonesian" },
+  "zh-Hant": { zh: "繁体中文", en: "Traditional Chinese" },
+  "zh-Hans": { zh: "简体中文", en: "Simplified Chinese" },
 };
+
+export const SOURCE_LANG_LABEL: Record<string, string> = Object.fromEntries(
+  Object.entries(SOURCE_LANG_NAMES).map(([code, names]) => [code, names.zh]),
+);
+
+export const SOURCE_LANG_LABEL_EN: Record<string, string> = Object.fromEntries(
+  Object.entries(SOURCE_LANG_NAMES).map(([code, names]) => [code, names.en]),
+);
 
 export function sourceLangLabel(code: string | null | undefined): string {
   if (!code) return "未知";
   return SOURCE_LANG_LABEL[code] ?? code;
 }
-
-// English names for the same codes, used when the system language is
-// English. Unknown codes fall back to the code itself.
-export const SOURCE_LANG_LABEL_EN: Record<string, string> = {
-  en: "English",
-  ja: "Japanese",
-  ko: "Korean",
-  ru: "Russian",
-  uk: "Ukrainian",
-  th: "Thai",
-  ar: "Arabic",
-  hi: "Hindi",
-  el: "Greek",
-  he: "Hebrew",
-  fr: "French",
-  de: "German",
-  es: "Spanish",
-  it: "Italian",
-  pt: "Portuguese",
-  nl: "Dutch",
-  vi: "Vietnamese",
-  id: "Indonesian",
-  "zh-Hant": "Traditional Chinese",
-  "zh-Hans": "Simplified Chinese",
-};
 
 export function sourceLangLabelEn(code: string | null | undefined): string {
   if (!code) return "Unknown";
@@ -472,16 +456,4 @@ function sniffLatin(text: string): string {
   return bestScore > 0 ? best : "en";
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("ai_timeout")), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
+

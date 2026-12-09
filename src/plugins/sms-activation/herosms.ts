@@ -109,7 +109,7 @@ export function classifyProviderError(res: ProviderResponse): ProviderError | nu
   }
   if (res.status === 429) return new ProviderError("rate_limited", "rate limited");
   if (res.status >= 500) return new ProviderError("transient", "provider unavailable");
-  if (res.status >= 400 && res.status !== 200) return new ProviderError("permanent", `provider status ${res.status}`);
+  if (res.status >= 400) return new ProviderError("permanent", `provider status ${res.status}`);
   if (title === "UNPROCESSABLE_ENTITY") return new ProviderError("invalid", "provider rejected the request");
   return null;
 }

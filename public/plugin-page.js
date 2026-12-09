@@ -4,18 +4,12 @@
 import { api, initShell, loadNav, showNotice, toast } from "./common.js";
 import { applyI18n, t } from "./i18n.js";
 import { registerView } from "./shell.js";
+import { el } from "./plugin-panels-shared.js";
 
 const PLUGIN_ID = document.body.dataset.pluginId || "";
 
 function pageRoot() {
   return document.querySelector("[data-plugin-panel]");
-}
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
 }
 
 function showError(root, message) {

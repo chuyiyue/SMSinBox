@@ -7,7 +7,7 @@
 // Catalog metadata for un-built plugins comes from the static catalog, so the
 // UI can say "not included, redeploy" WITHOUT an install button (§6).
 import { PLUGIN_CATALOG } from "../catalog";
-import { json, readLimitedBytes } from "../../http";
+import { json, readJsonBody } from "../../http";
 import { errorText, logError } from "../../log";
 import { requireSensitiveUser, requireUser } from "../../session";
 import { configErrorResponse, readConfig, writeConfig } from "./config-store";
@@ -151,7 +151,7 @@ async function writeConfigEndpoint(request: Request, env: Env, id: string, actor
   if (!catalogEntry) return json({ ok: false, error: "未找到" }, 404);
   const module = compiledModule(id);
   if (!module) return json({ ok: false, error: "插件未包含在此构建中" }, 404);
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 16 * 1024);
   if (!body.ok) return body.response;
   const record = body.value as Record<string, unknown>;
   const expectedVersion = typeof record.config_version === "number" && Number.isSafeInteger(record.config_version)
@@ -175,7 +175,7 @@ async function toggleEndpoint(
   const catalogEntry = PLUGIN_CATALOG.find((entry) => entry.id === id);
   if (!catalogEntry) return json({ ok: false, error: "未找到" }, 404);
   const compiled = compiledIds().includes(id);
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 16 * 1024);
   if (!body.ok) return body.response;
   // The request body key matches the stored column ("enabled"/"visible"), not
   // the action word in the path ("enable").
@@ -203,13 +203,3 @@ async function toggleEndpoint(
   return json({ ok: true, plugin_id: id, status });
 }
 
-async function readJson(request: Request): Promise<{ ok: true; value: unknown } | { ok: false; response: Response }> {
-  const bytes = await readLimitedBytes(request, 16 * 1024);
-  if (bytes === null) return { ok: false, response: json({ ok: false, error: "请求体过大" }, 413) };
-  if (bytes.byteLength === 0) return { ok: false, response: json({ ok: false, error: "请求体为空" }, 400) };
-  try {
-    return { ok: true, value: JSON.parse(new TextDecoder().decode(bytes)) as unknown };
-  } catch {
-    return { ok: false, response: json({ ok: false, error: "JSON 无法解析" }, 400) };
-  }
-}

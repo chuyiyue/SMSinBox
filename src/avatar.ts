@@ -1,3 +1,5 @@
+import { base64ToBytes } from "./auth";
+
 // Custom avatars are data URLs stored verbatim in schema_meta. The cap is the
 // length of that string, not the decoded image, so a request can be rejected
 // before it is decoded.
@@ -17,20 +19,9 @@ export function parseAvatarDataUrl(image: string): { ok: true; dataUrl: string }
   const kind = match[1]!;
   const payload = match[2] ?? "";
   if (payload.length === 0 || payload.length % 4 !== 0) return { ok: false, error: "图片数据无效" };
-  const bytes = decodeBase64(payload);
+  const bytes = base64ToBytes(payload);
   if (!bytes || !magicMatches(kind, bytes)) return { ok: false, error: "图片数据无效" };
   return { ok: true, dataUrl: image };
-}
-
-function decodeBase64(payload: string): Uint8Array | null {
-  try {
-    const binary = atob(payload);
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-    return bytes;
-  } catch {
-    return null;
-  }
 }
 
 function magicMatches(kind: string, bytes: Uint8Array): boolean {

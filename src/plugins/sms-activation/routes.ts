@@ -1,9 +1,8 @@
-import { json, readLimitedBytes } from "../../http";
+import { json, readJsonBody } from "../../http";
 import { errorText, logError } from "../../log";
 import { sha256Hex } from "../../auth";
 import type { PluginContext, RouteDefinition } from "../core/types";
 import { routeParams } from "../core/router";
-import { manifest } from "./manifest";
 import {
   confirmOrder,
   findOrder,
@@ -21,7 +20,6 @@ import { createAccount, removeAccount, replaceAccountKey, toggleAccount } from "
 import { classifyProviderError, heroSmsGet, parseBalance, providerCapabilities, type ProviderResponse } from "./herosms";
 import { toMinorUnits } from "./money";
 
-export { manifest };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -48,21 +46,6 @@ export async function isDraining(ctx: PluginContext): Promise<boolean> {
     return open.length > 0;
   } catch {
     return false;
-  }
-}
-
-async function readJson(request: Request): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }> {
-  const bytes = await readLimitedBytes(request, 8 * 1024);
-  if (bytes === null) return { ok: false, response: json({ ok: false, error: "请求体过大" }, 413) };
-  if (bytes.byteLength === 0) return { ok: false, response: json({ ok: false, error: "请求体为空" }, 400) };
-  try {
-    const value = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      return { ok: false, response: json({ ok: false, error: "请求体无效" }, 400) };
-    }
-    return { ok: true, value: value as Record<string, unknown> };
-  } catch {
-    return { ok: false, response: json({ ok: false, error: "JSON 无法解析" }, 400) };
   }
 }
 
@@ -167,7 +150,7 @@ export const routes: readonly RouteDefinition[] = [
     method: "POST",
     auth: "admin-sensitive",
     handler: async ({ request, plugin }) => {
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 8 * 1024, true);
       if (!body.ok) return body.response;
       return createAccount(plugin, body.value);
     },
@@ -177,7 +160,7 @@ export const routes: readonly RouteDefinition[] = [
     method: "PATCH",
     auth: "admin-sensitive",
     handler: async ({ request, plugin }) => {
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 8 * 1024, true);
       if (!body.ok) return body.response;
       return toggleAccount(plugin, routeParams(request).accountId ?? "", body.value);
     },
@@ -243,7 +226,7 @@ export const routes: readonly RouteDefinition[] = [
     method: "POST",
     auth: "admin-sensitive",
     handler: async ({ request, plugin }) => {
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 8 * 1024, true);
       if (!body.ok) return body.response;
       const accountId = typeof body.value.account_id === "string" ? body.value.account_id : "";
       if (!UUID_RE.test(accountId)) return json({ ok: false, error: "供应商账号无效" }, 400);
@@ -284,7 +267,7 @@ export const routes: readonly RouteDefinition[] = [
     method: "POST",
     auth: "admin-sensitive",
     handler: async ({ request, plugin }) => {
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 8 * 1024, true);
       if (!body.ok) return body.response;
       const parsed = validatePurchaseInput(body.value);
       if ("error" in parsed) return json({ ok: false, error: parsed.error }, 400);
@@ -340,7 +323,7 @@ export const routes: readonly RouteDefinition[] = [
     handler: async ({ request, plugin }) => {
       const orderId = routeParams(request).orderId ?? "";
       if (!UUID_RE.test(orderId)) return json({ ok: false, error: "订单不存在" }, 404);
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 8 * 1024, true);
       if (!body.ok) return body.response;
       const token = typeof body.value.token === "string" ? body.value.token : "";
       if (!token) return json({ ok: false, error: "请提供确认令牌" }, 400);
@@ -465,7 +448,7 @@ export const routes: readonly RouteDefinition[] = [
     method: "PUT",
     auth: "admin-sensitive",
     handler: async ({ request, plugin }) => {
-      const body = await readJson(request);
+      const body = await readJsonBody(request, 8 * 1024, true);
       if (!body.ok) return body.response;
       return replaceAccountKey(plugin, routeParams(request).accountId ?? "", body.value);
     },
@@ -535,4 +518,3 @@ function bounded(raw: string | null, fallback: number, max: number): number {
   return Math.min(value, max);
 }
 
-export type { RouteDefinition };

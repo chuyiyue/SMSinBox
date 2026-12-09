@@ -1,4 +1,4 @@
-import { sha256Hex } from "./auth";
+import { bytesToHex, sha256Hex } from "./auth";
 
 export const DEDUP_BUCKET_MS = 60_000;
 
@@ -44,7 +44,7 @@ export async function deriveDedupKey(raw: Uint8Array): Promise<CryptoKey> {
 
 export async function dedupMac(key: CryptoKey, material: readonly unknown[]): Promise<string> {
   const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(JSON.stringify(material)));
-  return Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return bytesToHex(new Uint8Array(signature));
 }
 
 export function dedupHashV2(key: CryptoKey, input: Parameters<typeof dedupHash>[0]): Promise<string> {

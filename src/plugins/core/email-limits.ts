@@ -39,27 +39,6 @@ export async function readStreamLimited(stream: ReadableStream<Uint8Array>, maxB
  * Gmail-specific emails (forwarding confirmation vs. a real Voice SMS). It
  * never returns the From header as an authenticated identity.
  */
-export interface TrustedHeaders {
-  from: string;
-  subject: string;
-  messageId: string;
-  to: string;
-  contentType: string;
-  date: string;
-}
-
-export function readHeaders(headers: Headers): TrustedHeaders {
-  const take = (name: string) => (headers.get(name) ?? "").slice(0, 512);
-  return {
-    from: take("from"),
-    subject: decodeMimeHeader(take("subject")),
-    messageId: take("message-id"),
-    to: take("to"),
-    contentType: take("content-type"),
-    date: take("date"),
-  };
-}
-
 // RFC 2047 encoded-word, enough for `=?UTF-8?B?...?=` and `=?UTF-8?Q?...?=`.
 export function decodeMimeHeader(value: string): string {
   return value.replace(/=\?([^?]+)\?([bBqQ])\?([^?]*)\?=/g, (whole, charset, encoding, text) => {

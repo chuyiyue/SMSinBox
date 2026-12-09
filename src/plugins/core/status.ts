@@ -4,7 +4,7 @@
 import { errorText, logError } from "../../log";
 import { readConfig } from "./config-store";
 import { buildPluginContext } from "./context";
-import { compiledIds, compiledModule, compiledPlugins, compiledVersion } from "./registry";
+import { compiledIds, compiledModule, compiledVersion } from "./registry";
 import { PluginSettingsUnavailable, deriveStatus, readSettingsRow } from "./settings";
 import type { PluginContext, PluginModule, PluginStatus } from "./types";
 
@@ -12,11 +12,6 @@ export interface ResolveOptions {
   env: Env;
   now: number;
   ctx: { waitUntil(promise: Promise<unknown>): void };
-}
-
-export interface CompiledEntry {
-  id: string;
-  module: PluginModule;
 }
 
 /** Status for every compiled plugin (management page, orchestrators). */
@@ -130,4 +125,3 @@ async function buildStatusContext(id: string, module: PluginModule, options: Res
   return buildPluginContext({ id, env: options.env, status, ctx: options.ctx, now: options.now });
 }
 
-export { compiledPlugins };

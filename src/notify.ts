@@ -1,3 +1,4 @@
+import { bytesToBase64 } from "./auth";
 import { insertPushLogs, type PushLogInput } from "./db";
 import { logError, logInfo } from "./log";
 import { openSmtpSocket, sendSmtp, SmtpError, type LineSocket } from "./smtp";
@@ -1257,7 +1258,7 @@ export async function signFeishu(secret: string, timestamp: string | number): Pr
   const key = new TextEncoder().encode(`${timestamp}\n${secret}`);
   const cryptoKey = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const signature = await crypto.subtle.sign("HMAC", cryptoKey, new Uint8Array(0));
-  return toBase64(new Uint8Array(signature));
+  return bytesToBase64(new Uint8Array(signature));
 }
 
 export async function signDingtalk(secret: string, timestamp: string | number): Promise<string> {
@@ -1265,13 +1266,7 @@ export async function signDingtalk(secret: string, timestamp: string | number): 
   const key = new TextEncoder().encode(secret);
   const cryptoKey = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const signature = await crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(stringToSign));
-  return toBase64(new Uint8Array(signature));
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  return bytesToBase64(new Uint8Array(signature));
 }
 
 function publicHttpsUrl(value: string): URL | null {

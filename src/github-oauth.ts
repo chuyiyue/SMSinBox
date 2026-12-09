@@ -14,9 +14,6 @@ export const GH_INTENT_COOKIE = "gh_oauth_intent";
 export const GH_COOKIE_PATH = "/api/v1/auth/github";
 export const GH_COOKIE_TTL_SECONDS = 600;
 
-// Same syntax the profile username accepts. GitHub's own logins fit it.
-export const GITHUB_LOGIN_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
-
 export type GithubSettings = { clientId: string; clientSecret: string };
 
 export function githubSettings(env: Env): GithubSettings | null {

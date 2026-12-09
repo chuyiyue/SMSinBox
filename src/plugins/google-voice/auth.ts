@@ -17,8 +17,6 @@
 //   - We never mechanically require the ORIGINAL SPF to pass (a forward
 //     legitimately breaks it) and never trust a mail-supplied
 //     Authentication-Results whose authserv-id is not Cloudflare's.
-import type { MimePart } from "./mime";
-
 export interface AuthResult {
   /** authserv-id of the first Authentication-Results field, lowercased. */
   authservId: string | null;
@@ -135,9 +133,3 @@ export function headerBlockOf(raw: Uint8Array): string {
   return separator === -1 ? text : text.slice(0, separator);
 }
 
-/** The ARC chain is not validated; documented for reviewers (v4 §10). */
-export const ARC_NOTE =
-  "ARC is not validated: Cloudflare's receiving-path Authentication-Results is the trusted evidence for this route, " +
-  "and a Gmail forward authenticates the surviving original DKIM, not the forwarder.";
-
-export type { MimePart };

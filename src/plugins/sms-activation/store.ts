@@ -157,23 +157,6 @@ export async function listOpenOrders(db: D1Database, now: number, limit = 20): P
   return result.results;
 }
 
-export async function countOpenOrders(db: D1Database): Promise<{ open: number; unknown: number; pendingSettle: number }> {
-  const row = await db
-    .prepare(
-      `SELECT
-         SUM(state IN ('pending','purchased','unknown')) AS open,
-         SUM(state = 'unknown') AS unknown,
-         SUM(state IN ('pending','purchased')) AS pending_settle
-       FROM sa_orders`,
-    )
-    .first<{ open: number | null; unknown: number | null; pending_settle: number | null }>();
-  return {
-    open: Number(row?.open ?? 0),
-    unknown: Number(row?.unknown ?? 0),
-    pendingSettle: Number(row?.pending_settle ?? 0),
-  };
-}
-
 export interface InsertOrderInput {
   id: string;
   accountId: string;
@@ -357,13 +340,9 @@ export function orderStateForProviderError(error: ProviderError): OrderState {
   return "unknown";
 }
 
-function isUniqueViolation(error: unknown): boolean {
-  return error instanceof Error && error.message.includes("UNIQUE constraint failed");
-}
-
 // ── Per-account provider rate limit (03 §6): conservative 5 RPS, well below
 // the documented 50 RPS account ceiling; shared by every provider call. ──────
-import { consumeRateLimitWindow } from "../../db";
+import { consumeRateLimitWindow, isUniqueViolation } from "../../db";
 
 export const PROVIDER_RPS_LIMIT = 5;
 
