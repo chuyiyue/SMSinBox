@@ -1,8 +1,8 @@
 # REPORT-GV-SETTINGS — Google Voice 插件设置页呈现与布局简化
 
 - 分支：`refactor/gv-settings-simplify`（基底 `origin/main` = 0c9f201，0.2.22），已推送
-- 提交：见下方「提交与 PR」
-- PR：（建好后回填）
+- 提交：`dcfe44b`（refactor: simplify Google Voice plugin settings page (0.2.23)）
+- PR：https://github.com/chuyiyue/SMSinBox/pull/135（base main，未合并、未部署）
 - 版本：0.2.22 → **0.2.23**（`package.json`；`src/version.ts` 直接 import package.json，无独立版本号，自动同步）
 - 范围：只动前端呈现（`public/plugin-config-panels-gv.js`、`public/google-voice.html` 壳、CSS、i18n）与配套测试断言。零行为变化：不改 API、D1、鉴权、收件/过滤/确认逻辑、默认值；不碰后端确认逻辑（PR #134 刚合入的那条线未动一行）。
 
@@ -84,7 +84,7 @@
 
 ## 提交与 PR
 
-- 提交：（回填）
-- PR：（回填）
+- 提交：`dcfe44b`（refactor: simplify Google Voice plugin settings page (0.2.23)）
+- PR：https://github.com/chuyiyue/SMSinBox/pull/135
 
 DONE-GV-SETTINGS
