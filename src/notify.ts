@@ -20,6 +20,8 @@ export interface WecomConfig {
 export interface BarkConfig {
   device_key: string;
   server: string;
+  /** Optional custom headers (e.g. Authorization) for Bark-compatible gateways. */
+  headers?: Record<string, string>;
 }
 
 export interface EmailConfig {
@@ -121,18 +123,11 @@ const ACCESS_TOKEN = /^[A-Za-z0-9_-]{8,128}$/;
 // the token is a push key from the user's own device/app (mpdv…/mpap…).
 const MEOWPUSH_ENDPOINT = "https://send.meowpush.com/";
 const MEOWPUSH_KEY = /^mp[A-Za-z0-9_-]+$/;
-
-// Webhook template variables (§3.1). Names are case-sensitive; unknown
-// variables are preserved verbatim and reported at save time.
-const TEMPLATE_RE = /\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}/g;
-const KNOWN_TEMPLATE_VARS = new Set(["title", "text", "code", "timestamp", "timestamp_unix", "channel_note"]);
-
-const WEBHOOK_METHODS = ["GET", "POST", "PUT", "PATCH"] as const;
-const MAX_WEBHOOK_HEADERS = 20;
-const MAX_WEBHOOK_HEADER_NAME = 128;
-const MAX_WEBHOOK_HEADER_VALUE = 2_048;
-const MAX_WEBHOOK_BODY_TEMPLATE = 16_384;
-// Header names a webhook config may never set: the runtime owns them.
+// Custom header limits for channels that let the user add headers (bark).
+const MAX_BARK_HEADERS = 10;
+const MAX_BARK_HEADER_NAME = 128;
+const MAX_BARK_HEADER_VALUE = 2_048;
+// Header names a channel config may never set: the runtime owns them.
 const FORBIDDEN_HEADER_NAMES = new Set([
   "host", "content-length", "connection", "transfer-encoding", "upgrade",
   "keep-alive", "te", "trailer", "expect",
@@ -146,6 +141,16 @@ export function isSecretHeaderName(name: string): boolean {
   return SECRET_HEADER_RE.test(name);
 }
 
+// Webhook template variables (§3.1). Names are case-sensitive; unknown
+// variables are preserved verbatim and reported at save time.
+const TEMPLATE_RE = /\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}/g;
+const KNOWN_TEMPLATE_VARS = new Set(["title", "text", "code", "timestamp", "timestamp_unix", "channel_note"]);
+
+const WEBHOOK_METHODS = ["GET", "POST", "PUT", "PATCH"] as const;
+const MAX_WEBHOOK_HEADERS = 20;
+const MAX_WEBHOOK_HEADER_NAME = 128;
+const MAX_WEBHOOK_HEADER_VALUE = 2_048;
+const MAX_WEBHOOK_BODY_TEMPLATE = 16_384;
 function buildTemplateVars(payload: NotifyText, channelNote: string, now: number): Record<string, string> {
   return {
     title: payload.title,
@@ -351,7 +356,15 @@ export function redactConfig(kind: NotifyKind, config: ChannelConfig): Record<st
   }
   if (kind === "bark") {
     const bark = config as BarkConfig;
-    return { server: bark.server, device_key: mask(bark.device_key) };
+    const redacted: Record<string, unknown> = { server: bark.server, device_key: mask(bark.device_key) };
+    if (bark.headers) {
+      const headers: Record<string, string> = {};
+      for (const [name, value] of Object.entries(bark.headers)) {
+        headers[name] = isSecretHeaderName(name) ? mask(value) : value;
+      }
+      redacted.headers = headers;
+    }
+    return redacted;
   }
   if (kind === "feishu" || kind === "dingtalk") {
     const hook = config as FeishuConfig | DingtalkConfig;
@@ -619,12 +632,25 @@ async function deliverOne(channel: StoredChannel, payload: NotifyText, deps: Not
   if (channel.kind === "bark") {
     const config = channel.config as BarkConfig;
     const server = config.server.replace(/\/+$/, "");
-    await postJson(deps, `${server}/push`, "Bark", {
-      device_key: config.device_key,
-      title: payload.title,
-      body: payload.text,
-      group: "SMSinBox",
-    });
+    // Transport errors may quote the request URL; the device key and any
+    // custom header value (Authorization et al.) must never reach a log,
+    // so they are redacted before the shared scrub runs.
+    try {
+      await postJson(deps, `${server}/push`, "Bark", {
+        device_key: config.device_key,
+        title: payload.title,
+        body: payload.text,
+        group: "SMSinBox",
+      }, undefined, config.headers);
+    } catch (error) {
+      if (error instanceof NotifyDeliveryError) throw error;
+      let safe = error instanceof Error ? error.message : "Bark 请求失败";
+      safe = redactLiteral(safe, config.device_key);
+      for (const value of Object.values(config.headers ?? {})) {
+        if (value) safe = redactLiteral(safe, value);
+      }
+      throw new Error(scrub(safe));
+    }
     return;
   }
   if (channel.kind === "feishu") {
@@ -889,11 +915,18 @@ async function postJson(
   label: string,
   body: unknown,
   check?: (parsed: unknown) => void,
+  extraHeaders?: Record<string, string>,
 ): Promise<void> {
+  // A channel's custom headers ride along; a user-supplied content-type
+  // wins over the default (only bark passes extra headers today).
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  for (const [name, value] of Object.entries(extraHeaders ?? {})) {
+    headers[name] = value;
+  }
   const response = await deps.fetch(url, {
     method: "POST",
     redirect: "manual",
-    headers: { "content-type": "application/json" },
+    headers,
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),
   });
@@ -951,7 +984,40 @@ function parseBark(record: Record<string, unknown>): { ok: true; kind: "bark"; c
   if (!server || server.pathname !== "/" || server.search || server.hash) {
     return { ok: false, error: "Bark 服务器必须是公网 https 地址" };
   }
-  return { ok: true, kind: "bark", config: { device_key: deviceKey, server: server.origin } };
+  const config: BarkConfig = { device_key: deviceKey, server: server.origin };
+  const headersRaw = record.headers;
+  if (headersRaw !== undefined && headersRaw !== null && headersRaw !== "") {
+    const parsed = parseBarkHeaders(headersRaw);
+    if (!parsed.ok) return parsed;
+    if (Object.keys(parsed.headers).length > 0) config.headers = parsed.headers;
+  }
+  return { ok: true, kind: "bark", config };
+}
+
+// Validates a bark channel's custom headers: names must be legal HTTP
+// tokens the runtime does not own, values may not contain CR/LF (a stored
+// header must never be able to inject another one) and stay within limits.
+// A user-supplied content-type is allowed and wins at send time.
+function parseBarkHeaders(raw: unknown): { ok: true; headers: Record<string, string> } | { ok: false; error: string } {
+  const record = asRecord(raw);
+  if (!record) return { ok: false, error: "Bark 自定义请求头无效" };
+  const entries = Object.entries(record);
+  if (entries.length > MAX_BARK_HEADERS) return { ok: false, error: "Bark 自定义请求头最多 10 个" };
+  const headers: Record<string, string> = {};
+  for (const [name, value] of entries) {
+    if (name.length > MAX_BARK_HEADER_NAME || !HEADER_NAME_RE.test(name)) {
+      return { ok: false, error: "Bark 自定义请求头名称无效" };
+    }
+    const lower = name.toLowerCase();
+    if (FORBIDDEN_HEADER_NAMES.has(lower) || lower.startsWith("proxy-")) {
+      return { ok: false, error: "Bark 自定义请求头名称无效" };
+    }
+    if (typeof value !== "string" || value.trim() === "") return { ok: false, error: "Bark 自定义请求头值无效" };
+    if (/[\r\n]/.test(value)) return { ok: false, error: "Bark 自定义请求头值不能包含换行" };
+    if (value.length > MAX_BARK_HEADER_VALUE) return { ok: false, error: "Bark 自定义请求头值过长" };
+    headers[name] = value;
+  }
+  return { ok: true, headers };
 }
 
 function parseEmail(record: Record<string, unknown>): { ok: true; kind: "email"; config: EmailConfig } | { ok: false; error: string } {
@@ -1295,36 +1361,51 @@ export function mergeChannelConfig(
     }
     candidate[key] = value;
   }
-  // Webhook headers merge per header: a blank value or the masked
-  // placeholder keeps the stored value, null deletes the header, and a
-  // header absent from the submission is kept — so an edit round-trip
-  // never drops a stored secret.
-  if (stored.kind === "webhook" && asRecord(candidate.headers)) {
-    const storedHeaders = asRecord(storedRecord.headers) ?? {};
-    const submittedHeaders = candidate.headers as Record<string, unknown>;
-    const merged: Record<string, string> = {};
-    for (const [name, value] of Object.entries(storedHeaders)) {
-      if (typeof value === "string") merged[name] = value;
-    }
-    const existingKey = (name: string) => Object.keys(merged).find((key) => key.toLowerCase() === name.toLowerCase());
-    for (const [name, value] of Object.entries(submittedHeaders)) {
-      const existing = existingKey(name);
-      if (value === null) {
-        if (existing) delete merged[existing];
-        continue;
-      }
-      if (typeof value !== "string" || value.trim() === "") continue;
-      const storedValue = existing ? merged[existing] : undefined;
-      if (storedValue !== undefined && value === mask(storedValue)) continue;
-      if (existing) delete merged[existing];
-      merged[name] = value;
-    }
-    if (Object.keys(merged).length > 0) candidate.headers = merged;
+  // Custom headers merge per header (bark and webhook): a blank value or
+  // the masked placeholder keeps the stored value, null deletes the
+  // header, and a header absent from the submission is kept — so an edit
+  // round-trip never drops a stored secret.
+  if ((stored.kind === "webhook" || stored.kind === "bark") && asRecord(candidate.headers)) {
+    const merged = mergeHeaderEdits(asRecord(storedRecord.headers) ?? {}, candidate.headers as Record<string, unknown>);
+    if (merged) candidate.headers = merged;
     else delete candidate.headers;
+  } else if (stored.kind === "bark") {
+    const storedHeaders = asRecord(storedRecord.headers);
+    if (storedHeaders && Object.keys(storedHeaders).length > 0) {
+      candidate.headers = storedHeaders;
+    }
   }
   const parsed = parseChannelInput(candidate);
   if (!parsed.ok) return parsed;
   return { ok: true, config: parsed.config };
+}
+
+// Per-header edit merge for channels with custom headers: a blank value or
+// the masked placeholder keeps the stored value, null deletes the header,
+// and a header absent from the submission is kept. Returns null when
+// nothing remains.
+function mergeHeaderEdits(
+  storedHeaders: Record<string, unknown>,
+  submittedHeaders: Record<string, unknown>,
+): Record<string, string> | null {
+  const merged: Record<string, string> = {};
+  for (const [name, value] of Object.entries(storedHeaders)) {
+    if (typeof value === "string") merged[name] = value;
+  }
+  const existingKey = (name: string) => Object.keys(merged).find((key) => key.toLowerCase() === name.toLowerCase());
+  for (const [name, value] of Object.entries(submittedHeaders)) {
+    const existing = existingKey(name);
+    if (value === null) {
+      if (existing) delete merged[existing];
+      continue;
+    }
+    if (typeof value !== "string" || value.trim() === "") continue;
+    const storedValue = existing ? merged[existing] : undefined;
+    if (storedValue !== undefined && value === mask(storedValue)) continue;
+    if (existing) delete merged[existing];
+    merged[name] = value;
+  }
+  return Object.keys(merged).length > 0 ? merged : null;
 }
 
 function stringField(record: Record<string, unknown>, key: string): string {

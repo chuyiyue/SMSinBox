@@ -22,6 +22,7 @@ import {
   webhookTemplateWarnings,
   type StoredChannel,
   type WebhookConfig,
+  type BarkConfig,
 } from "../src/notify";
 import { listNotifyChannels } from "../src/db";
 import { dotStuff, renderData, sendSmtp, type LineSocket } from "../src/smtp";
@@ -1022,6 +1023,209 @@ describe("feishu and dingtalk", () => {
     expect(JSON.stringify(results)).not.toContain(FEISHU_SECRET);
     expect(JSON.stringify(results)).not.toContain(DINGTALK_SECRET);
     expect(JSON.stringify(results)).not.toContain("abcDEF1234567890");
+  });
+});
+
+describe("bark custom headers", () => {
+  const GATEWAY = "https://gateway.example";
+  const BEARER = "Bearer test-token-placeholder-123456";
+  const API_KEY = "test-api-key-placeholder-9876543210";
+
+  it("keeps old configs working: no headers means the exact same request", async () => {
+    const parsed = parseChannelInput({ kind: "bark", device_key: "abcd1234" });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.config).toEqual({ device_key: "abcd1234", server: "https://api.day.app" });
+    const seen: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const results = await deliverChannels(
+      [channel({ kind: "bark", config: { device_key: "abcd1234", server: "https://api.day.app" } })],
+      { title: "验证码 123456", text: "正文" },
+      {
+        fetch: async (input, init) => {
+          seen.push({ url: String(input), init });
+          return Response.json({ code: 200 });
+        },
+        openSmtp: async () => {
+          throw new Error("unused");
+        },
+      },
+    );
+    expect(results[0]?.ok).toBe(true);
+    expect(seen[0]?.url).toBe("https://api.day.app/push");
+    const headers = new Headers(seen[0]?.init?.headers);
+    expect(headers.get("content-type")).toBe("application/json");
+    expect([...headers.keys()]).toEqual(["content-type"]);
+    expect(JSON.parse(String(seen[0]?.init?.body))).toEqual({
+      device_key: "abcd1234",
+      title: "验证码 123456",
+      body: "正文",
+      group: "SMSinBox",
+    });
+  });
+
+  it("sends custom headers along and lets a user content-type win", async () => {
+    const seen: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const parsed = parseChannelInput({
+      kind: "bark",
+      device_key: "abcd1234",
+      server: GATEWAY,
+      headers: {
+        "Authorization": BEARER,
+        "x-api-key": API_KEY,
+        "content-type": "text/plain",
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const results = await deliverChannels(
+      [channel({ kind: "bark", config: parsed.config })],
+      { title: "验证码 123456", text: "正文" },
+      {
+        fetch: async (input, init) => {
+          seen.push({ url: String(input), init });
+          return Response.json({ code: 200 });
+        },
+        openSmtp: async () => {
+          throw new Error("unused");
+        },
+      },
+    );
+    expect(results[0]?.ok).toBe(true);
+    // The gateway path is still {server}/push with the Bark body shape.
+    expect(seen[0]?.url).toBe(`${GATEWAY}/push`);
+    const headers = new Headers(seen[0]?.init?.headers);
+    expect(headers.get("authorization")).toBe(BEARER);
+    expect(headers.get("x-api-key")).toBe(API_KEY);
+    expect(headers.get("content-type")).toBe("text/plain");
+    expect(JSON.parse(String(seen[0]?.init?.body))).toEqual({
+      device_key: "abcd1234",
+      title: "验证码 123456",
+      body: "正文",
+      group: "SMSinBox",
+    });
+  });
+
+  it("rejects invalid header names, newlines in values and oversized input", () => {
+    const base = { kind: "bark", device_key: "abcd1234", server: GATEWAY } as const;
+    expect(parseChannelInput({ ...base, headers: { "Bad Name": "v" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { "": "v" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { host: "evil.example" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { "content-length": "1" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { connection: "close" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { "proxy-a": "1" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { Authorization: "Bearer x\r\nInjected: 1" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { Authorization: "Bearer x\nInjected: 1" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { Authorization: "" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { Authorization: "x".repeat(2_049) } }).ok).toBe(false);
+    const tooMany: Record<string, string> = {};
+    for (let i = 0; i < 11; i += 1) tooMany[`x-extra-${i}`] = String(i);
+    expect(parseChannelInput({ ...base, headers: tooMany }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: "not an object" }).ok).toBe(false);
+    const ok = parseChannelInput({
+      ...base,
+      headers: { Authorization: BEARER, "x-tag": "smsinbox" },
+    });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect((ok.config as BarkConfig).headers).toEqual({ Authorization: BEARER, "x-tag": "smsinbox" });
+  });
+
+  it("masks credential-looking headers in redactConfig but keeps plain ones", () => {
+    const parsed = parseChannelInput({
+      kind: "bark",
+      device_key: "abcd1234",
+      server: GATEWAY,
+      headers: {
+        "Authorization": BEARER,
+        "x-api-key": API_KEY,
+        "x-tag": "smsinbox",
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const redacted = redactConfig(parsed.kind, parsed.config);
+    const headers = redacted.headers as Record<string, string>;
+    expect(headers.Authorization).toBe(`****${BEARER.slice(-4)}`);
+    expect(headers["x-api-key"]).toBe(`****${API_KEY.slice(-4)}`);
+    expect(headers["x-tag"]).toBe("smsinbox");
+    expect(redacted.device_key).toBe("****1234");
+    expect(JSON.stringify(redacted)).not.toContain("placeholder");
+    expect(JSON.stringify(redacted)).not.toContain("abcd1234");
+    // A channel without headers stays exactly as redacted before.
+    const plain = parseChannelInput({ kind: "bark", device_key: "abcd1234" });
+    if (!plain.ok) return;
+    expect(redactConfig(plain.kind, plain.config)).toEqual({
+      server: "https://api.day.app",
+      device_key: "****1234",
+    });
+  });
+
+  it("keeps stored headers on edit: blank, masked or absent keep; null deletes", () => {
+    const stored = channelFromRow(row({
+      kind: "bark",
+      config: JSON.stringify({
+        device_key: "abcd1234",
+        server: GATEWAY,
+        headers: { Authorization: BEARER, "x-tag": "smsinbox" },
+      }),
+    })) as StoredChannel;
+    // A partial submission keeps the stored headers wholesale (server is
+    // included the way the edit form always sends it).
+    expect(mergeChannelConfig(stored, { device_key: "", server: GATEWAY })).toEqual({
+      ok: true,
+      config: { device_key: "abcd1234", server: GATEWAY, headers: { Authorization: BEARER, "x-tag": "smsinbox" } },
+    });
+    // A masked placeholder round-trip keeps the stored secret.
+    expect(mergeChannelConfig(stored, { device_key: "", server: GATEWAY, headers: { Authorization: `****${BEARER.slice(-4)}` } })).toEqual({
+      ok: true,
+      config: { device_key: "abcd1234", server: GATEWAY, headers: { Authorization: BEARER, "x-tag": "smsinbox" } },
+    });
+    // A blank value also keeps the stored one.
+    expect(mergeChannelConfig(stored, { device_key: "", server: GATEWAY, headers: { Authorization: "" } })).toEqual({
+      ok: true,
+      config: { device_key: "abcd1234", server: GATEWAY, headers: { Authorization: BEARER, "x-tag": "smsinbox" } },
+    });
+    // null deletes a header; the others survive.
+    expect(mergeChannelConfig(stored, { device_key: "", server: GATEWAY, headers: { Authorization: null } })).toEqual({
+      ok: true,
+      config: { device_key: "abcd1234", server: GATEWAY, headers: { "x-tag": "smsinbox" } },
+    });
+    // Deleting the last header drops the field entirely.
+    const one = channelFromRow(row({
+      kind: "bark",
+      config: JSON.stringify({ device_key: "abcd1234", server: GATEWAY, headers: { Authorization: BEARER } }),
+    })) as StoredChannel;
+    expect(mergeChannelConfig(one, { device_key: "", server: GATEWAY, headers: { Authorization: null } })).toEqual({
+      ok: true,
+      config: { device_key: "abcd1234", server: GATEWAY },
+    });
+    // A new value replaces the stored one, case-insensitively.
+    const replaced = mergeChannelConfig(stored, {
+      device_key: "",
+      server: GATEWAY,
+      headers: { authorization: "Bearer replaced-placeholder-42" },
+    });
+    expect(replaced.ok).toBe(true);
+    if (replaced.ok) {
+      expect((replaced.config as BarkConfig).headers).toEqual({ authorization: "Bearer replaced-placeholder-42", "x-tag": "smsinbox" });
+    }
+  });
+
+  it("never leaks the device key or header values into errors or logs", async () => {
+    const results = await deliverChannels(
+      [channel({ kind: "bark", config: { device_key: "abcd1234", server: GATEWAY, headers: { Authorization: BEARER } } })],
+      { title: "测试", text: "正文" },
+      {
+        fetch: async () => {
+          throw new Error(`connect ${GATEWAY}/push failed with Authorization: ${BEARER} and key abcd1234`);
+        },
+        openSmtp: async () => {
+          throw new Error("unused");
+        },
+      },
+    );
+    expect(results[0]?.ok).toBe(false);
+    expect(results[0]?.error).not.toContain(BEARER);
+    expect(results[0]?.error).not.toContain("abcd1234");
+    expect(results[0]?.error).toContain("***");
   });
 });
 
