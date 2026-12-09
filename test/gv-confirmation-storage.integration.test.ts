@@ -1,0 +1,164 @@
+// Regression test for 0.2.22: a Gmail forward-confirmation mail must land in
+// gv_verifications (and be readable by the admin confirmations endpoint) even
+// on deployments WITHOUT CONTENT_KEY, where ctx.sealSecret returns null.
+// Deployments WITH CONTENT_KEY must keep the sealed (enc1:) storage shape.
+import { readdirSync, readFileSync } from "node:fs";
+import { Miniflare } from "miniflare";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { bytesToBase64Url } from "../src/auth";
+import { ENCRYPTED_PREFIX } from "../src/crypto";
+import { buildPluginContext } from "../src/plugins/core/context";
+import type { EmailEvent, PluginContext, PluginStatus } from "../src/plugins/core/types";
+import { handleEmail } from "../src/plugins/google-voice/email";
+import { listConfirmations, PLAIN_CONFIRMATION_PREFIX } from "../src/plugins/google-voice/confirmations";
+
+const CONTENT_KEY = bytesToBase64Url(new Uint8Array(32).fill(7));
+const DOMAIN = "gv.example.test";
+const ADDRESS = "gv-test12345@gv.example.test";
+const ADDRESS_ID = "addr-confirmation-test";
+const DEVICE_ID = "device-confirmation-test";
+
+const AUTH_OK = "Authentication-Results: mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass header.from=gmail.com";
+
+// The 2026-12-09 production shape: a Chinese Gmail forwarding confirmation
+// with a 6-digit code and a fragment-style settings link.
+const ZH_CONFIRMATION_BODY =
+  "您好，\r\n\r\n您的确认码是 458297。请打开以下链接确认转发：https://mail.google.com/mail/u/0/#settings/fwdandpop\r\n";
+
+function confirmationMail(): Uint8Array {
+  const headers = [
+    "From: Gmail <mail-noreply@google.com>",
+    `To: ${ADDRESS}`,
+    "Subject: Gmail 转发确认 - 接收来自我的邮件",
+    "Message-ID: <zh-confirmation-1@mail.example>",
+    AUTH_OK,
+    "Content-Type: text/plain; charset=utf-8",
+  ];
+  return new TextEncoder().encode(`${headers.join("\r\n")}\r\n\r\n${ZH_CONFIRMATION_BODY}`);
+}
+
+function emailEvent(raw: Uint8Array): EmailEvent {
+  return {
+    to: ADDRESS,
+    from: "forwarder@gmail.com",
+    headers: new Headers(),
+    rawSize: raw.byteLength,
+    raw,
+    setReject: () => undefined,
+  };
+}
+
+let mf: Miniflare;
+let db: D1Database;
+
+async function makePlugin(contentKey?: string): Promise<PluginContext> {
+  const status: PluginStatus = {
+    id: "google-voice",
+    compiled: true,
+    enabled: true,
+    visible: true,
+    ready: true,
+    draining: false,
+    phase: "ready",
+    version: "0.2.22",
+    configVersion: 0,
+    updatedAt: null,
+  };
+  return buildPluginContext({
+    id: "google-voice",
+    env: { DB: db, CONTENT_KEY: contentKey } as Env,
+    status,
+    ctx: { waitUntil: () => undefined },
+    now: Date.now(),
+  });
+}
+
+beforeAll(async () => {
+  mf = new Miniflare({
+    logRequests: false,
+    verbose: false,
+    workers: [{
+      config: {
+        name: "gv-confirm-test",
+        compatibilityDate: "2026-10-30",
+        compatibilityFlags: ["nodejs_compat"],
+        env: { DB: { type: "d1", id: "gv-confirm-test" } },
+        manifest: {
+          mainModule: "index.mjs", modulesRoot: "/tmp",
+          modules: { "index.mjs": { type: "esm", contents: "export default { async fetch() { return new Response('ok') } }" } },
+        },
+      },
+    }],
+  });
+  db = (await mf.getD1Database("DB")) as unknown as D1Database;
+  for (const name of readdirSync("migrations").filter((file) => file.endsWith(".sql")).sort()) {
+    const statements = readFileSync(`migrations/${name}`, "utf8")
+      .replace(/^\s*--.*$/gm, "").split(";").map((statement) => statement.trim()).filter(Boolean);
+    for (const statement of statements) await db.prepare(statement).run();
+  }
+  const now = Date.now();
+  await db.prepare("INSERT INTO gv_email_domains (id, domain, enabled, created_at, updated_at) VALUES ('dom-1', ?, 1, ?, ?)")
+    .bind(DOMAIN, now, now).run();
+  await db.prepare(
+    `INSERT INTO gv_device_addresses (id, device_id, domain_id, address, is_primary, enabled, revoked_at, created_at, updated_at, last_received_at, name, revision, user_id)
+     VALUES (?, ?, 'dom-1', ?, 1, 1, NULL, ?, ?, NULL, 'test', 1, NULL)`,
+  ).bind(ADDRESS_ID, DEVICE_ID, ADDRESS, now, now).run();
+});
+
+afterAll(async () => {
+  await mf.dispose();
+});
+
+describe("Gmail forward confirmation storage", () => {
+  it("stores and reveals code/link on a deployment WITHOUT CONTENT_KEY", async () => {
+    const plugin = await makePlugin(undefined);
+    // sealSecret must be null without CONTENT_KEY (the production condition).
+    expect(await plugin.sealSecret("probe")).toBeNull();
+
+    const raw = confirmationMail();
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    const row = await db
+      .prepare("SELECT encrypted_payload, source_state, expires_at FROM gv_verifications WHERE address_id = ?")
+      .bind(ADDRESS_ID)
+      .first<{ encrypted_payload: string; source_state: string; expires_at: number }>();
+    expect(row).toBeTruthy();
+    // Plaintext deployment: stored behind the plain marker, never sealed.
+    expect(row!.encrypted_payload.startsWith(PLAIN_CONFIRMATION_PREFIX)).toBe(true);
+    expect(row!.encrypted_payload.startsWith(ENCRYPTED_PREFIX)).toBe(false);
+    expect(row!.source_state).toBe("trusted");
+    expect(row!.expires_at).toBeGreaterThan(Date.now());
+
+    // The admin read path (same call the /forward-confirmations route makes)
+    // must return the code and the validated link.
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBe("458297");
+    expect(views[0].link).toBe("https://mail.google.com/mail/u/0/#settings/fwdandpop");
+  });
+
+  it("keeps the sealed enc1: storage when CONTENT_KEY is configured", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(CONTENT_KEY);
+    expect(await plugin.sealSecret("probe")).not.toBeNull();
+
+    const raw = confirmationMail();
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    const row = await db
+      .prepare("SELECT encrypted_payload FROM gv_verifications WHERE address_id = ?")
+      .bind(ADDRESS_ID)
+      .first<{ encrypted_payload: string }>();
+    expect(row).toBeTruthy();
+    // Unchanged old behavior: sealed with CONTENT_KEY.
+    expect(row!.encrypted_payload.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+    expect(row!.encrypted_payload.startsWith(PLAIN_CONFIRMATION_PREFIX)).toBe(false);
+
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBe("458297");
+    expect(views[0].link).toBe("https://mail.google.com/mail/u/0/#settings/fwdandpop");
+  });
+});
