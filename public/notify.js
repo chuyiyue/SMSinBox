@@ -406,18 +406,38 @@ function openEdit(channel) {
 function fillEditForm(channel) {
   const config = channel.config || {};
   const secrets = new Set(SECRET_FIELDS[channel.kind] || []);
-  for (const input of form.querySelectorAll("input[name]")) {
+  for (const input of form.querySelectorAll("input[name], select[name], textarea[name]")) {
     const name = input.getAttribute("name");
     if (!name || name === "note") continue;
     if (secrets.has(name)) {
       input.value = "";
       input.placeholder = t("notify.keepSecretPlaceholder");
-    } else if (config[name] !== undefined && config[name] !== null) {
+    } else if (config[name] !== undefined && config[name] !== null && typeof config[name] !== "object") {
       input.value = String(config[name]);
     }
   }
+  if (channel.kind === "webhook") fillWebhookEditForm(config);
   const noteInput = form.querySelector("input[name=note]");
   if (noteInput) noteInput.value = channel.note || "";
+}
+
+// Webhook advanced fields in edit mode: the stored headers come back with
+// secret values already masked, so showing them as-is and resubmitting
+// unchanged keeps the stored secrets; blank means "no change" server-side.
+function fillWebhookEditForm(config) {
+  const methodSelect = form.querySelector('select[name="method"]');
+  if (methodSelect) methodSelect.value = config.method || "POST";
+  const headersArea = form.querySelector('textarea[name="headers"]');
+  if (headersArea && config.headers && typeof config.headers === "object") {
+    headersArea.value = Object.entries(config.headers).map(([name, value]) => `${name}: ${value}`).join("\n");
+  }
+  const rule = config.success_rule || {};
+  const statusInput = form.querySelector('input[name="success_status"]');
+  if (statusInput) statusInput.value = Array.isArray(rule.status) ? rule.status.join(",") : "";
+  const pathInput = form.querySelector('input[name="success_json_path"]');
+  if (pathInput) pathInput.value = rule.json_path || "";
+  const equalsInput = form.querySelector('input[name="success_equals"]');
+  if (equalsInput) equalsInput.value = rule.equals !== undefined && rule.equals !== null ? String(rule.equals) : "";
 }
 
 /**
@@ -480,6 +500,7 @@ function renderFields() {
   if (selectedKind === "webhook") {
     fields.append(
       field("Webhook URL", "url", "https://example.com/webhook", "off"),
+      webhookAdvanced(),
       help(t("notify.where"), t("notify.webhookHelp")),
     );
     return;
@@ -620,6 +641,8 @@ async function submitChannel(event) {
       setStatusKey("notify.added");
       toast(t("notify.added"));
     }
+    const warnings = Array.isArray(result.data.warnings) ? result.data.warnings : [];
+    if (warnings.length > 0) toast(t("notify.templateUnknownVars", { vars: warnings.join(" ") }));
     await loadChannels();
   } catch (error) {
     if (isUnauthorized(error)) return;
@@ -645,6 +668,18 @@ function readForm() {
     const webhook = String(payload.get("url") || "").trim();
     if (!httpUrlOk(webhook) && (webhook || !editingChannel)) return { error: t("notify.webhookUrlInvalid") };
     body.url = webhook;
+    const method = String(payload.get("method") || "").trim().toUpperCase();
+    if (method) body.method = method;
+    const parsedHeaders = parseHeadersText(payload.get("headers"));
+    if (parsedHeaders.error) return { error: parsedHeaders.error };
+    if (Object.keys(parsedHeaders.headers).length > 0) body.headers = parsedHeaders.headers;
+    const bodyTemplate = String(payload.get("body_template") || "");
+    if (bodyTemplate.trim()) body.body_template = bodyTemplate;
+    const contentType = String(payload.get("content_type") || "").trim();
+    if (contentType) body.content_type = contentType;
+    const success = readSuccessRule(payload);
+    if (success.error) return { error: success.error };
+    if (success.rule) body.success_rule = success.rule;
     body.note = String(payload.get("note") || "").trim();
     return body;
   }
@@ -1048,6 +1083,153 @@ function help(summary, text, href) {
     details.append(link);
   }
   return details;
+}
+
+const WEBHOOK_VARS = ["{{title}}", "{{text}}", "{{code}}", "{{timestamp}}", "{{timestamp_unix}}", "{{channel_note}}"];
+
+// The collapsed "advanced settings" block under the webhook URL: request
+// method, custom headers, body template with insertable variables,
+// content type and the optional success rule.
+function webhookAdvanced() {
+  const details = document.createElement("details");
+  details.className = "fold";
+  const summary = document.createElement("summary");
+  summary.textContent = t("notify.webhookAdvanced");
+  details.append(summary);
+  const stack = document.createElement("div");
+  stack.className = "stack";
+
+  const methodWrap = document.createElement("label");
+  methodWrap.append(t("notify.webhookMethod"));
+  const methodSelect = document.createElement("select");
+  methodSelect.name = "method";
+  for (const value of ["POST", "GET", "PUT", "PATCH"]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = value;
+    methodSelect.append(option);
+  }
+  methodSelect.value = "POST";
+  methodWrap.append(methodSelect);
+  stack.append(methodWrap);
+
+  const headersWrap = document.createElement("label");
+  headersWrap.append(t("notify.webhookHeaders"));
+  const headersArea = document.createElement("textarea");
+  headersArea.name = "headers";
+  headersArea.rows = 3;
+  headersArea.placeholder = "Authorization: Bearer …";
+  headersArea.spellcheck = false;
+  headersWrap.append(headersArea);
+  const headersHint = document.createElement("p");
+  headersHint.className = "subtle";
+  headersHint.textContent = t("notify.webhookHeadersHint");
+  stack.append(headersWrap, headersHint);
+
+  const bodyWrap = document.createElement("label");
+  bodyWrap.append(t("notify.webhookBodyTemplate"));
+  const bodyArea = document.createElement("textarea");
+  bodyArea.name = "body_template";
+  bodyArea.rows = 4;
+  bodyArea.placeholder = '{"title":"{{title}}","body":"{{text}}"}';
+  bodyArea.spellcheck = false;
+  bodyWrap.append(bodyArea);
+  const bodyHint = document.createElement("p");
+  bodyHint.className = "subtle";
+  bodyHint.textContent = t("notify.webhookBodyHint");
+  const chips = document.createElement("div");
+  chips.className = "chips";
+  for (const variable of WEBHOOK_VARS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip";
+    chip.textContent = variable;
+    chip.addEventListener("click", () => insertAtCursor(bodyArea, variable));
+    chips.append(chip);
+  }
+  stack.append(bodyWrap, bodyHint, chips);
+
+  stack.append(field(t("notify.webhookContentType"), "content_type", "application/json", "off"));
+
+  const ruleWrap = document.createElement("fieldset");
+  ruleWrap.className = "webhook-success-rule";
+  const legend = document.createElement("legend");
+  legend.textContent = t("notify.webhookSuccess");
+  ruleWrap.append(legend);
+  ruleWrap.append(
+    field(t("notify.webhookSuccessStatus"), "success_status", "200, 201", "off"),
+    field(t("notify.webhookSuccessPath"), "success_json_path", "data.status", "off"),
+    field(t("notify.webhookSuccessEquals"), "success_equals", "200", "off"),
+  );
+  stack.append(ruleWrap);
+
+  details.append(stack);
+  return details;
+}
+
+function insertAtCursor(area, text) {
+  const start = area.selectionStart ?? area.value.length;
+  const end = area.selectionEnd ?? area.value.length;
+  area.value = area.value.slice(0, start) + text + area.value.slice(end);
+  const caret = start + text.length;
+  area.selectionStart = caret;
+  area.selectionEnd = caret;
+  area.focus();
+}
+
+// Parses the multi-line headers editor. Each line is `Name: Value`; an
+// empty value keeps the stored one (sent as ""), and a line starting with
+// `- ` deletes the header (sent as null).
+function parseHeadersText(text) {
+  const headers = {};
+  for (const line of String(text || "").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (trimmed.startsWith("-")) {
+      const name = trimmed.slice(1).trim();
+      if (!name) return { error: t("notify.webhookHeadersInvalid") };
+      headers[name] = null;
+      continue;
+    }
+    const sep = trimmed.indexOf(":");
+    if (sep <= 0) return { error: t("notify.webhookHeadersInvalid") };
+    const name = trimmed.slice(0, sep).trim();
+    if (!name) return { error: t("notify.webhookHeadersInvalid") };
+    headers[name] = trimmed.slice(sep + 1).trim();
+  }
+  return { headers };
+}
+
+// Builds the success_rule object from the three optional inputs; returns
+// null when all three are blank (meaning "default judgment").
+function readSuccessRule(payload) {
+  const statusText = String(payload.get("success_status") || "").trim();
+  const jsonPath = String(payload.get("success_json_path") || "").trim();
+  const equalsText = String(payload.get("success_equals") || "").trim();
+  if (!statusText && !jsonPath && !equalsText) return { rule: null };
+  const rule = {};
+  if (statusText) {
+    const parts = statusText.split(",");
+    const codes = parts.map((part) => Number(part.trim()));
+    if (!codes.length || codes.some((code) => !Number.isInteger(code) || code < 100 || code > 599)) {
+      return { error: t("notify.webhookSuccessInvalid") };
+    }
+    rule.status = codes;
+  }
+  if (jsonPath) rule.json_path = jsonPath;
+  if (equalsText) {
+    let value;
+    try {
+      value = JSON.parse(equalsText);
+    } catch {
+      value = equalsText;
+    }
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+      return { error: t("notify.webhookSuccessInvalid") };
+    }
+    rule.equals = value;
+  }
+  return { rule };
 }
 
 function icon(path) {

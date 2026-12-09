@@ -6,6 +6,7 @@ import {
   defaultDeps,
   deliverChannels,
   deliverOutboxChannel,
+  isSecretHeaderName,
   NotifyDeliveryError,
   type NotifyDeps,
   type NotifyResult,
@@ -18,7 +19,9 @@ import {
   scrub,
   signDingtalk,
   signFeishu,
+  webhookTemplateWarnings,
   type StoredChannel,
+  type WebhookConfig,
 } from "../src/notify";
 import { listNotifyChannels } from "../src/db";
 import { dotStuff, renderData, sendSmtp, type LineSocket } from "../src/smtp";
@@ -1708,3 +1711,341 @@ async function notifyStoredSms(
   await recordPushResults(env, userId, "sms", payload, channels, results, input.messageId, input.from);
   return results;
 }
+
+describe("webhook upgrade", () => {
+  const HOOK_URL = "https://gateway.example.com/push";
+  const PAYLOAD = { title: "来自pixel的新短信 · 验证码 123456", text: "设备 · 10086\n正文", code: "123456" };
+
+  function fetchRecorder(handler?: (url: string, init?: RequestInit) => Response) {
+    const calls: Array<{ url: string; init?: RequestInit; headers: Record<string, string>; body: string }> = [];
+    const fetch = async (input: unknown, init?: RequestInit) => {
+      const headers = Object.fromEntries(new Headers(init?.headers ?? {}).entries());
+      calls.push({ url: String(input), init, headers, body: String(init?.body ?? "") });
+      return handler ? handler(String(input), init) : Response.json({ ok: true });
+    };
+    return { calls, fetch, openSmtp: async () => { throw new Error("unused"); } };
+  }
+
+  it("keeps url-only configs on the legacy POST JSON path", async () => {
+    const parsed = parseChannelInput({ kind: "webhook", url: "https://example.com/hook?token=abc123" });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.config).toEqual({ url: "https://example.com/hook?token=abc123" });
+
+    const deps = fetchRecorder();
+    const results = await deliverChannels([channel({ kind: "webhook", config: { url: HOOK_URL } })], PAYLOAD, deps);
+    expect(results[0]?.ok).toBe(true);
+    expect(deps.calls).toHaveLength(1);
+    expect(deps.calls[0]?.init?.method).toBe("POST");
+    expect(deps.calls[0]?.init?.redirect).toBe("manual");
+    expect(deps.calls[0]?.headers["content-type"]).toBe("application/json");
+    expect(JSON.parse(deps.calls[0]?.body ?? "{}")).toEqual({ title: PAYLOAD.title, text: PAYLOAD.text });
+    expect(deps.calls[0]?.url).toBe(HOOK_URL);
+  });
+
+  it("treats ok:false, redirects and non-2xx as failures on the default rule", async () => {
+    for (const [status, body] of [[200, { ok: false }], [302, {}], [500, {}]] as const) {
+      const deps = fetchRecorder(() => new Response(JSON.stringify(body), { status, headers: { location: "https://evil.example/x" } }));
+      const results = await deliverChannels([channel({ kind: "webhook", config: { url: HOOK_URL } })], PAYLOAD, deps);
+      expect(results[0]?.ok).toBe(false);
+      expect(results[0]?.error).toBe(status === 200 ? "Webhook拒绝了这条通知" : `Webhook 返回 ${status}`);
+      expect(results[0]?.error).not.toContain("evil.example");
+    }
+  });
+
+  it("sends a custom method, headers and content type, and omits the body on GET", async () => {
+    const config: WebhookConfig = {
+      url: HOOK_URL,
+      method: "GET",
+      headers: { "x-api-key": "TEST_KEY_123", "x-note": "hello" },
+    };
+    const deps = fetchRecorder();
+    const results = await deliverChannels([channel({ kind: "webhook", config })], PAYLOAD, deps);
+    expect(results[0]?.ok).toBe(true);
+    expect(deps.calls[0]?.init?.method).toBe("GET");
+    expect(deps.calls[0]?.init?.body).toBeUndefined();
+    expect(deps.calls[0]?.headers["x-api-key"]).toBe("TEST_KEY_123");
+    expect(deps.calls[0]?.headers["x-note"]).toBe("hello");
+    expect(deps.calls[0]?.headers["content-type"]).toBe("application/json");
+
+    const put: WebhookConfig = {
+      url: HOOK_URL,
+      method: "PUT",
+      content_type: "text/plain",
+      body_template: "{{title}}|{{text}}",
+      headers: { "content-type": "text/custom" },
+    };
+    const deps2 = fetchRecorder();
+    await deliverChannels([channel({ kind: "webhook", config: put })], PAYLOAD, deps2);
+    expect(deps2.calls[0]?.init?.method).toBe("PUT");
+    // A user-set content-type header wins over the content_type field.
+    expect(deps2.calls[0]?.headers["content-type"]).toBe("text/custom");
+    expect(deps2.calls[0]?.body).toBe(`${PAYLOAD.title}|${PAYLOAD.text}`);
+  });
+
+  it("keeps JSON bodies valid when the text contains quotes, backslashes and newlines", async () => {
+    const nasty = '含 "引号" \\反斜杠\n换行\t制表符';
+    const config: WebhookConfig = {
+      url: HOOK_URL,
+      body_template: '{"title":"{{title}}","body":"{{text}}","code":"{{code}}"}',
+    };
+    const deps = fetchRecorder();
+    const results = await deliverChannels(
+      [channel({ kind: "webhook", config })],
+      { title: '标题"带引号', text: nasty, code: "123456" },
+      deps,
+    );
+    expect(results[0]?.ok).toBe(true);
+    const sent = JSON.parse(deps.calls[0]?.body ?? "null");
+    expect(sent).toEqual({ title: '标题"带引号', body: nasty, code: "123456" });
+  });
+
+  it("encodes template variables in the URL and strips CR/LF from header values", async () => {
+    const config: WebhookConfig = {
+      url: "https://example.com/hook?q={{title}}&from={{code}}",
+      headers: { "x-body": "{{text}}" },
+    };
+    const deps = fetchRecorder();
+    await deliverChannels(
+      [channel({ kind: "webhook", config })],
+      { title: "a b&c=", text: "line1\r\nX-Evil: 1", code: "42" },
+      deps,
+    );
+    expect(deps.calls[0]?.url).toBe(`https://example.com/hook?q=${encodeURIComponent("a b&c=")}&from=42`);
+    expect(deps.calls[0]?.headers["x-body"]).toBe("line1X-Evil: 1");
+    expect(deps.calls[0]?.headers["x-body"]).not.toContain("\r");
+    expect(deps.calls[0]?.headers["x-body"]).not.toContain("\n");
+  });
+
+  it("form-encodes variables for urlencoded bodies and substitutes raw for other types", async () => {
+    const formConfig: WebhookConfig = {
+      url: HOOK_URL,
+      content_type: "application/x-www-form-urlencoded",
+      body_template: "text={{text}}&title={{title}}",
+    };
+    const deps = fetchRecorder();
+    await deliverChannels([channel({ kind: "webhook", config: formConfig })], { title: "a b", text: "x&y=1", code: null }, deps);
+    expect(deps.calls[0]?.headers["content-type"]).toBe("application/x-www-form-urlencoded");
+    expect(deps.calls[0]?.body).toBe(`text=${encodeURIComponent("x&y=1")}&title=${encodeURIComponent("a b")}`);
+
+    const plainConfig: WebhookConfig = { url: HOOK_URL, content_type: "text/plain", body_template: "{{text}}" };
+    const deps2 = fetchRecorder();
+    await deliverChannels([channel({ kind: "webhook", config: plainConfig })], { title: "t", text: "raw \" text", code: null }, deps2);
+    expect(deps2.calls[0]?.body).toBe('raw " text');
+  });
+
+  it("applies a configured success rule (status list and json_path equals)", async () => {
+    const ruleConfig: WebhookConfig = {
+      url: HOOK_URL,
+      body_template: '{"title":"{{title}}","body":"{{text}}"}',
+      headers: { Authorization: "Bearer TEST_TOKEN" },
+      success_rule: { status: [200], json_path: "data.status", equals: "ws_written" },
+    };
+    // Gateway-style success: HTTP 200 with data.status = ws_written.
+    const deps = fetchRecorder(() => Response.json({ code: 200, data: { status: "ws_written" } }, { status: 200 }));
+    const okResult = await deliverChannels([channel({ kind: "webhook", config: ruleConfig })], PAYLOAD, deps);
+    expect(okResult[0]?.ok).toBe(true);
+    expect(deps.calls[0]?.headers.authorization).toBe("Bearer TEST_TOKEN");
+    expect(JSON.parse(deps.calls[0]?.body ?? "{}")).toEqual({ title: PAYLOAD.title, body: PAYLOAD.text });
+
+    // Same HTTP 200 but the rule value does not match.
+    const deps2 = fetchRecorder(() => Response.json({ code: 200, data: { status: "queued" } }, { status: 200 }));
+    const badResult = await deliverChannels([channel({ kind: "webhook", config: ruleConfig })], PAYLOAD, deps2);
+    expect(badResult[0]?.ok).toBe(false);
+    expect(badResult[0]?.error).toBe("Webhook拒绝了这条通知");
+
+    // A status outside the configured list fails even with HTTP 200 rule absent.
+    const statusOnly: WebhookConfig = { url: HOOK_URL, success_rule: { status: [200, 201] } };
+    const deps3 = fetchRecorder(() => new Response(null, { status: 204 }));
+    const noContent = await deliverChannels([channel({ kind: "webhook", config: statusOnly })], PAYLOAD, deps3);
+    expect(noContent[0]?.ok).toBe(false);
+    expect(noContent[0]?.error).toBe("Webhook 返回 204");
+
+    // json_path + numeric equals, e.g. {"code":200}.
+    const codeRule: WebhookConfig = { url: HOOK_URL, success_rule: { json_path: "code", equals: 200 } };
+    const deps4 = fetchRecorder(() => Response.json({ code: 200 }));
+    expect((await deliverChannels([channel({ kind: "webhook", config: codeRule })], PAYLOAD, deps4))[0]?.ok).toBe(true);
+    const deps5 = fetchRecorder(() => Response.json({ code: 500 }));
+    expect((await deliverChannels([channel({ kind: "webhook", config: codeRule })], PAYLOAD, deps5))[0]?.ok).toBe(false);
+  });
+
+  it("never leaks header values or URL tokens in errors and logs", async () => {
+    const config: WebhookConfig = {
+      url: "https://example.com/push?token=SECRET_TOKEN_9",
+      headers: { Authorization: "Bearer SECRET_HEADER_7" },
+    };
+    const errors: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((line) => { errors.push(String(line)); });
+    try {
+      const deps = fetchRecorder(() => {
+        throw new Error("fetch failed https://example.com/push?token=SECRET_TOKEN_9 with Authorization: Bearer SECRET_HEADER_7");
+      });
+      const results = await deliverChannels([channel({ kind: "webhook", config })], PAYLOAD, deps);
+      expect(results[0]?.ok).toBe(false);
+      expect(results[0]?.error).not.toContain("SECRET_TOKEN_9");
+      expect(results[0]?.error).not.toContain("SECRET_HEADER_7");
+      expect(JSON.stringify(results)).not.toContain("SECRET_TOKEN_9");
+      expect(JSON.stringify(results)).not.toContain("SECRET_HEADER_7");
+      expect(errors.join("")).not.toContain("SECRET_TOKEN_9");
+      expect(errors.join("")).not.toContain("SECRET_HEADER_7");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("masks secret header names in redactConfig and keeps the URL token masked", () => {
+    expect(isSecretHeaderName("Authorization")).toBe(true);
+    expect(isSecretHeaderName("X-API-Key")).toBe(true);
+    expect(isSecretHeaderName("cookie")).toBe(true);
+    expect(isSecretHeaderName("x-note")).toBe(false);
+    const parsed = parseChannelInput({
+      kind: "webhook",
+      url: "https://example.com/hook?token=abc123",
+      method: "PUT",
+      headers: { Authorization: "Bearer abcdef123456", "x-note": "visible", Cookie: "session=xyz" },
+      body_template: '{"a":"{{text}}"}',
+      content_type: "application/json",
+      success_rule: { json_path: "code", equals: 200 },
+    });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const redacted = redactConfig(parsed.kind, parsed.config);
+    expect(JSON.stringify(redacted)).not.toContain("abcdef123456");
+    expect(JSON.stringify(redacted)).not.toContain("session=xyz");
+    expect(JSON.stringify(redacted)).not.toContain("abc123");
+    const headers = redacted.headers as Record<string, string>;
+    expect(headers.Authorization).toBe("****3456");
+    expect(headers.Cookie).toBe("****=xyz");
+    expect(headers["x-note"]).toBe("visible");
+    expect(redacted.method).toBe("PUT");
+    expect(redacted.body_template).toBe('{"a":"{{text}}"}');
+    expect(redacted.success_rule).toEqual({ json_path: "code", equals: 200 });
+  });
+
+  it("mergeChannelConfig keeps masked or blank header values, deletes on null, adds new ones", () => {
+    const stored = channelFromRow(row({
+      kind: "webhook",
+      config: JSON.stringify({ url: "https://example.com/hook", headers: { Authorization: "Bearer abcdef123456", "x-note": "old" } }),
+    })) as StoredChannel;
+    // Masked placeholder and blank both keep the stored secret (url is
+    // submitted blank so the stored URL survives, like the edit form does).
+    const kept = mergeChannelConfig(stored, { url: "", headers: { Authorization: "****3456", "x-note": "" } });
+    expect(kept).toEqual({
+      ok: true,
+      config: { url: "https://example.com/hook", headers: { Authorization: "Bearer abcdef123456", "x-note": "old" } },
+    });
+    // null deletes, a new header is added, an untouched stored header survives.
+    const edited = mergeChannelConfig(stored, { url: "", headers: { "x-note": null, "x-extra": "new" } });
+    expect(edited).toEqual({
+      ok: true,
+      config: { url: "https://example.com/hook", headers: { Authorization: "Bearer abcdef123456", "x-extra": "new" } },
+    });
+    // A real replacement wins over the stored value.
+    const replaced = mergeChannelConfig(stored, { url: "", headers: { Authorization: "Bearer zzz999" } });
+    expect(replaced.ok).toBe(true);
+    if (replaced.ok) {
+      expect((replaced.config as WebhookConfig).headers?.Authorization).toBe("Bearer zzz999");
+      expect((replaced.config as WebhookConfig).headers?.["x-note"]).toBe("old");
+    }
+    // Deleting every header prunes the field.
+    const cleared = mergeChannelConfig(stored, { url: "", headers: { Authorization: null, "x-note": null } });
+    expect(cleared.ok).toBe(true);
+    if (cleared.ok) expect((cleared.config as WebhookConfig).headers).toBeUndefined();
+  });
+
+  it("rejects invalid webhook options: method, header limits, forbidden names, bad rule", () => {
+    const base = { kind: "webhook", url: HOOK_URL };
+    expect(parseChannelInput({ ...base, method: "DELETE" }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { Host: "evil.example" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { "Content-Length": "5" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { "Proxy-Authorization": "x" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { "bad name": "x" } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { "x-a": "v\r\nX-Evil: 1" } }).ok).toBe(true);
+    if (parseChannelInput({ ...base, headers: { "x-a": "v\r\nX-Evil: 1" } }).ok) {
+      const parsed = parseChannelInput({ ...base, headers: { "x-a": "v\r\nX-Evil: 1" } });
+      if (parsed.ok) expect((parsed.config as WebhookConfig).headers?.["x-a"]).toBe("vX-Evil: 1");
+    }
+    const manyHeaders = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`x-h-${i}`, "v"]));
+    expect(parseChannelInput({ ...base, headers: manyHeaders }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { "x-long": "v".repeat(2049) } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, headers: { "x-ok": "v".repeat(2048) } }).ok).toBe(true);
+    expect(parseChannelInput({ ...base, content_type: "not a type\r\nX: y" }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, content_type: "application/json; charset=utf-8" }).ok).toBe(true);
+    expect(parseChannelInput({ ...base, success_rule: { status: [99] } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, success_rule: { equals: 1 } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, success_rule: { json_path: "a..b", equals: 1 } }).ok).toBe(false);
+    expect(parseChannelInput({ ...base, success_rule: { status: [200], json_path: "code", equals: 200 } }).ok).toBe(true);
+    // Template variables in the URL are accepted and stored verbatim.
+    const templated = parseChannelInput({ kind: "webhook", url: "https://example.com/hook?token={{token}}" });
+    expect(templated.ok).toBe(true);
+    if (templated.ok) expect((templated.config as WebhookConfig).url).toBe("https://example.com/hook?token={{token}}");
+  });
+
+  it("keeps unknown template variables verbatim and reports them as warnings", async () => {
+    const config: WebhookConfig = {
+      url: HOOK_URL,
+      body_template: '{"body":"{{text}}","extra":"{{mystery}}"}',
+    };
+    expect(webhookTemplateWarnings(config)).toEqual(["{{mystery}}"]);
+    expect(webhookTemplateWarnings({ url: "https://example.com/{{Title}}" })).toEqual(["{{Title}}"]);
+    expect(webhookTemplateWarnings({ url: HOOK_URL, headers: { "x-a": "{{title}}" } })).toEqual([]);
+    const deps = fetchRecorder();
+    const results = await deliverChannels([channel({ kind: "webhook", config })], { title: "t", text: "x", code: null }, deps);
+    expect(results[0]?.ok).toBe(true);
+    const sent = JSON.parse(deps.calls[0]?.body ?? "{}");
+    expect(sent).toEqual({ body: "x", extra: "{{mystery}}" });
+  });
+
+  it("returns save-time warnings from the create API for unknown variables", async () => {
+    const headers = { cookie: "smsinbox_session=sms_session_token_value", "content-type": "application/json" };
+    const created = await handleApi(
+      new Request("https://sms.example/api/v1/notifications", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ kind: "webhook", url: "https://example.com/hook", body_template: '{"a":"{{nope}}"}' }),
+      }),
+      authedEnv(fakeDb({ first: sessionUser() })),
+    );
+    expect(created.status).toBe(200);
+    const body = await created.json() as { warnings?: string[]; channel: { config: Record<string, unknown> } };
+    expect(body.warnings).toEqual(["{{nope}}"]);
+    expect(body.channel.config.url).toBe("https://example.com/hook");
+    expect(body.channel.config.body_template).toBe('{"a":"{{nope}}"}');
+  });
+
+  it("keeps a webhook secret header through an API PATCH that leaves it masked", async () => {
+    const headers = { cookie: "smsinbox_session=sms_session_token_value", "content-type": "application/json" };
+    const id = "11111111-1111-4111-8111-111111111111";
+    const stored = row({ id, kind: "webhook", config: JSON.stringify({ url: "https://example.com/hook", headers: { Authorization: "Bearer abcdef123456" } }) });
+    const configWrites: unknown[][] = [];
+    const db = {
+      prepare(sql: string) {
+        const statement = {
+          args: [] as unknown[],
+          bind(...args: unknown[]) { statement.args = args; return statement; },
+          async first() { return sql.includes("notify_channels") ? stored : sessionUser(); },
+          async all() { return { results: [] }; },
+          async run() {
+            if (sql.includes("SET config")) configWrites.push(statement.args);
+            return { meta: { changes: 1 } };
+          },
+        };
+        return statement;
+      },
+    } as unknown as D1Database;
+    const patched = await handleApi(
+      new Request(`https://sms.example/api/v1/notifications/${id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ config: { url: "", headers: { Authorization: "****3456" } } }),
+      }),
+      authedEnv(db),
+    );
+    expect(patched.status).toBe(200);
+    expect(configWrites).toHaveLength(1);
+    const written = JSON.parse(String(configWrites[0]?.[0]));
+    expect(written).toEqual({ url: "https://example.com/hook", headers: { Authorization: "Bearer abcdef123456" } });
+    const body = await patched.json() as { channel: { config: { headers: Record<string, string> } } };
+    expect(body.channel.config.headers.Authorization).toBe("****3456");
+    expect(JSON.stringify(body)).not.toContain("abcdef123456");
+  });
+});

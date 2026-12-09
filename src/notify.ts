@@ -33,8 +33,19 @@ export interface EmailConfig {
   smtp_password?: string;
 }
 
+export interface WebhookSuccessRule {
+  status?: number[];
+  json_path?: string;
+  equals?: string | number | boolean;
+}
+
 export interface WebhookConfig {
   url: string;
+  method?: "GET" | "POST" | "PUT" | "PATCH";
+  headers?: Record<string, string>;
+  body_template?: string;
+  content_type?: string;
+  success_rule?: WebhookSuccessRule;
 }
 
 export interface NotifyxConfig {
@@ -110,6 +121,137 @@ const ACCESS_TOKEN = /^[A-Za-z0-9_-]{8,128}$/;
 // the token is a push key from the user's own device/app (mpdv…/mpap…).
 const MEOWPUSH_ENDPOINT = "https://send.meowpush.com/";
 const MEOWPUSH_KEY = /^mp[A-Za-z0-9_-]+$/;
+
+// Webhook template variables (§3.1). Names are case-sensitive; unknown
+// variables are preserved verbatim and reported at save time.
+const TEMPLATE_RE = /\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}/g;
+const KNOWN_TEMPLATE_VARS = new Set(["title", "text", "code", "timestamp", "timestamp_unix", "channel_note"]);
+
+const WEBHOOK_METHODS = ["GET", "POST", "PUT", "PATCH"] as const;
+const MAX_WEBHOOK_HEADERS = 20;
+const MAX_WEBHOOK_HEADER_NAME = 128;
+const MAX_WEBHOOK_HEADER_VALUE = 2_048;
+const MAX_WEBHOOK_BODY_TEMPLATE = 16_384;
+// Header names a webhook config may never set: the runtime owns them.
+const FORBIDDEN_HEADER_NAMES = new Set([
+  "host", "content-length", "connection", "transfer-encoding", "upgrade",
+  "keep-alive", "te", "trailer", "expect",
+]);
+const HEADER_NAME_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
+// Header names whose values are credentials: masked on the way out.
+const SECRET_HEADER_RE = /authorization|x-api-key|token|key|secret|cookie/i;
+const CONTENT_TYPE_RE = /^[A-Za-z0-9!#$&+.^_`|~-]+\/[A-Za-z0-9!#$&+.^_`|~-]+([ \t]*;[ \t]*[A-Za-z0-9!#$&+.^_`|~-]+=(?:"[^"\r\n]*"|[^\r\n;]*))?$/;
+
+export function isSecretHeaderName(name: string): boolean {
+  return SECRET_HEADER_RE.test(name);
+}
+
+function buildTemplateVars(payload: NotifyText, channelNote: string, now: number): Record<string, string> {
+  return {
+    title: payload.title,
+    text: payload.text,
+    code: payload.code ?? "",
+    timestamp: new Date(now).toISOString(),
+    timestamp_unix: String(Math.floor(now / 1000)),
+    channel_note: channelNote,
+  };
+}
+
+// Replaces {{name}} variables; unknown names are left as-is. The escape
+// function is context-specific (JSON string, URL, header, form, plain).
+function renderTemplate(raw: string, vars: Record<string, string>, escape: (value: string) => string): string {
+  return raw.replace(TEMPLATE_RE, (match, name: string) => (name in vars ? escape(vars[name]) : match));
+}
+
+const escapeJsonString = (value: string): string => JSON.stringify(value).slice(1, -1);
+const escapeUrlComponent = (value: string): string => encodeURIComponent(value);
+const escapeHeaderValue = (value: string): string => value.replace(/[\r\n]/g, "");
+const escapePlain = (value: string): string => value;
+
+// Renders a request body template for the given content type. JSON bodies
+// are parsed first and variables are substituted inside the parsed string
+// values (re-serialization escapes them); a template that is not valid
+// JSON falls back to replacing each variable with its JSON-escaped form.
+function renderBodyTemplate(template: string, vars: Record<string, string>, contentType: string): string {
+  const ct = contentType.toLowerCase();
+  if (ct.includes("json")) {
+    try {
+      return JSON.stringify(replaceInJsonValue(JSON.parse(template), vars));
+    } catch {
+      return renderTemplate(template, vars, escapeJsonString);
+    }
+  }
+  if (ct.includes("x-www-form-urlencoded")) return renderTemplate(template, vars, escapeUrlComponent);
+  return renderTemplate(template, vars, escapePlain);
+}
+
+function replaceInJsonValue(value: unknown, vars: Record<string, string>): unknown {
+  if (typeof value === "string") return renderTemplate(value, vars, escapePlain);
+  if (Array.isArray(value)) return value.map((item) => replaceInJsonValue(item, vars));
+  const record = asRecord(value);
+  if (record) {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(record)) out[key] = replaceInJsonValue(item, vars);
+    return out;
+  }
+  return value;
+}
+
+// Unknown {{variables}} found in the webhook templates, for the save-time
+// hint. Known names are case-sensitive.
+export function webhookTemplateWarnings(config: WebhookConfig): string[] {
+  const unknown = new Set<string>();
+  const templates = [config.url, config.body_template, ...Object.values(config.headers ?? {})];
+  for (const template of templates) {
+    if (!template) continue;
+    for (const match of template.matchAll(TEMPLATE_RE)) {
+      if (!KNOWN_TEMPLATE_VARS.has(match[1])) unknown.add(`{{${match[1]}}}`);
+    }
+  }
+  return [...unknown];
+}
+
+function digJsonPath(parsed: unknown, path: string): { found: boolean; value: unknown } {
+  let current: unknown = parsed;
+  for (const key of path.split(".")) {
+    const record = asRecord(current);
+    if (!record || !(key in record)) return { found: false, value: undefined };
+    current = record[key];
+  }
+  return { found: true, value: current };
+}
+
+// Default rule (no success_rule configured): HTTP 2xx — the pre-upgrade
+// behavior. With a rule, the configured status list decides (2xx default).
+function webhookStatusOk(response: Response, rule?: WebhookSuccessRule): boolean {
+  return rule?.status ? rule.status.includes(response.status) : response.ok;
+}
+
+// Body judgment: default rejects an explicit `ok: false`; with a rule the
+// configured json_path / equals decides.
+function webhookBodyOk(parsed: unknown, rule?: WebhookSuccessRule): boolean {
+  if (!rule) {
+    const record = asRecord(parsed);
+    return !(record && record.ok === false);
+  }
+  if (rule.json_path) {
+    const { found, value } = digJsonPath(parsed, rule.json_path);
+    if ("equals" in rule) return found && value === rule.equals;
+    return found;
+  }
+  return true;
+}
+
+// Transport errors may quote the request URL or header values; strip the
+// configured URL and every header value before the shared scrub runs.
+function redactWebhookSecrets(message: string, config: WebhookConfig): string {
+  let out = message;
+  if (config.url) out = redactLiteral(out, config.url);
+  for (const value of Object.values(config.headers ?? {})) {
+    if (value) out = redactLiteral(out, value);
+  }
+  return scrub(out);
+}
 
 export function renderNotification(input: {
   from: string;
@@ -198,7 +340,7 @@ export function channelFromRow(row: NotifyChannelRow): StoredChannel | null {
   };
 }
 
-export function redactConfig(kind: NotifyKind, config: ChannelConfig): Record<string, string | number> {
+export function redactConfig(kind: NotifyKind, config: ChannelConfig): Record<string, unknown> {
   if (kind === "telegram") {
     const telegram = config as TelegramConfig;
     return { bot_token: mask(telegram.bot_token), chat_id: telegram.chat_id };
@@ -213,13 +355,25 @@ export function redactConfig(kind: NotifyKind, config: ChannelConfig): Record<st
   }
   if (kind === "feishu" || kind === "dingtalk") {
     const hook = config as FeishuConfig | DingtalkConfig;
-    const redacted: Record<string, string | number> = { webhook_url: redactHookUrl(kind, hook.webhook_url) };
+    const redacted: Record<string, unknown> = { webhook_url: redactHookUrl(kind, hook.webhook_url) };
     if (hook.secret) redacted.secret = mask(hook.secret);
     return redacted;
   }
   if (kind === "webhook") {
     const hook = config as WebhookConfig;
-    return { url: redactHookUrl(kind, hook.url) };
+    const redacted: Record<string, unknown> = { url: redactHookUrl(kind, hook.url) };
+    if (hook.method) redacted.method = hook.method;
+    if (hook.headers) {
+      const headers: Record<string, string> = {};
+      for (const [name, value] of Object.entries(hook.headers)) {
+        headers[name] = isSecretHeaderName(name) ? mask(value) : value;
+      }
+      redacted.headers = headers;
+    }
+    if (hook.body_template) redacted.body_template = hook.body_template;
+    if (hook.content_type) redacted.content_type = hook.content_type;
+    if (hook.success_rule) redacted.success_rule = hook.success_rule;
+    return redacted;
   }
   if (kind === "notifyx") {
     const notifyx = config as NotifyxConfig;
@@ -534,11 +688,7 @@ async function deliverOne(channel: StoredChannel, payload: NotifyText, deps: Not
     return;
   }
   if (channel.kind === "webhook") {
-    const config = channel.config as WebhookConfig;
-    await postJson(deps, config.url, "Webhook", {
-      title: payload.title,
-      text: payload.text,
-    });
+    await deliverWebhook(deps, channel.config as WebhookConfig, payload, channel.note);
     return;
   }
   if (channel.kind === "notifyx") {
@@ -684,6 +834,55 @@ async function deliverOne(channel: StoredChannel, payload: NotifyText, deps: Not
   }
 }
 
+// Webhook delivery with the upgraded config: method, headers, body
+// template and success rule all come from the channel config; a config
+// that only carries `url` behaves exactly like the old postJson path.
+async function deliverWebhook(
+  deps: NotifyDeps,
+  config: WebhookConfig,
+  payload: NotifyText,
+  channelNote: string,
+): Promise<void> {
+  const vars = buildTemplateVars(payload, channelNote, Date.now());
+  const url = renderTemplate(config.url, vars, escapeUrlComponent);
+  const method = config.method ?? "POST";
+  const contentType = (config.content_type ?? "").trim() || "application/json";
+  const headers = new Headers();
+  headers.set("content-type", contentType);
+  for (const [name, value] of Object.entries(config.headers ?? {})) {
+    // A user-supplied content-type wins over the content_type field.
+    headers.set(name, renderTemplate(value, vars, escapeHeaderValue));
+  }
+  let body: string | undefined;
+  if (method !== "GET") {
+    const template = config.body_template ?? "";
+    body = template.trim() === ""
+      ? JSON.stringify({ title: payload.title, text: payload.text })
+      : renderBodyTemplate(template, vars, contentType);
+  }
+  let response: Response;
+  try {
+    response = await deps.fetch(url, {
+      method,
+      redirect: "manual",
+      headers,
+      body,
+      signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (error instanceof NotifyDeliveryError) throw error;
+    const thrown = error instanceof Error ? error.message : "Webhook 请求失败";
+    throw new Error(redactWebhookSecrets(thrown, config));
+  }
+  const parsed = await readJsonLimited(response);
+  if (!webhookStatusOk(response, config.success_rule)) {
+    throw new Error(`Webhook 返回 ${response.status}`);
+  }
+  if (!webhookBodyOk(parsed, config.success_rule)) {
+    throw new Error("Webhook拒绝了这条通知");
+  }
+}
+
 async function postJson(
   deps: NotifyDeps,
   url: string,
@@ -793,17 +992,109 @@ function parseEmail(record: Record<string, unknown>): { ok: true; kind: "email";
 function parseWebhook(record: Record<string, unknown>): { ok: true; kind: "webhook"; config: WebhookConfig } | { ok: false; error: string } {
   const raw = stringField(record, "url");
   if (!raw) return { ok: false, error: "Webhook URL 不能为空" };
+  // Template variables may sit in the URL; validate a probe with them
+  // replaced so {{...}} cannot break URL parsing or the host check.
+  const probe = raw.replace(TEMPLATE_RE, "0");
+  let url: URL;
   try {
-    const url = new URL(raw);
-    if (!(["http:", "https:"] as const).includes(url.protocol as "http:" | "https:")) {
-      return { ok: false, error: "Webhook URL 必须是 http/https 地址" };
-    }
-    if (url.username || url.password) return { ok: false, error: "Webhook URL 必须是 http/https 地址" };
-    if (isBlockedHost(url.hostname)) return { ok: false, error: "Webhook URL 必须是 http/https 地址" };
-    return { ok: true, kind: "webhook", config: { url: url.toString() } };
+    url = new URL(probe);
   } catch {
     return { ok: false, error: "Webhook URL 必须是 http/https 地址" };
   }
+  if (!(["http:", "https:"] as const).includes(url.protocol as "http:" | "https:")) {
+    return { ok: false, error: "Webhook URL 必须是 http/https 地址" };
+  }
+  if (url.username || url.password) return { ok: false, error: "Webhook URL 必须是 http/https 地址" };
+  if (isBlockedHost(url.hostname)) return { ok: false, error: "Webhook URL 必须是 http/https 地址" };
+  // Keep the raw string when it carries variables (URL normalization would
+  // percent-encode the braces); otherwise store the normalized form.
+  const config: WebhookConfig = { url: raw.includes("{{") ? raw : url.toString() };
+
+  const method = stringField(record, "method").toUpperCase();
+  if (method) {
+    if (!(WEBHOOK_METHODS as readonly string[]).includes(method)) {
+      return { ok: false, error: "Webhook 请求方法无效" };
+    }
+    config.method = method as WebhookConfig["method"];
+  }
+
+  const headersRaw = record.headers;
+  if (headersRaw !== undefined && headersRaw !== null && headersRaw !== "") {
+    const headerRecord = asRecord(headersRaw);
+    if (!headerRecord) return { ok: false, error: "Webhook 请求头无效" };
+    const entries = Object.entries(headerRecord);
+    if (entries.length > MAX_WEBHOOK_HEADERS) return { ok: false, error: "Webhook 请求头最多 20 个" };
+    const headers: Record<string, string> = {};
+    for (const [name, value] of entries) {
+      if (name.length > MAX_WEBHOOK_HEADER_NAME || !HEADER_NAME_RE.test(name)) {
+        return { ok: false, error: "Webhook 请求头名称无效" };
+      }
+      const lower = name.toLowerCase();
+      if (FORBIDDEN_HEADER_NAMES.has(lower) || lower.startsWith("proxy-")) {
+        return { ok: false, error: "Webhook 请求头名称无效" };
+      }
+      if (typeof value !== "string") return { ok: false, error: "Webhook 请求头值无效" };
+      // Strip CR/LF so a stored header value can never inject another header.
+      const cleaned = value.replace(/[\r\n]/g, "");
+      if (cleaned.length > MAX_WEBHOOK_HEADER_VALUE) return { ok: false, error: "Webhook 请求头值过长" };
+      headers[name] = cleaned;
+    }
+    config.headers = headers;
+  }
+
+  const bodyTemplate = record.body_template;
+  if (bodyTemplate !== undefined && bodyTemplate !== null && bodyTemplate !== "") {
+    if (typeof bodyTemplate !== "string" || bodyTemplate.length > MAX_WEBHOOK_BODY_TEMPLATE) {
+      return { ok: false, error: "Webhook 请求体模板无效" };
+    }
+    if (bodyTemplate.trim() !== "") config.body_template = bodyTemplate;
+  }
+
+  const contentType = stringField(record, "content_type");
+  if (contentType) {
+    if (contentType.length > 128 || /[\r\n]/.test(contentType) || !CONTENT_TYPE_RE.test(contentType)) {
+      return { ok: false, error: "Webhook Content-Type 无效" };
+    }
+    config.content_type = contentType;
+  }
+
+  const ruleRaw = record.success_rule;
+  if (ruleRaw !== undefined && ruleRaw !== null && ruleRaw !== "") {
+    const ruleRecord = asRecord(ruleRaw);
+    if (!ruleRecord) return { ok: false, error: "Webhook 成功判定无效" };
+    const rule: WebhookSuccessRule = {};
+    if (ruleRecord.status !== undefined) {
+      const list = ruleRecord.status;
+      if (
+        !Array.isArray(list) || list.length === 0 ||
+        list.some((code) => typeof code !== "number" || !Number.isInteger(code) || code < 100 || code > 599)
+      ) {
+        return { ok: false, error: "Webhook 成功判定状态码无效" };
+      }
+      rule.status = list.map(Number);
+    }
+    if (typeof ruleRecord.json_path === "string" && ruleRecord.json_path !== "") {
+      if (ruleRecord.json_path.length > 128 || !/^[\w$]+(\.[\w$]+)*$/.test(ruleRecord.json_path)) {
+        return { ok: false, error: "Webhook 成功判定路径无效" };
+      }
+      rule.json_path = ruleRecord.json_path;
+    }
+    if ("equals" in ruleRecord) {
+      const equals = ruleRecord.equals;
+      if (typeof equals !== "string" && typeof equals !== "number" && typeof equals !== "boolean") {
+        return { ok: false, error: "Webhook 成功判定期望值无效" };
+      }
+      if (typeof equals === "string" && equals.length > 256) {
+        return { ok: false, error: "Webhook 成功判定期望值无效" };
+      }
+      rule.equals = equals;
+    }
+    if (!rule.status && !rule.json_path) return { ok: false, error: "Webhook 成功判定无效" };
+    if ("equals" in rule && !rule.json_path) return { ok: false, error: "Webhook 成功判定需要配合 JSON 路径" };
+    config.success_rule = rule;
+  }
+
+  return { ok: true, kind: "webhook", config };
 }
 
 function parseNotifyx(record: Record<string, unknown>): { ok: true; kind: "notifyx"; config: NotifyxConfig } | { ok: false; error: string } {
@@ -1003,6 +1294,33 @@ export function mergeChannelConfig(
       continue;
     }
     candidate[key] = value;
+  }
+  // Webhook headers merge per header: a blank value or the masked
+  // placeholder keeps the stored value, null deletes the header, and a
+  // header absent from the submission is kept — so an edit round-trip
+  // never drops a stored secret.
+  if (stored.kind === "webhook" && asRecord(candidate.headers)) {
+    const storedHeaders = asRecord(storedRecord.headers) ?? {};
+    const submittedHeaders = candidate.headers as Record<string, unknown>;
+    const merged: Record<string, string> = {};
+    for (const [name, value] of Object.entries(storedHeaders)) {
+      if (typeof value === "string") merged[name] = value;
+    }
+    const existingKey = (name: string) => Object.keys(merged).find((key) => key.toLowerCase() === name.toLowerCase());
+    for (const [name, value] of Object.entries(submittedHeaders)) {
+      const existing = existingKey(name);
+      if (value === null) {
+        if (existing) delete merged[existing];
+        continue;
+      }
+      if (typeof value !== "string" || value.trim() === "") continue;
+      const storedValue = existing ? merged[existing] : undefined;
+      if (storedValue !== undefined && value === mask(storedValue)) continue;
+      if (existing) delete merged[existing];
+      merged[name] = value;
+    }
+    if (Object.keys(merged).length > 0) candidate.headers = merged;
+    else delete candidate.headers;
   }
   const parsed = parseChannelInput(candidate);
   if (!parsed.ok) return parsed;
