@@ -10,9 +10,9 @@
 import { json } from "../../http";
 import { errorText, logError } from "../../log";
 import { requireSensitiveUser, requireUser } from "../../session";
-import { deviceInScope, hasPermission, requireExtToken, type AuthedToken } from "../../routes/ext-auth";
+import { hasPermission, requireExtToken, type AuthedToken } from "../../routes/ext-auth";
 import { buildPluginContext } from "./context";
-import { compiledModule, isCompiled } from "./registry";
+import { compiledModule } from "./registry";
 import { resolveStatus } from "./status";
 import { PLUGIN_DISABLED_CODE, PLUGIN_FORBIDDEN_CODE, PLUGIN_NOT_BUILT_CODE } from "./settings";
 import { canServeNewWork } from "./types";
@@ -57,7 +57,6 @@ function matchRoute(pattern: string, rest: string): Record<string, string> | nul
   return params;
 }
 
-export type PluginRouterResult = Response | null;
 
 /**
  * Handle /api/plugins/*. Returns null when the path is not a plugin path so
@@ -73,7 +72,7 @@ export async function handlePluginRoute(request: Request, env: Env, ctx: WaitCtx
   const { id, rest } = parsed;
 
   const module = compiledModule(id);
-  if (!module || !isCompiled(id)) {
+  if (!module) {
     // Route does not exist in this build: no business code, no auth oracle.
     return json({ ok: false, error: "插件未包含在此构建中", code: PLUGIN_NOT_BUILT_CODE }, 404);
   }
@@ -144,12 +143,6 @@ async function dispatch(
     logError({ message: "plugin_route_failed", plugin_id: id, route: route.path, error: errorText(error) });
     return json({ ok: false, error: "服务器错误" }, 500);
   }
-}
-
-/** A device-scope helper for external-token routes. */
-export function tokenDeviceAllowed(token: AuthedToken | null, deviceId: string): boolean {
-  if (!token) return false;
-  return deviceInScope(token, deviceId);
 }
 
 // The handler receives path params through a private header-free channel: we

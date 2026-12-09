@@ -166,16 +166,6 @@ export function extOkPaged(data: unknown[], page: { limit: number; offset: numbe
   return json({ ok: true, data, page });
 }
 
-export function safeParseJsonArray(value: string): string[] {
-  try {
-    const parsed = JSON.parse(value);
-    if (Array.isArray(parsed)) return parsed.filter((x): x is string => typeof x === "string");
-    return [];
-  } catch {
-    return [];
-  }
-}
-
 /**
  * Strict parser for authorization scope, used only for authentication.
  * Returns null for invalid JSON, non-arrays, or any non-string / blank

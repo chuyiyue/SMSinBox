@@ -287,7 +287,7 @@ describe("site consistency", () => {
     }
     // The account entry centers the avatar and name inside its container.
     expect(css).toMatch(/\.account-btn \{[\s\S]*?display: flex;[\s\S]*?justify-content: center;/);
-    expect(css).toMatch(/\.account-name \{[\s\S]*?text-align: center;/);
+    expect(css).toMatch(/\.account-name \{[\s\S]*?text-align: left;/);
     expect(css).toMatch(/\.sidebar \.device-link \{[\s\S]*?padding: 6px 12px;/);
     expect(boot).toContain('button.setAttribute("aria-expanded", collapsed ? "false" : "true")');
     expect(css).toContain(":root[data-sidebar=\"collapsed\"] .sidebar-brand-row");

@@ -4,7 +4,7 @@
 import { json } from "../../http";
 import { errorText, logError } from "../../log";
 import type { PluginContext } from "../core/types";
-import { insertAccount, listAccounts, updateAccount, findAccount } from "./store";
+import { insertAccount, updateAccount, findAccount } from "./store";
 import { parseMinor } from "./money";
 import { ensureAccountDevice } from "./purchase";
 
@@ -107,4 +107,3 @@ export async function replaceAccountKey(ctx: PluginContext, accountId: string, b
   return json({ ok: true });
 }
 
-export { listAccounts };

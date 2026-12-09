@@ -22,7 +22,7 @@ import {
 import { ensureDevices, getDevices, noteDeviceSeen, setActiveId } from "./device-store.js";
 import { sidebarDeviceIcon } from "./device-panel.js";
 import { registerView, syncShellHistory } from "./shell.js";
-import { isTyping } from "./ui.js";
+import { isTyping, positionAnchoredPanel } from "./ui.js";
 import { t } from "./i18n.js";
 
 const PAGE_SIZE = 20;
@@ -1333,14 +1333,7 @@ function openSourcePanel() {
   panel.setAttribute("role", "group");
   panel.setAttribute("aria-label", t("inbox.sourcePicker"));
   document.body.append(panel);
-  const rect = sourcePicker.getBoundingClientRect();
-  panel.style.top = `${Math.min(rect.bottom + 6, window.innerHeight - 8)}px`;
-  panel.style.left = `${Math.max(8, rect.left)}px`;
-  window.requestAnimationFrame(() => {
-    const box = panel.getBoundingClientRect();
-    if (box.right > window.innerWidth - 8) panel.style.left = `${Math.max(8, window.innerWidth - box.width - 8)}px`;
-    if (box.bottom > window.innerHeight - 8) panel.style.top = `${Math.max(8, rect.top - box.height - 6)}px`;
-  });
+  positionAnchoredPanel(sourcePicker, panel);
   const onPointer = (event) => {
     if (!panel.contains(event.target) && event.target !== sourcePicker) closeSourcePanel();
   };

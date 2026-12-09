@@ -55,11 +55,6 @@ export function formatDateTime(ms) {
   return formatMinuteStamp(ms);
 }
 
-// Kept for callers that adopted the earlier helper name.
-export function minuteStamp(ms) {
-  return formatDateTime(ms);
-}
-
 export function receivedStamp(ms) {
   const text = formatDateTime(ms);
   return text ? t("time.receivedAt", { time: text }) : "";
@@ -70,13 +65,6 @@ export function showNotice(element, message) {
   const text = message ? String(message) : "";
   element.hidden = text.length === 0;
   element.textContent = text;
-}
-
-export function emptyParagraph(text) {
-  const empty = document.createElement("p");
-  empty.className = "empty";
-  empty.textContent = text;
-  return empty;
 }
 
 export async function flashLabel(button, value, label) {

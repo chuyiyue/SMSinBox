@@ -17,7 +17,7 @@ import {
   recordAccountPasswordFailure,
   writeSchemaMeta,
 } from "../db";
-import { json, readCookie, readLimitedBytes } from "../http";
+import { json, readCookie, readJsonBody, readLimitedBytes } from "../http";
 import { logInfo } from "../log";
 import {
   clearGithubOAuthCookies,
@@ -111,7 +111,7 @@ export async function githubCallback(request: Request, env: Env): Promise<Respon
 export async function githubRebindConfirm(request: Request, env: Env): Promise<Response> {
   const user = await requireSensitiveUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJsonObject(request);
+  const body = await readJsonBody(request, 8 * 1024, true);
   if (!body.ok) return body.response;
   const password = readCurrentPassword(body.value);
   if (typeof password !== "string") return json({ ok: false, error: password.error }, 400);
@@ -264,23 +264,7 @@ function readCurrentPassword(value: Record<string, unknown>): string | { error: 
   return value.current_password;
 }
 
-async function readJsonObject(
-  request: Request,
-): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }> {
-  const bytes = await readLimitedBytes(request, 8 * 1024);
-  if (bytes === null) return { ok: false, response: json({ ok: false, error: "请求体过大" }, 413) };
-  if (bytes.byteLength === 0) return { ok: false, response: json({ ok: false, error: "请求体为空" }, 400) };
-  let value: unknown;
-  try {
-    value = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
-  } catch {
-    return { ok: false, response: json({ ok: false, error: "JSON 无法解析" }, 400) };
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return { ok: false, response: json({ ok: false, error: "请求体无效" }, 400) };
-  }
-  return { ok: true, value: value as Record<string, unknown> };
-}
+
 
 async function readAvatarBody(
   request: Request,

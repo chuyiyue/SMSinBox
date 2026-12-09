@@ -18,7 +18,6 @@ import type {
   SessionUser,
   TotpTicketRecord,
   TotpUserRecord,
-  UserAccount,
   UserRecord,
 } from "./types";
 
@@ -42,27 +41,6 @@ export function isUniqueViolation(error: unknown): boolean {
   return error instanceof Error && error.message.includes("UNIQUE constraint failed");
 }
 
-export async function countUsers(db: D1Database): Promise<number> {
-  const row = await db.prepare("SELECT COUNT(*) AS total FROM users").first<{ total: number }>();
-  return row?.total ?? 0;
-}
-
-export async function findUserByUsername(db: D1Database, username: string): Promise<UserRecord | null> {
-  return db
-    .prepare(
-      "SELECT id, username, password_hash, role, disabled_at, created_at FROM users WHERE username = ?",
-    )
-    .bind(username)
-    .first<UserRecord>();
-}
-
-export async function findUserById(db: D1Database, userId: string): Promise<UserAccount | null> {
-  return db
-    .prepare("SELECT id, username, role, disabled_at, created_at FROM users WHERE id = ?")
-    .bind(userId)
-    .first<UserAccount>();
-}
-
 export async function findUserRecordById(db: D1Database, userId: string): Promise<UserRecord | null> {
   return db
     .prepare(
@@ -83,47 +61,8 @@ export async function listUserRecords(db: D1Database): Promise<UserRecord[]> {
   return result.results;
 }
 
-export async function listUsers(db: D1Database): Promise<UserAccount[]> {
-  const result = await db
-    .prepare("SELECT id, username, role, disabled_at, created_at FROM users ORDER BY created_at ASC")
-    .all<UserAccount>();
-  return result.results;
-}
-
-export async function countEnabledAdmins(db: D1Database): Promise<number> {
-  const row = await db
-    .prepare("SELECT COUNT(*) AS total FROM users WHERE role = 'admin' AND disabled_at IS NULL")
-    .first<{ total: number }>();
-  return row?.total ?? 0;
-}
-
-export async function countAdmins(db: D1Database): Promise<number> {
-  const row = await db
-    .prepare("SELECT COUNT(*) AS total FROM users WHERE role = 'admin'")
-    .first<{ total: number }>();
-  return row?.total ?? 0;
-}
-
-export async function insertUser(
-  db: D1Database,
-  user: { id: string; username: string; passwordHash: string; role: "admin" | "member"; createdAt: number },
-): Promise<void> {
-  await db
-    .prepare("INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(user.id, user.username, user.passwordHash, user.role, user.createdAt)
-    .run();
-}
-
 export async function updatePasswordHash(db: D1Database, userId: string, passwordHash: string): Promise<void> {
   await db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(passwordHash, userId).run();
-}
-
-export async function updateUsername(db: D1Database, userId: string, username: string): Promise<void> {
-  await db.prepare("UPDATE users SET username = ? WHERE id = ?").bind(username, userId).run();
-}
-
-export async function ensureAdmin(db: D1Database, userId: string): Promise<void> {
-  await db.prepare("UPDATE users SET role = 'admin', disabled_at = NULL WHERE id = ?").bind(userId).run();
 }
 
 export const SINGLE_USER_MERGED_KEY = "single_user_merged_at";
@@ -250,14 +189,6 @@ export async function mergeIntoAdmin(
   }
   logInfo({ message: "single_user_merged", user_id: target.id });
   return "merged";
-}
-
-export async function setUserRole(db: D1Database, userId: string, role: "admin" | "member"): Promise<void> {
-  await db.prepare("UPDATE users SET role = ? WHERE id = ?").bind(role, userId).run();
-}
-
-export async function setUserDisabledAt(db: D1Database, userId: string, disabledAt: number | null): Promise<void> {
-  await db.prepare("UPDATE users SET disabled_at = ? WHERE id = ?").bind(disabledAt, userId).run();
 }
 
 export async function deleteUserSessions(db: D1Database, userId: string): Promise<void> {

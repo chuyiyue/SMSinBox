@@ -5,8 +5,6 @@
 // matcher (word edges for Latin, substring for CJK) so `code` cannot hit
 // `postcode`.
 
-/** Bump when the concept table below changes; stored expansions keep their origin. */
-export const DICTIONARY_VERSION = 1;
 
 export const MAX_KEYWORDS = 100;
 export const MAX_KEYWORD_LENGTH = 128;

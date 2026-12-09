@@ -35,12 +35,3 @@ export async function acquireLease(
     },
   };
 }
-
-/** Extend a held lease; false when it was lost to another holder. */
-export async function renewLease(db: D1Database, handle: LeaseHandle, ttlMs: number, now: number): Promise<boolean> {
-  const result = await db
-    .prepare("UPDATE plugin_task_leases SET lease_until = ?, updated_at = ? WHERE task_key = ? AND lease_id = ?")
-    .bind(now + ttlMs, now, handle.key, handle.id)
-    .run();
-  return Boolean(result.meta.changes);
-}

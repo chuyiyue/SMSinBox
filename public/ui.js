@@ -104,6 +104,19 @@ export function closeMenu() {
   menuNode = null;
 }
 
+// Place a floating panel just under the anchor, clamped to the viewport;
+// a rAF pass re-clamps once the panel's real size is known.
+export function positionAnchoredPanel(anchor, panel) {
+  const rect = anchor.getBoundingClientRect();
+  panel.style.top = `${Math.min(rect.bottom + 6, window.innerHeight - 8)}px`;
+  panel.style.left = `${Math.max(8, rect.left)}px`;
+  window.requestAnimationFrame(() => {
+    const box = panel.getBoundingClientRect();
+    if (box.right > window.innerWidth - 8) panel.style.left = `${Math.max(8, window.innerWidth - box.width - 8)}px`;
+    if (box.bottom > window.innerHeight - 8) panel.style.top = `${Math.max(8, rect.top - box.height - 6)}px`;
+  });
+}
+
 export function openMenu(anchor, items) {
   closeMenu();
   const menu = document.createElement("div");
@@ -156,14 +169,7 @@ export function openMenu(anchor, items) {
     buttons.push(button);
   }
   document.body.append(menu);
-  const rect = anchor.getBoundingClientRect();
-  menu.style.top = `${Math.min(rect.bottom + 6, window.innerHeight - 8)}px`;
-  menu.style.left = `${Math.max(8, rect.left)}px`;
-  window.requestAnimationFrame(() => {
-    const box = menu.getBoundingClientRect();
-    if (box.right > window.innerWidth - 8) menu.style.left = `${Math.max(8, window.innerWidth - box.width - 8)}px`;
-    if (box.bottom > window.innerHeight - 8) menu.style.top = `${Math.max(8, rect.top - box.height - 6)}px`;
-  });
+  positionAnchoredPanel(anchor, menu);
   const onKey = (event) => {
     if (!menu.isConnected) return;
     if (event.key === "Escape") {

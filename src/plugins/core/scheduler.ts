@@ -54,19 +54,6 @@ export async function runScheduledPlugins(env: Env, ctx: WaitCtx): Promise<Sched
   return results;
 }
 
-/** Called once when the admin disables a plugin, to let it start draining. */
-export async function notifyPluginDisabled(env: Env, ctx: WaitCtx, id: string): Promise<void> {
-  const module = compiledPlugins().find((row) => row.id === id)?.module;
-  if (!module?.onDisable) return;
-  try {
-    const status = await resolveStatus(id, { env, now: Date.now(), ctx });
-    const pluginCtx = await buildPluginContext({ id, env, status, ctx, now: Date.now() });
-    await withTimeout(module.onDisable(pluginCtx), PLUGIN_TASK_TIMEOUT_MS);
-  } catch (error) {
-    logError({ message: "plugin_disable_hook_failed", plugin_id: id, error: errorText(error) });
-  }
-}
-
 async function safeDraining(
   module: PluginModule,
   env: Env,

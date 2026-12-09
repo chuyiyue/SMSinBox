@@ -18,10 +18,6 @@ export interface PluginToolEntry {
   tool: McpToolDefinition;
 }
 
-export function coreToolNameConflict(name: string, coreNames: ReadonlySet<string>): boolean {
-  return coreNames.has(name);
-}
-
 /** Every plugin tool that is *potentially* available (compiled and enabled). */
 export async function availablePluginTools(
   env: Env,
@@ -38,7 +34,7 @@ export async function availablePluginTools(
     if (!canServeNewWork(status)) continue;
     for (const tool of module.tools) {
       // A plugin must not override a core tool, nor another plugin's tool.
-      if (coreToolNameConflict(tool.name, coreNames) || seen.has(tool.name)) {
+      if (coreNames.has(tool.name) || seen.has(tool.name)) {
         logError({ message: "plugin_tool_name_conflict", plugin_id: id, tool: tool.name });
         continue;
       }

@@ -2,6 +2,7 @@ import { scheduleSmsNotifications, touchSmsDevice } from "../notify-outbox";
 import { pickDesignatedUser } from "../admin-user";
 import {
   bytesToBase64Url,
+  bytesToHex,
   hashPassword,
   parseStoredHash,
   PBKDF2_ITERATIONS,
@@ -101,7 +102,7 @@ import {
 import { DEDUP_UNAVAILABLE, resolveDedupKeys } from "../dedup-keys";
 import { findDedupMatch, isDedupConstraint, planMessageDedup } from "../message-dedup";
 import { recognizeCode } from "../code-recognition";
-import { clientAddress, json, readCookie, readLimitedBytes, rejectsSensitiveWrite } from "../http";
+import { clientAddress, json, readCookie, readJsonBody, readLimitedBytes, rejectsSensitiveWrite } from "../http";
 import { errorText, logError, logInfo } from "../log";
 import { findRequestSession, issueSession, publicUser, requireSensitiveUser, requireUser } from "../session";
 import { githubSettings } from "../github-oauth";
@@ -380,7 +381,7 @@ export async function handleApi(request: Request, env: Env, ctx: WaitCtx = { wai
 
 async function login(request: Request, env: Env): Promise<Response> {
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   // Login takes a username and a password. The username must match the
   // single administrator row (case-insensitively); a mismatch is refused
@@ -516,7 +517,7 @@ async function getPreferences(request: Request, env: Env): Promise<Response> {
 async function updatePreferences(request: Request, env: Env): Promise<Response> {
   const user = await requireSensitiveUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const parsed = readPreferences(body.value);
   if ("error" in parsed) return json({ ok: false, error: parsed.error }, 400);
@@ -582,7 +583,7 @@ function readPreferences(value: unknown): Preferences | { error: string } {
 async function updateProfile(request: Request, env: Env): Promise<Response> {
   const user = await requireSensitiveUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const parsed = readProfileUsername(body.value);
   if ("error" in parsed) return json({ ok: false, error: parsed.error }, 400);
@@ -606,7 +607,7 @@ async function systemInfo(request: Request, env: Env): Promise<Response> {
 async function changePassword(request: Request, env: Env): Promise<Response> {
   const user = await requireSensitiveUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const parsed = readPasswordChange(body.value);
   if ("error" in parsed) return json({ ok: false, error: parsed.error }, 400);
@@ -804,7 +805,7 @@ async function setInboxSources(request: Request, env: Env): Promise<Response> {
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const raw = (body.value as Record<string, unknown>).hidden;
   if (!Array.isArray(raw) || raw.length > SOURCE_TYPES.length || raw.some((item) => typeof item !== "string" || !isKnownSourceType(item))) {
@@ -831,7 +832,7 @@ async function deleteMessagesHandler(request: Request, env: Env): Promise<Respon
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   if (!body.value || typeof body.value !== "object" || Array.isArray(body.value)) {
     return json({ ok: false, error: "请求体无效" }, 400);
@@ -959,7 +960,7 @@ async function createDevice(request: Request, env: Env): Promise<Response> {
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const created = await createDeviceForUser(env, user.id, body.value);
   if (!created.ok) return json({ ok: false, error: created.error }, created.status);
@@ -988,7 +989,7 @@ async function updateDevicePush(request: Request, env: Env, rawId: string): Prom
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const action = readPushAction(body.value);
   if (typeof action !== "string") return json({ ok: false, error: action.error }, 400);
@@ -1087,7 +1088,7 @@ function newPushToken(): string {
   // until rotated; see PUSH_TOKEN_PATTERN in routes/sms.ts.
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return bytesToHex(bytes);
 }
 
 function ingestUrl(request: Request, pushToken: string): string {
@@ -1132,7 +1133,7 @@ async function createNotification(request: Request, env: Env): Promise<Response>
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const parsed = parseChannelInput(body.value);
   if (!parsed.ok) return json({ ok: false, error: parsed.error }, 400);
@@ -1192,7 +1193,7 @@ async function updateNotification(request: Request, env: Env, rawId: string): Pr
   if (user instanceof Response) return user;
   const id = decodePart(rawId);
   if (!id || !UUID_RE.test(id)) return json({ ok: false, error: "渠道不存在" }, 404);
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   if (!body.value || typeof body.value !== "object" || Array.isArray(body.value)) {
     return json({ ok: false, error: "请求体无效" }, 400);
@@ -1252,7 +1253,7 @@ async function setNotificationEnabled(request: Request, env: Env, rawId: string)
   if (user instanceof Response) return user;
   const id = decodePart(rawId);
   if (!id || !UUID_RE.test(id)) return json({ ok: false, error: "渠道不存在" }, 404);
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   if (!body.value || typeof body.value !== "object" || Array.isArray(body.value)) {
     return json({ ok: false, error: "请求体无效" }, 400);
@@ -1329,7 +1330,7 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const id = decodePart(rawId);
   if (!id || !UUID_RE.test(id)) return json({ ok: false, error: "设备不存在" }, 404);
@@ -1423,7 +1424,7 @@ async function renameDevice(request: Request, env: Env, rawId: string): Promise<
   if (user instanceof Response) return user;
   const id = decodePart(rawId);
   if (!id || !UUID_RE.test(id)) return json({ ok: false, error: "设备不存在" }, 404);
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const record =
     body.value && typeof body.value === "object" && !Array.isArray(body.value)
@@ -1520,7 +1521,7 @@ async function createDeviceGroupEndpoint(request: Request, env: Env): Promise<Re
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const parsed = readGroupName(body.value);
   if (typeof parsed !== "string") return json({ ok: false, error: parsed.error }, 400);
@@ -1537,7 +1538,7 @@ async function renameDeviceGroupEndpoint(request: Request, env: Env, rawId: stri
   if (user instanceof Response) return user;
   const id = decodePart(rawId);
   if (!id || !UUID_RE.test(id)) return json({ ok: false, error: "分组不存在" }, 404);
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const parsed = readGroupName(body.value);
   if (typeof parsed !== "string") return json({ ok: false, error: parsed.error }, 400);
@@ -1553,7 +1554,7 @@ async function moveDeviceGroupEndpoint(request: Request, env: Env, rawId: string
   if (user instanceof Response) return user;
   const id = decodePart(rawId);
   if (!id || !UUID_RE.test(id)) return json({ ok: false, error: "分组不存在" }, 404);
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const direction =
     body.value && typeof body.value === "object" && !Array.isArray(body.value)
@@ -1627,19 +1628,6 @@ function passwordCheckResponse(status: Exclude<PasswordCheck, "ok">): Response {
   }
   if (status === "missing") return json({ ok: false, error: "未登录" }, 401);
   return json({ ok: false, error: "当前密码不正确" }, 401);
-}
-
-async function readJson(
-  request: Request,
-): Promise<{ ok: true; value: unknown } | { ok: false; response: Response }> {
-  const bytes = await readLimitedBytes(request, 8 * 1024);
-  if (bytes === null) return { ok: false, response: json({ ok: false, error: "请求体过大" }, 413) };
-  if (bytes.byteLength === 0) return { ok: false, response: json({ ok: false, error: "请求体为空" }, 400) };
-  try {
-    return { ok: true, value: JSON.parse(new TextDecoder().decode(bytes)) as unknown };
-  } catch {
-    return { ok: false, response: json({ ok: false, error: "JSON 无法解析" }, 400) };
-  }
 }
 
 function readLoginPassword(value: unknown): string | null {
@@ -1793,7 +1781,7 @@ async function createApiToken(request: Request, env: Env): Promise<Response> {
   if (rejectsSensitiveWrite(request)) return json({ ok: false, error: "跨站请求被拒绝" }, 403);
   const auth = await requireUser(request, env);
   if (auth instanceof Response) return auth;
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
 
   const input = body.value as Record<string, unknown>;
@@ -1939,7 +1927,7 @@ async function renameApiTokenEndpoint(request: Request, env: Env, rawId: string)
   if (auth instanceof Response) return auth;
   const id = decodePart(rawId);
   if (!id || !UUID_RE.test(id)) return json({ ok: false, error: "未找到 Token" }, 404);
-  const body = await readJson(request);
+  const body = await readJsonBody(request, 8 * 1024);
   if (!body.ok) return body.response;
   const raw = (body.value as { name?: unknown } | null)?.name;
   const name = typeof raw === "string" ? raw.trim() : "";
