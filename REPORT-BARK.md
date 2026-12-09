@@ -1,4 +1,4 @@
-# SMSinBox Bark 推送渠道升级报告 — 可选自定义请求头 (0.2.17)
+# SMSinBox Bark 推送渠道升级报告 — 可选自定义请求头 (0.2.18)
 
 - 分支：`feat/bark-headers`（基于 `origin/main` `71773d8`，0.2.16）
 - PR：**https://github.com/chuyiyue/SMSinBox/pull/130**（`gh pr create --base main`，未合 main、未部署，等 Roye 确认）
@@ -68,5 +68,12 @@ Bark 表单（Device key + 服务器）下方新增默认折叠的"高级设置"
 
 - 已提交 PR（见下），未合 main、未部署、未强推。
 - 未新增渠道类型、未改项目/Worker/渠道名字、未新增定时任务、未把任何令牌提交到仓库（测试中只有 `test-token-placeholder` 一类占位符）。
+
+
+## 合并前 rebase（2026-12-09）
+
+- Webhook 线 PR #129 先合入 main（aa2ae31，0.2.17）；本分支 rebase 到最新 main，解决三处冲突：`src/notify.ts`（请求头常量去重、逐头合并改为 bark/webhook 共用 `mergeHeaderEdits`）、`public/notify.js`（保留 `webhookAdvanced` 与 `barkAdvanced` 两份高级设置，`parseHeadersText` 共用一份、按渠道传错误文案键）、`test/notify.test.ts`（两类配置 import 并存）。
+- 版本号 bump 到 **0.2.18**（package.json + package-lock.json）。
+- rebase 后重跑 `npx tsc --noEmit` 与串行全量 `npm test -- --maxWorkers 1`，结果见复验记录。
 
 DONE-BARK
