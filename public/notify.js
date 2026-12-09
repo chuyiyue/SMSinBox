@@ -419,6 +419,15 @@ function fillEditForm(channel) {
   if (channel.kind === "webhook") fillWebhookEditForm(config);
   const noteInput = form.querySelector("input[name=note]");
   if (noteInput) noteInput.value = channel.note || "";
+  // Bark custom headers in edit mode come back with secret values already
+  // masked, so showing them as-is and resubmitting unchanged keeps the
+  // stored secrets; blank means "no change" server-side.
+  if (channel.kind === "bark") {
+    const headersArea = form.querySelector('textarea[name="headers"]');
+    if (headersArea && config.headers && typeof config.headers === "object") {
+      headersArea.value = Object.entries(config.headers).map(([name, value]) => `${name}: ${value}`).join("\n");
+    }
+  }
 }
 
 // Webhook advanced fields in edit mode: the stored headers come back with
@@ -493,6 +502,7 @@ function renderFields() {
     fields.append(
       field("Device key", "device_key", t("notify.barkKeyPlaceholder"), "off"),
       field(t("notify.server"), "server", t("notify.barkServerPlaceholder"), "off"),
+      barkAdvanced(),
       help(t("notify.where"), t("notify.barkHelp"), "https://bark.day.app/#/tutorial"),
     );
     return;
@@ -664,6 +674,11 @@ function readForm() {
     const webhook = String(payload.get("webhook_url") || "").trim();
     if (!wecomHostOk(webhook) && (webhook || !editingChannel)) return { error: t("notify.wecomHost") };
   }
+  if (selectedKind === "bark") {
+    const parsedHeaders = parseHeadersText(payload.get("headers"), "notify.barkHeadersInvalid");
+    if (parsedHeaders.error) return { error: parsedHeaders.error };
+    if (Object.keys(parsedHeaders.headers).length > 0) body.headers = parsedHeaders.headers;
+  }
   if (selectedKind === "webhook") {
     const webhook = String(payload.get("url") || "").trim();
     if (!httpUrlOk(webhook) && (webhook || !editingChannel)) return { error: t("notify.webhookUrlInvalid") };
@@ -694,6 +709,7 @@ function readForm() {
   for (const [key, value] of payload.entries()) {
     const text = String(value).trim();
     if (!text) continue;
+    if (selectedKind === "bark" && key === "headers") continue;
     if (selectedKind === "email" && emailMode === "webhook" && (key.startsWith("smtp_") || key === "resend_api_key")) continue;
     if (selectedKind === "email" && emailMode === "smtp" && (key === "webhook_url" || key === "resend_api_key")) continue;
     if (selectedKind === "email" && emailMode === "resend" && (key === "webhook_url" || key.startsWith("smtp_"))) continue;
@@ -1167,6 +1183,32 @@ function webhookAdvanced() {
   return details;
 }
 
+// The collapsed "advanced settings" block under the bark fields: custom
+// headers for Bark-compatible gateways that need an auth header.
+function barkAdvanced() {
+  const details = document.createElement("details");
+  details.className = "fold";
+  const summary = document.createElement("summary");
+  summary.textContent = t("notify.barkAdvanced");
+  details.append(summary);
+  const stack = document.createElement("div");
+  stack.className = "stack";
+  const headersWrap = document.createElement("label");
+  headersWrap.append(t("notify.barkHeaders"));
+  const headersArea = document.createElement("textarea");
+  headersArea.name = "headers";
+  headersArea.rows = 3;
+  headersArea.placeholder = "Authorization: Bearer …";
+  headersArea.spellcheck = false;
+  headersWrap.append(headersArea);
+  const headersHint = document.createElement("p");
+  headersHint.className = "subtle";
+  headersHint.textContent = t("notify.barkHeadersHint");
+  stack.append(headersWrap, headersHint);
+  details.append(stack);
+  return details;
+}
+
 function insertAtCursor(area, text) {
   const start = area.selectionStart ?? area.value.length;
   const end = area.selectionEnd ?? area.value.length;
@@ -1180,21 +1222,21 @@ function insertAtCursor(area, text) {
 // Parses the multi-line headers editor. Each line is `Name: Value`; an
 // empty value keeps the stored one (sent as ""), and a line starting with
 // `- ` deletes the header (sent as null).
-function parseHeadersText(text) {
+function parseHeadersText(text, errorKey = "notify.webhookHeadersInvalid") {
   const headers = {};
   for (const line of String(text || "").split("\n")) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
     if (trimmed.startsWith("-")) {
       const name = trimmed.slice(1).trim();
-      if (!name) return { error: t("notify.webhookHeadersInvalid") };
+      if (!name) return { error: t(errorKey) };
       headers[name] = null;
       continue;
     }
     const sep = trimmed.indexOf(":");
-    if (sep <= 0) return { error: t("notify.webhookHeadersInvalid") };
+    if (sep <= 0) return { error: t(errorKey) };
     const name = trimmed.slice(0, sep).trim();
-    if (!name) return { error: t("notify.webhookHeadersInvalid") };
+    if (!name) return { error: t(errorKey) };
     headers[name] = trimmed.slice(sep + 1).trim();
   }
   return { headers };
