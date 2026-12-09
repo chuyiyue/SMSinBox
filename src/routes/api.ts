@@ -1274,11 +1274,11 @@ async function testNotification(request: Request, env: Env, rawId: string): Prom
   const row = await findNotifyChannel(env.DB, user.id, id);
   const channel = row ? channelFromRow(row) : null;
   if (!channel) return json({ ok: false, error: "渠道不存在" }, 404);
-  // A disabled channel must fail loudly here, never be skipped silently.
-  if (!channel.enabled) return json({ ok: false, error: "渠道未启用，请先启用后再测试发送" }, 409);
   const payload = { title: "SMSinBox 测试", text: "这是一条测试通知，不包含短信内容" };
   const channels = [channel];
-  const results = await deliverChannels(channels, payload, defaultDeps());
+  // Test sends go out even when the channel is disabled; real SMS
+  // notifications still only reach enabled channels.
+  const results = await deliverChannels(channels, payload, defaultDeps(), { includeDisabled: true });
   await recordPushResults(env, user.id, "test", payload, channels, results, null, null);
   const [result] = results;
   if (!result?.ok) {

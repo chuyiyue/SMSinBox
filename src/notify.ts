@@ -414,10 +414,13 @@ export async function deliverChannels(
   channels: StoredChannel[],
   payload: NotifyText,
   deps: NotifyDeps,
+  options: { includeDisabled?: boolean } = {},
 ): Promise<NotifyResult[]> {
   const results: NotifyResult[] = [];
   for (const channel of channels) {
-    if (!channel.enabled) continue;
+    // Real SMS notifications only reach enabled channels; the test-send
+    // path opts in explicitly via includeDisabled.
+    if (!channel.enabled && !options.includeDisabled) continue;
     try {
       await deliverOne(channel, payload, deps);
       results.push({ id: channel.id, kind: channel.kind, ok: true });
