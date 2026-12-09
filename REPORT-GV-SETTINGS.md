@@ -3,7 +3,7 @@
 - 分支：`refactor/gv-settings-simplify`（基底 `origin/main` = 0c9f201，0.2.22），已推送
 - 提交：`dcfe44b`（refactor: simplify Google Voice plugin settings page (0.2.23)）
 - PR：https://github.com/chuyiyue/SMSinBox/pull/135（base main，未合并、未部署）
-- 版本：0.2.22 → **0.2.23**（`package.json`；`src/version.ts` 直接 import package.json，无独立版本号，自动同步）
+- 版本：0.2.22 → **0.2.24**（rebase 后 main 已占 0.2.23）（`package.json`；`src/version.ts` 直接 import package.json，无独立版本号，自动同步）
 - 范围：只动前端呈现（`public/plugin-config-panels-gv.js`、`public/google-voice.html` 壳、CSS、i18n）与配套测试断言。零行为变化：不改 API、D1、鉴权、收件/过滤/确认逻辑、默认值；不碰后端确认逻辑（PR #134 刚合入的那条线未动一行）。
 
 ## 改前 → 改后结构对照
@@ -80,7 +80,7 @@
 - 未合 main、未建部署、未碰生产 D1：任务范围是分支 + PR 为止。
 - `plugins.js` 的通用 schema 配置区（maxRawBytes）与 sms-activation 面板未动：与 GV 面板共享渲染路径，改动会波及另一插件，超出本线。
 - `sw.js` 缓存版本未动：precache 文件列表未增删（只改了既有文件内容），且测试钉住 `smsinbox-shell-v4`。
-- `src/version.ts` 未改文件本身：它 `import pkg from "../package.json"`，package.json 升 0.2.23 即同步。
+- `src/version.ts` 未改文件本身：它 `import pkg from "../package.json"`，package.json 升 0.2.24 即同步。
 
 ## 提交与 PR
 
