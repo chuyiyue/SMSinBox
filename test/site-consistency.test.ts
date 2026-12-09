@@ -393,7 +393,7 @@ describe("site consistency", () => {
     expect(toolbar).toContain('class="primary"');
     expect(html).toContain('id="notify-list"');
     expect(html).toContain('id="notify-error"');
-    expect(html).toContain('id="notify-status"');
+    expect(html).not.toContain('id="notify-status"');
     const external = html.slice(html.indexOf('id="npanel-external"'), html.indexOf("</section>", html.indexOf('id="npanel-external"')));
     expect(external).toContain("hidden");
     expect(external).toMatch(/<h2[^>]*data-i18n="notify.tabExternal"[^>]*>外部推送<\/h2>/);

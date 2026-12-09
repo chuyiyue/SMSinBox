@@ -64,7 +64,6 @@ let form;
 let fields;
 let formError;
 let errorBox;
-let statusBox;
 let list;
 let dialog;
 let kindStep;
@@ -98,7 +97,6 @@ let channelRows = null;
 let listErrorKey = "";
 let listErrorText = "";
 let bannerErrorKey = "";
-let bannerStatusKey = "";
 let historyItems = [];
 let historyState = "idle";
 let historyErrorWasReset = true;
@@ -112,7 +110,6 @@ function startView() {
   fields = document.querySelector("#notify-fields");
   formError = document.querySelector("#notify-form-error");
   errorBox = document.querySelector("#notify-error");
-  statusBox = document.querySelector("#notify-status");
   list = document.querySelector("#notify-list");
   dialog = document.querySelector("#notify-dialog");
   kindStep = document.querySelector("#kind-step");
@@ -128,7 +125,6 @@ function startView() {
   listErrorKey = "";
   listErrorText = "";
   bannerErrorKey = "";
-  bannerStatusKey = "";
   historyItems = [];
   historyState = "idle";
   historyErrorWasReset = true;
@@ -140,7 +136,6 @@ function startView() {
     if (channelRows) paintChannels();
     paintListError();
     if (bannerErrorKey) setErrorKey(bannerErrorKey);
-    if (bannerStatusKey) setStatusKey(bannerStatusKey);
     if (historyState === "loading") {
       if (historyList) historyList.textContent = t("notify.historyLoading");
     } else if (historyState === "error") {
@@ -620,7 +615,6 @@ async function submitChannel(event) {
   event.preventDefault();
   const token = viewToken;
   showFormError("");
-  setStatus("");
   const body = readForm();
   if (body.error) {
     showFormError(body.error);
@@ -648,7 +642,6 @@ async function submitChannel(event) {
     if (editing) {
       toast(t("notify.updated"));
     } else {
-      setStatusKey("notify.added");
       toast(t("notify.added"));
     }
     const warnings = Array.isArray(result.data.warnings) ? result.data.warnings : [];
@@ -863,12 +856,10 @@ async function sendTest(channel, button) {
       const message = tested.data.error || t("notify.testFailed");
       if (tested.data.error) setError(tested.data.error);
       else setErrorKey("notify.testFailed");
-      setStatus("");
       toast(message, { tone: "danger" });
       return;
     }
     setError("");
-    setStatusKey("notify.testSent");
     toast(t("notify.testSent"));
   } catch (error) {
     if (isUnauthorized(error)) return;
@@ -1313,22 +1304,6 @@ function errorKeyText(key) {
   if (key === "notify.testFailed") return t("notify.testFailed");
   if (key === "notify.updateFailed") return t("notify.updateFailed");
   if (key === "notify.deleteFailed") return t("notify.deleteFailed");
-  return "";
-}
-
-function setStatus(message) {
-  bannerStatusKey = "";
-  showNotice(statusBox, message || "");
-}
-
-function setStatusKey(key) {
-  bannerStatusKey = key || "";
-  showNotice(statusBox, statusKeyText(key));
-}
-
-function statusKeyText(key) {
-  if (key === "notify.added") return t("notify.added");
-  if (key === "notify.testSent") return t("notify.testSent");
   return "";
 }
 
