@@ -136,6 +136,7 @@ beforeEach(async () => {
   await db.prepare("DELETE FROM gv_setup_checks").run();
   await db.prepare("DELETE FROM gv_verifications").run();
   await db.prepare("DELETE FROM gv_ingest_events").run();
+  await db.prepare("DELETE FROM gv_quarantine").run();
   await db.prepare("DELETE FROM gv_filter_settings").run();
   await db.prepare("DELETE FROM gv_keywords").run();
   await db.prepare("DELETE FROM gv_keyword_expansions").run();
@@ -360,19 +361,34 @@ describe("Google Voice email intake", () => {
     expect(row?.source_external_id).toBeTruthy();
   });
 
-  it("rejects an unrelated email, a spoofed source, and a duplicate", async () => {
+  it("quarantines an unrelated email, stores an unverified source, and dedups a repeat", async () => {
     if (!hasGoogleVoice) return;
     await call("/api/plugins/google-voice/enable", post({ enabled: true }));
     await seedAddress(true);
     await db.prepare("DELETE FROM messages").run();
+    await db.prepare("DELETE FROM gv_quarantine").run();
 
-    // Unrelated subject/sender.
+    // A shape the parser cannot recognise: accepted and kept in quarantine in
+    // full, never stored as an SMS, never lost.
     const unrelated = await deliver(mime("Hello, this is an ordinary email."));
     expect(unrelated.stored).toBe(0);
+    const quarantined = await db
+      .prepare("SELECT classification, sender, subject, content, encrypted, source_state FROM gv_quarantine")
+      .all<{ classification: string; sender: string; subject: string; content: string; encrypted: number; source_state: string }>();
+    expect(quarantined.results.some((row) => row.classification === "unparsed")).toBe(true);
+    // With CONTENT_KEY configured the quarantined body is sealed at rest; the
+    // plaintext is only opened for the admin's filtered view.
+    expect(quarantined.results.some((row) => row.classification === "unparsed" && row.encrypted === 1)).toBe(true);
 
-    // Failed DMARC on the Cloudflare field -> source rejected.
+    // Failed DMARC on the Cloudflare field -> stored with the source verdict as
+    // metadata (uncertain), visible by default; never a gate.
     const badAuth = mime(BODY).replace("dmarc=pass", "dmarc=fail");
-    expect((await deliver(badAuth)).stored).toBe(0);
+    expect((await deliver(badAuth)).stored).toBe(1);
+    const verdict = await db
+      .prepare("SELECT gv_source_state, gv_filter_state FROM messages WHERE source_type = 'google-voice'")
+      .first<{ gv_source_state: string | null; gv_filter_state: string | null }>();
+    expect(verdict?.gv_source_state).toBe("uncertain");
+    expect(verdict?.gv_filter_state).toBeNull();
 
     // A second identical message is deduplicated by the transport id.
     expect((await deliver(mime(BODY))).stored).toBe(1);
@@ -1066,6 +1082,7 @@ describe("google-voice v5 intake rules (v5 §4–§6)", () => {
     await db.prepare("DELETE FROM gv_address_tombstones").run();
     await db.prepare("DELETE FROM gv_diagnostic_daily").run();
     await db.prepare("DELETE FROM gv_ingest_events").run();
+    await db.prepare("DELETE FROM gv_quarantine").run();
     await seedRuleAddress();
     await call("/api/plugins/google-voice/enable", post({ enabled: true }));
   });
@@ -1076,13 +1093,13 @@ describe("google-voice v5 intake rules (v5 §4–§6)", () => {
     expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Your code is 458297")))).toBe(2);
   });
 
-  it("allowlist matches dictionary samples in English, French and Japanese", async () => {
+  it("allowlist matching is display-layer: unmatched SMS are stored, hidden, releasable", async () => {
     if (!hasGoogleVoice) return;
     const revision = await settingsRevision();
     const saved = await call("/api/plugins/google-voice/settings", {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ revision, mode: "allowlist", smart_enabled: true, keywords: ["验证码"] }),
+      body: JSON.stringify({ revision, mode: "allowlist", smart_enabled: true, filter_enabled: true, keywords: ["验证码"] }),
     });
     expect(saved.status).toBe(200);
     const keywords = saved.body.keywords as Array<{ text: string; expansions: Array<{ term: string }> }>;
@@ -1095,12 +1112,35 @@ describe("google-voice v5 intake rules (v5 §4–§6)", () => {
     expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Your OTP is 458297")))).toBe(1);
     expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Votre code de vérification est 458297")))).toBe(2);
     expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("認証コードは458297です")))).toBe(3);
-    // An unrelated body is silently dropped (nothing stored, reason recorded).
-    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("See you at noon")))).toBe(3);
+    // An unmatched body is still stored (never dropped), only hidden from the
+    // default view with the reason stamped on the row.
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("See you at noon")))).toBe(4);
+    const states = await db
+      .prepare("SELECT gv_filter_state, gv_filter_reason FROM messages")
+      .all<{ gv_filter_state: string | null; gv_filter_reason: string | null }>();
+    const hiddenRows = states.results.filter((row) => row.gv_filter_state === "hidden");
+    expect(hiddenRows).toHaveLength(1);
+    expect(hiddenRows[0]?.gv_filter_reason).toBe("keyword_not_matched");
     const events = await db.prepare("SELECT state, reason FROM gv_ingest_events").all<{ state: string; reason: string }>();
-    expect(events.results.some((row) => row.state === "rejected" && row.reason === "KEYWORD_NOT_MATCHED")).toBe(true);
+    expect(events.results.some((row) => row.state === "stored" && row.reason === "KEYWORD_NOT_MATCHED")).toBe(true);
 
-    // Smart matching off: literal Chinese only, the French expansion stops matching.
+    // Display: the default inbox hides it, the filtered view shows it in full
+    // and release puts it back.
+    const inbox = await call("/api/v1/messages?source=google-voice");
+    expect(inbox.body.total).toBe(3);
+    const filtered = await call("/api/plugins/google-voice/filtered");
+    expect(filtered.status).toBe(200);
+    const hidden = filtered.body.hidden as Array<{ id: string; content: string; filter_reason: string | null }>;
+    expect(hidden).toHaveLength(1);
+    expect(hidden[0]?.content).toContain("See you at noon");
+    expect(hidden[0]?.filter_reason).toBe("keyword_not_matched");
+    const released = await call(`/api/plugins/google-voice/filtered/messages/${hidden[0]?.id}/release`, post({}));
+    expect(released.status).toBe(200);
+    const inboxAfterRelease = await call("/api/v1/messages?source=google-voice");
+    expect(inboxAfterRelease.body.total).toBe(4);
+
+    // Smart matching off: literal Chinese only, the French expansion stops
+    // matching — the French mail is stored hidden, the Chinese one visible.
     const revision2 = await settingsRevision();
     const literal = await call("/api/plugins/google-voice/settings", {
       method: "PUT",
@@ -1108,8 +1148,23 @@ describe("google-voice v5 intake rules (v5 §4–§6)", () => {
       body: JSON.stringify({ revision: revision2, smart_enabled: false }),
     });
     expect(literal.status).toBe(200);
-    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Votre code de vérification est 999999")))).toBe(3);
-    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("您的验证码是 888888")))).toBe(4);
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Votre code de vérification est 999999")))).toBe(5);
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("您的验证码是 888888")))).toBe(6);
+
+    // Master switch off: nothing is hidden any more (mode stays allowlist),
+    // including the rows that were hidden before.
+    const revision3 = await settingsRevision();
+    const masterOff = await call("/api/plugins/google-voice/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ revision: revision3, filter_enabled: false }),
+    });
+    expect(masterOff.status).toBe(200);
+    const inboxAll = await call("/api/v1/messages?source=google-voice");
+    expect(inboxAll.body.total).toBe(6);
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("lunch at noon")))).toBe(7);
+    const inboxAll2 = await call("/api/v1/messages?source=google-voice");
+    expect(inboxAll2.body.total).toBe(7);
   });
 
   it("refuses an empty allowlist and a stale revision", async () => {
@@ -1145,38 +1200,130 @@ describe("google-voice v5 intake rules (v5 §4–§6)", () => {
     expect(miss.body).toMatchObject({ matched: false });
   });
 
-  it("quarantines inconclusive authentication before any keyword rule runs", async () => {
+  it("keeps the source verdict as metadata even when a keyword hits", async () => {
     if (!hasGoogleVoice) return;
     const revision = await settingsRevision();
     await call("/api/plugins/google-voice/settings", {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ revision, mode: "allowlist", keywords: ["验证码"] }),
+      body: JSON.stringify({ revision, mode: "allowlist", filter_enabled: true, keywords: ["验证码"] }),
     });
     // dmarc=fail on Cloudflare's own field with a keyword in the body: the
-    // source check comes first; a keyword hit never authenticates a sender.
+    // message is stored (receive-first), but a keyword hit never upgrades the
+    // source verdict — it stays uncertain metadata, visible by default.
     const broken = mail(ADDRESS, "SMS from +15550100000", smsBody("您的验证码是 666666"), AUTH_OK.replace("dmarc=pass", "dmarc=fail"));
-    expect(await deliver(broken)).toBe(0);
-    const events = await db.prepare("SELECT state, reason FROM gv_ingest_events").all<{ state: string; reason: string }>();
-    expect(events.results.some((row) => row.state === "quarantined" && row.reason === "AUTH_UNCERTAIN")).toBe(true);
+    expect(await deliver(broken)).toBe(1);
+    const row = await db
+      .prepare("SELECT gv_source_state, gv_filter_state, gv_filter_reason FROM messages")
+      .first<{ gv_source_state: string | null; gv_filter_state: string | null; gv_filter_reason: string | null }>();
+    expect(row?.gv_source_state).toBe("uncertain");
+    expect(row?.gv_filter_state).toBeNull();
+    expect(row?.gv_filter_reason).toBeNull();
   });
 
-  it("stores an unverified message only under the explicit compat policy, marked as such", async () => {
+  it("shows unverified mail by default and hides it only in strict source mode", async () => {
     if (!hasGoogleVoice) return;
     const broken = mail(ADDRESS, "SMS from +15550100000", smsBody("Your code is 777777"), AUTH_OK.replace("dmarc=pass", "dmarc=fail"));
-    expect(await deliver(broken)).toBe(0);
-    const revision = await settingsRevision();
-    const compat = await call("/api/plugins/google-voice/settings", {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ revision, compat_accept_unverified: true }),
-    });
-    expect(compat.status).toBe(200);
+    // Default: stored, marked uncertain, visible in the inbox.
     expect(await deliver(broken)).toBe(1);
+    let inbox = await call("/api/v1/messages?source=google-voice");
+    expect(inbox.body.total).toBe(1);
     const events = await db.prepare("SELECT state, reason FROM gv_ingest_events").all<{ state: string; reason: string }>();
     expect(events.results.some((row) => row.state === "stored" && row.reason === "stored_unverified")).toBe(true);
     const diag = await db.prepare("SELECT reason FROM gv_diagnostic_daily WHERE reason = 'unverified_stored'").all<{ reason: string }>();
     expect(diag.results.length).toBeGreaterThan(0);
+
+    // Strict source mode: hidden at display time (also retroactively for the
+    // stored row), still stored, visible in the filtered view, releasable.
+    const revision = await settingsRevision();
+    const strict = await call("/api/plugins/google-voice/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ revision, filter_enabled: true, strict_source: true }),
+    });
+    expect(strict.status).toBe(200);
+    inbox = await call("/api/v1/messages?source=google-voice");
+    expect(inbox.body.total).toBe(0);
+    const filtered = await call("/api/plugins/google-voice/filtered");
+    const hidden = filtered.body.hidden as Array<{ id: string; source_state: string | null; filter_reason: string | null }>;
+    expect(hidden).toHaveLength(1);
+    expect(hidden[0]?.source_state).toBe("uncertain");
+    expect(hidden[0]?.filter_reason).toBe("unverified_source");
+    const released = await call(`/api/plugins/google-voice/filtered/messages/${hidden[0]?.id}/release`, post({}));
+    expect(released.status).toBe(200);
+    inbox = await call("/api/v1/messages?source=google-voice");
+    expect(inbox.body.total).toBe(1);
+
+    // A new unverified delivery under strict mode is stored hidden from the
+    // start; the released row keeps its admin override.
+    expect(await deliver(mail(ADDRESS, "SMS from +15550100000", smsBody("Another code is 888888"), AUTH_OK.replace("dmarc=pass", "dmarc=fail")))).toBe(2);
+    inbox = await call("/api/v1/messages?source=google-voice");
+    expect(inbox.body.total).toBe(1);
+    const states = await db
+      .prepare("SELECT gv_filter_state FROM messages")
+      .all<{ gv_filter_state: string | null }>();
+    expect(states.results.filter((row) => row.gv_filter_state === "hidden")).toHaveLength(1);
+    expect(states.results.filter((row) => row.gv_filter_state === "released")).toHaveLength(1);
+  });
+
+  it("defaults to no filtering at all (fresh settings show everything)", async () => {
+    if (!hasGoogleVoice) return;
+    const read = await call("/api/plugins/google-voice/settings");
+    expect(read.status).toBe(200);
+    expect(read.body.settings).toMatchObject({ mode: "all", filter_enabled: false, strict_source: false });
+    // Unverified mail is visible by default; non-Voice mail is quarantined
+    // (never an SMS) but nothing is hidden from the inbox.
+    const broken = mail(ADDRESS, "SMS from +15550100000", smsBody("Your code is 654321"), AUTH_OK.replace("dmarc=pass", "dmarc=fail"));
+    expect(await deliver(broken)).toBe(1);
+    expect(await deliver(mail(ADDRESS, "Your invoice", "Invoice 42 USD is attached."))).toBe(1);
+    const inbox = await call("/api/v1/messages?source=google-voice");
+    expect(inbox.body.total).toBe(1);
+    const filtered = await call("/api/plugins/google-voice/filtered");
+    expect(filtered.body.hidden).toHaveLength(0);
+    expect((filtered.body.quarantined as unknown[])).toHaveLength(1);
+  });
+
+  it("keeps non-Voice and unsupported mail inspectable in the filtered view", async () => {
+    if (!hasGoogleVoice) return;
+    // A business email to the address: accepted, quarantined in full, never
+    // stored as an SMS, visible to the admin, releasable and deletable.
+    const invoiceRaw = [
+      "From: billing@shop.example",
+      `To: ${ADDRESS}`,
+      "Subject: Your invoice",
+      "Message-ID: <rules-invoice@mail.example>",
+      AUTH_OK,
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "Invoice 42 USD is attached.",
+    ].join("\r\n");
+    expect(await deliver(invoiceRaw)).toBe(0);
+    // An MMS notification: quarantined as unsupported, not an SMS.
+    expect(await deliver(mail(ADDRESS, "Picture message from +15550100000", "You received a picture message."))).toBe(0);
+    const inbox = await call("/api/v1/messages?source=google-voice");
+    expect(inbox.body.total).toBe(0);
+    const filtered = await call("/api/plugins/google-voice/filtered");
+    expect(filtered.status).toBe(200);
+    const quarantined = filtered.body.quarantined as Array<{
+      id: string; kind: string; sender: string; subject: string; content: string;
+      classification: string; detail: string | null; source_state: string; released: boolean;
+    }>;
+    expect(quarantined).toHaveLength(2);
+    const invoice = quarantined.find((row) => row.classification === "irrelevant");
+    expect(invoice?.content).toContain("Invoice 42 USD");
+    expect(invoice?.subject).toBe("Your invoice");
+    expect(invoice?.source_state).toBe("trusted");
+    const mms = quarantined.find((row) => row.classification === "unsupported");
+    expect(mms?.detail).toBe("mms");
+    const released = await call(`/api/plugins/google-voice/filtered/quarantine/${invoice?.id}/release`, post({}));
+    expect(released.status).toBe(200);
+    const removed = await call(`/api/plugins/google-voice/filtered/quarantine/${invoice?.id}`, { method: "DELETE" });
+    expect(removed.status).toBe(200);
+    const after = await call("/api/plugins/google-voice/filtered");
+    expect((after.body.quarantined as unknown[])).toHaveLength(1);
+    const events = await db.prepare("SELECT state, reason FROM gv_ingest_events").all<{ state: string; reason: string }>();
+    expect(events.results.some((row) => row.state === "quarantined" && row.reason === "irrelevant")).toBe(true);
+    expect(events.results.some((row) => row.state === "quarantined" && row.reason === "unsupported")).toBe(true);
   });
 
   it("keeps Gmail confirmations out of the SMS inbox and expires them by design", async () => {
@@ -1202,6 +1349,29 @@ describe("google-voice v5 intake rules (v5 §4–§6)", () => {
     expect(removed.status).toBe(200);
     const after = await call("/api/plugins/google-voice/forward-confirmations");
     expect((after.body.confirmations as unknown[])).toHaveLength(0);
+  });
+
+  it("recognises a Chinese Gmail forwarding confirmation and extracts the code", async () => {
+    if (!hasGoogleVoice) return;
+    // The 2026-12-09 incident: the Chinese confirmation subject used to fall
+    // through to the non-Voice reject and die with the content lost.
+    const confirmRaw = [
+      "From: Gmail <forward-noreply@google.com>",
+      `To: ${ADDRESS}`,
+      "Subject: Gmail 转发确认 - 接收来自我的邮件",
+      "Message-ID: <rules-confirm-zh@mail.example>",
+      AUTH_OK,
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "您的确认码是 458297。请打开以下链接确认转发：https://mail.google.com/mail/u/0/#settings/fwdandpop",
+    ].join("\r\n");
+    expect(await deliver(confirmRaw)).toBe(0);
+    const list = await call("/api/plugins/google-voice/forward-confirmations");
+    expect(list.status).toBe(200);
+    const entry = (list.body.confirmations as Array<{ id: string; code: string | null; link: string | null; source_state: string }>)[0];
+    expect(entry?.code).toBe("458297");
+    expect(entry?.link).toContain("#settings/fwdandpop");
+    expect(entry?.source_state).toBe("trusted");
   });
 
   it("deduplicates a repeated delivery to a single stored SMS", async () => {

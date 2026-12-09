@@ -233,20 +233,21 @@ function createDb() {
           if (sql.includes("INSERT INTO notify_outbox")) return { meta: { changes: 0 } };
           if (sql.includes("INSERT INTO messages")) {
             state.beforeMessageInsert?.();
-            // Bind layout (dedup present): 0-16 select values, 17-19 dedup,
-            // 20 encrypted guard, 21 encryption key, 22 dedup key, 23 marker,
-            // 24-27 source triple guard, 28-29 bucket/legacy hashes.
+            // Bind layout (dedup present): 0-19 select values (17 core + 2
+            // gv source/filter columns + 1 gv source state), 20-22 dedup,
+            // 23 encrypted guard, 24 encryption key, 25 dedup key, 26 marker,
+            // 27-30 source triple guard, 31-32 bucket/legacy hashes.
             // Conditional guarded insert: encrypted rows always land, plaintext
             // only while the protection marker is not "1".
             const encrypted = Number(args[11]);
-            const required = state.meta.get(String(args[21])) === "1";
+            const required = state.meta.get(String(args[24])) === "1";
             if (encrypted !== 1 && required) return { meta: { changes: 0 } };
-            if ((state.meta.get(String(args[22])) ?? null) !== args[23]) {
+            if ((state.meta.get(String(args[25])) ?? null) !== args[26]) {
               return { meta: { changes: 0 } };
             }
-            const sourceExternalId = args[24] == null ? null : String(args[24]);
+            const sourceExternalId = args[27] == null ? null : String(args[27]);
             if (sourceExternalId !== null && state.messages.some((row) =>
-              row.source_type === String(args[25]) && row.source_ref === String(args[26]) && row.source_external_id === sourceExternalId)) {
+              row.source_type === String(args[28]) && row.source_ref === String(args[29]) && row.source_external_id === sourceExternalId)) {
               return { meta: { changes: 0 } };
             }
             state.messages.push({
@@ -256,9 +257,9 @@ function createDb() {
               to_number: String(args[3]),
               content: String(args[4]),
               content_hash: String(args[5]),
-              dedup_hash_v2: args[17] == null ? null : String(args[17]),
-              dedup_key_version: args[18] == null ? null : Number(args[18]),
-              client_message_id: args[19] == null ? null : String(args[19]),
+              dedup_hash_v2: args[20] == null ? null : String(args[20]),
+              dedup_key_version: args[21] == null ? null : Number(args[21]),
+              client_message_id: args[22] == null ? null : String(args[22]),
               code: args[6] == null ? null : String(args[6]),
               code_source: args[7] == null ? null : String(args[7]),
               raw_payload: String(args[8]),

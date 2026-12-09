@@ -7,6 +7,7 @@
 // stubs answer old clients so they can never force a verification again.
 import { json, readJsonBody } from "../../http";
 import { errorText, logError } from "../../log";
+import { deleteMessages } from "../../db";
 import type { PluginContext, RouteDefinition } from "../core/types";
 import {
   AddressBookError,
@@ -36,6 +37,11 @@ import {
   type FilterMode,
 } from "./keywords";
 import { deleteConfirmation, listConfirmations } from "./confirmations";
+import {
+  deleteQuarantine,
+  listQuarantine,
+  releaseQuarantine,
+} from "./quarantine";
 import { routeParams } from "../core/router";
 
 
@@ -125,6 +131,8 @@ async function settingsView(db: D1Database): Promise<Record<string, unknown>> {
       mode: settings.mode,
       smart_enabled: settings.smartEnabled,
       compat_accept_unverified: settings.compatAcceptUnverified,
+      filter_enabled: settings.filterEnabled,
+      strict_source: settings.strictSource,
       revision: settings.revision,
       rules_version: settings.rulesVersion,
       updated_at: settings.updatedAt,
@@ -348,7 +356,9 @@ export const routes: readonly RouteDefinition[] = [
       }
       const wantsSettings = wantsMode !== undefined ||
         typeof value.smart_enabled === "boolean" ||
-        typeof value.compat_accept_unverified === "boolean";
+        typeof value.compat_accept_unverified === "boolean" ||
+        typeof value.filter_enabled === "boolean" ||
+        typeof value.strict_source === "boolean";
       if (wantsSettings) {
         try {
           const updated = await writeFilterSettings(plugin.env.DB, {
@@ -356,6 +366,8 @@ export const routes: readonly RouteDefinition[] = [
             mode: wantsMode,
             smartEnabled: typeof value.smart_enabled === "boolean" ? value.smart_enabled : undefined,
             compatAcceptUnverified: typeof value.compat_accept_unverified === "boolean" ? value.compat_accept_unverified : undefined,
+            filterEnabled: typeof value.filter_enabled === "boolean" ? value.filter_enabled : undefined,
+            strictSource: typeof value.strict_source === "boolean" ? value.strict_source : undefined,
             now: Date.now(),
           });
           if (!updated) {
@@ -460,6 +472,118 @@ export const routes: readonly RouteDefinition[] = [
     },
   },
 
+  // ── Filtered view (receive-first, admin-only) ─────────────────────────────
+  // Everything the display rules hid from the inbox, in one place: hidden
+  // Voice SMS (keyword allowlist / strict source) plus quarantined non-SMS
+  // mail. Full content, source verdict and filter reason; release or delete
+  // per item. Nothing here is ever lost by the filters themselves.
+  {
+    path: "/filtered",
+    method: "GET",
+    auth: "admin",
+    handler: async ({ plugin, url }) => {
+      const addressId = url.searchParams.get("address_id") ?? "";
+      const db = plugin.env.DB;
+      const rows = await db
+        .prepare(
+          `SELECT m.id, m.device_id, m.source_ref, m.from_number, m.to_number, m.content, m.encrypted,
+                  m.received_at, m.gv_filter_reason, m.gv_source_state
+           FROM messages m
+           WHERE m.source_type = 'google-voice' AND m.gv_filter_state = 'hidden'
+             AND (? = '' OR m.source_ref = ?)
+           ORDER BY m.received_at DESC, m.id DESC
+           LIMIT 100`,
+        )
+        .bind(addressId, addressId)
+        .all<{
+          id: string; device_id: string; source_ref: string | null;
+          from_number: string; to_number: string; content: string; encrypted: number;
+          received_at: number; gv_filter_reason: string | null; gv_source_state: string | null;
+        }>();
+      const hidden = [] as Array<Record<string, unknown>>;
+      for (const row of rows.results) {
+        let content = row.content;
+        if (row.encrypted === 1) {
+          const opened = await plugin.openSecret(row.content);
+          if (opened !== null) content = opened;
+        }
+        hidden.push({
+          kind: "sms",
+          id: row.id,
+          device_id: row.device_id,
+          address_id: row.source_ref,
+          from: row.from_number,
+          to: row.to_number,
+          content,
+          received_at: row.received_at,
+          filter_reason: row.gv_filter_reason,
+          source_state: row.gv_source_state,
+        });
+      }
+      const quarantined = await listQuarantine(db, (stored) => plugin.openSecret(stored), addressId);
+      return json({
+        ok: true,
+        hidden,
+        quarantined: quarantined.map((row) => ({ kind: "quarantine", ...row })),
+      });
+    },
+  },
+  {
+    path: "/filtered/messages/:messageId/release",
+    method: "POST",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin }) => {
+      const messageId = routeParams(request).messageId ?? "";
+      const result = await plugin.env.DB
+        .prepare(
+          `UPDATE messages SET gv_filter_state = 'released'
+           WHERE id = ? AND source_type = 'google-voice' AND gv_filter_state = 'hidden'`,
+        )
+        .bind(messageId)
+        .run();
+      if (!result.meta.changes) return json({ ok: false, error: "记录不存在或已放行" }, 404);
+      return json({ ok: true });
+    },
+  },
+  {
+    path: "/filtered/messages/:messageId",
+    method: "DELETE",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin, user }) => {
+      const messageId = routeParams(request).messageId ?? "";
+      const owned = await plugin.env.DB
+        .prepare("SELECT COUNT(*) AS total FROM messages WHERE id = ? AND source_type = 'google-voice'")
+        .bind(messageId)
+        .first<{ total: number }>();
+      if (!owned?.total) return json({ ok: false, error: "记录不存在" }, 404);
+      const deleted = await deleteMessages(plugin.env.DB, user!.id, [messageId]);
+      if (!deleted) return json({ ok: false, error: "记录不存在" }, 404);
+      return json({ ok: true });
+    },
+  },
+  {
+    path: "/filtered/quarantine/:quarantineId/release",
+    method: "POST",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin }) => {
+      const quarantineId = routeParams(request).quarantineId ?? "";
+      const ok = await releaseQuarantine(plugin.env.DB, quarantineId);
+      if (!ok) return json({ ok: false, error: "记录不存在或已放行" }, 404);
+      return json({ ok: true });
+    },
+  },
+  {
+    path: "/filtered/quarantine/:quarantineId",
+    method: "DELETE",
+    auth: "admin-sensitive",
+    handler: async ({ request, plugin }) => {
+      const quarantineId = routeParams(request).quarantineId ?? "";
+      const ok = await deleteQuarantine(plugin.env.DB, quarantineId);
+      if (!ok) return json({ ok: false, error: "记录不存在" }, 404);
+      return json({ ok: true });
+    },
+  },
+
   // ── Passive diagnostics (v5 §6) ─────────────────────────────────────────
   {
     path: "/diagnostics",
@@ -514,7 +638,7 @@ export const routes: readonly RouteDefinition[] = [
       );
       const day = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
       const filtered = await db
-        .prepare("SELECT COALESCE(SUM(count), 0) AS total FROM gv_diagnostic_daily WHERE reason = 'keyword_filtered' AND day >= ?")
+        .prepare("SELECT COALESCE(SUM(count), 0) AS total FROM gv_diagnostic_daily WHERE reason IN ('keyword_filtered', 'source_filtered') AND day >= ?")
         .bind(day)
         .first<{ total: number }>();
       const anomalies = await db

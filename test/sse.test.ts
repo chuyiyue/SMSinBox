@@ -36,6 +36,9 @@ function sample(overrides: Partial<MessageView> = {}): MessageView {
     created_at: 2_000,
     translated_content: null,
     source_lang: null,
+    gv_filter_state: null,
+    gv_filter_reason: null,
+    gv_source_state: null,
     ...overrides,
   };
 }

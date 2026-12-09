@@ -102,6 +102,9 @@ it("labels SMS text as untrusted while preserving the structured content", async
     source_type: "device",
     source_ref: null,
     source_external_id: null,
+    gv_filter_state: null,
+    gv_filter_reason: null,
+    gv_source_state: null,
     received_at: 1,
     created_at: 2,
   };

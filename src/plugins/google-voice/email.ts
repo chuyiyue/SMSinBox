@@ -1,22 +1,28 @@
-// The Google Voice email handler (v5 §5.3). Runs inside the core email()
-// entry point, only when this plugin is compiled AND enabled AND ready.
+// The Google Voice email handler, receive-first (Roye 2026-12-09). Runs inside
+// the core email() entry point, only when this plugin is compiled AND enabled
+// AND ready.
 //
-// Order (v5 §5.3):
+// The entry point only applies TRANSPORT-level gates; content judgement moved
+// to the display layer. Nothing that reaches a configured address is lost.
+//
+// Order:
 //   1. envelope recipient -> address book (never To/Cc headers)
-//   2. rate + size limits
-//   3. source verdict from the trusted receiving chain
-//      - verified: Cloudflare AR + DMARC pass for an accepted source domain
-//      - uncertain: quarantined by default (reason recorded, nothing stored);
-//        only the admin's explicit compat policy may store it, marked
-//        unverified (v5 §6)
-//   4. bounded MIME parse -> plain text
-//   5. Gmail forward confirmation -> short-lived sealed record, never an SMS
-//   6. classification -> a real Voice SMS shape
-//   7. keyword rules (mode "all" stores; allowlist requires a match)
-//   8. unified ingest with source google-voice + stable address id
+//   2. rate + size limits (anti-abuse, still refused at the door)
+//   3. source verdict from the trusted receiving chain -> metadata only
+//      (trusted / unverified / uncertain), stored with the message or the
+//      quarantined mail; strict mode hides unverified mail at display time
+//   4. bounded MIME parse; a broken shape is quarantined for the admin,
+//      never refused
+//   5. Gmail forward confirmation (any language) -> sealed record, never an
+//      SMS; it always reaches the admin regardless of any filter setting
+//   6. classification:
+//      - voice SMS -> unified ingest, possibly hidden from the default view
+//        by the keyword allowlist or strict source mode (admin can release)
+//      - everything else (non-Voice, MMS, voicemail, unparsable) -> stored in
+//        gv_quarantine in full for the admin; accepted, never dropped
 //
 // Keywords never prove sender identity (v5 §6): a forged From that happens to
-// contain a keyword still dies at step 3.
+// contain a keyword still carries an unverified source verdict.
 import { sha256Hex } from "../../auth";
 import { errorText, logError } from "../../log";
 import { consumeRateLimit } from "../../db";
@@ -30,6 +36,7 @@ import { isGoogleConfirmationLink, recordConfirmation } from "./confirmations";
 import { matchSmsKeywords, readFilterSettings } from "./keywords";
 import { parseMime, primaryTextPart, type MimePart } from "./mime";
 import { classify } from "./parser";
+import { storeQuarantined, type SourceState } from "./quarantine";
 import type { SmsInput } from "../../types";
 
 /** Default size cap; the admin can configure it (schema bounds apply). */
@@ -58,9 +65,10 @@ interface IngestEventInput {
 }
 
 /**
- * Intake bookkeeping (v5 §6/§7): one row per delivered message. A discarded
- * or quarantined row stores only the reason, time, address and a digest hash
- * — never content, never a code, never a link. Pruned after 7 days.
+ * Intake bookkeeping: one row per delivered message. A rejected or
+ * quarantined row stores only the reason, time, address and a digest hash —
+ * the content of quarantined mail lives in gv_quarantine, never here. Pruned
+ * after 7 days.
  */
 async function recordIngestEvent(ctx: PluginContext, input: IngestEventInput): Promise<void> {
   try {
@@ -119,115 +127,135 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
     return { action: "reject", reason: "too_large" };
   }
 
-  // 2) Source verdict from the trusted receiving chain (v5 §6). Without
-  //    trusted evidence the default is to keep the message OUT of the inbox
-  //    and record why; the admin's compat policy (default off) is the only
-  //    way an unverified message gets stored, and it is marked as such.
+  // 2) Source verdict (receive-first): metadata, never a gate. The verdict
+  //    travels with the message (and with quarantined mail) so the admin sees
+  //    trusted/unverified/uncertain; strict source mode hides unverified mail
+  //    at the display layer, never at the door.
   const settings = await readFilterSettings(env.DB).catch(() => null);
-  const compatAcceptUnverified = settings?.compatAcceptUnverified === true;
   const verdict = verifySource(headerBlockOf(raw), event.from);
-  let unverified = false;
-  if (!verdict.ok) {
-    if (!compatAcceptUnverified) {
-      if (verdict.reason === "auth_uncertain") {
-        // Inconclusive evidence: accept (so Gmail does not retry forever) but
-        // store nothing but the anonymous trace.
-        await bumpDiagnostic(env.DB, address.id, "auth_failed", now);
-        await recordIngestEvent(ctx, {
-          addressId: address.id, state: "quarantined", reason: "AUTH_UNCERTAIN",
-          messageId, dedupeSeed: `${event.from}|${now}`,
-        });
-        return { action: "accept", detail: "auth_uncertain" };
-      }
-      await bumpDiagnostic(env.DB, address.id, "auth_failed", now);
-      event.setReject(`Source authentication failed (${verdict.reason})`);
-      await recordIngestEvent(ctx, {
-        addressId: address.id, state: "rejected", reason: verdict.reason,
-        messageId, dedupeSeed: `${event.from}|${now}`,
-      });
-      return { action: "reject", reason: verdict.reason };
-    }
-    // Explicit, default-off admin compat policy: store, but mark it. The
-    // message still follows the device's notification configuration — this
-    // is surfaced in the settings copy.
-    unverified = true;
+  const sourceState: SourceState = verdict.ok
+    ? "trusted"
+    : verdict.reason === "auth_uncertain" ? "uncertain" : "unverified";
+  if (sourceState !== "trusted") {
     await bumpDiagnostic(env.DB, address.id, "unverified_stored", now);
   }
 
-  // 3) Bounded MIME parse. Structural abuse -> refuse, do not guess.
+  // 3) Bounded MIME parse. A broken shape is kept for the admin in full, not
+  //    refused: the content must never be lost at the door.
   let parts: MimePart[];
   let topHeaders: Map<string, string>;
+  let body: { text: string; html: boolean } | null;
   try {
     const parsed = parseMime(raw);
     parts = parsed.parts;
     topHeaders = parsed.headers;
+    body = primaryTextPart(parts);
   } catch {
     await bumpDiagnostic(env.DB, address.id, "unparsed", now);
-    await recordIngestEvent(ctx, {
-      addressId: address.id, state: "quarantined", reason: "PARSE_UNSUPPORTED",
-      messageId, dedupeSeed: "malformed",
+    await storeQuarantined(ctx, {
+      addressId: address.id,
+      sender: event.from,
+      subject: "",
+      content: rawHead(raw),
+      classification: "malformed",
+      detail: null,
+      sourceState,
     });
-    event.setReject("Malformed message");
-    return { action: "reject", reason: "malformed" };
+    await recordIngestEvent(ctx, {
+      addressId: address.id, state: "quarantined", reason: "unparsed",
+      messageId, dedupeSeed: `${event.from}|${now}`,
+    });
+    return { action: "accept", detail: "malformed" };
   }
-  const body = primaryTextPart(parts);
   if (!body) {
     await bumpDiagnostic(env.DB, address.id, "unparsed", now);
+    await storeQuarantined(ctx, {
+      addressId: address.id,
+      sender: decodeMimeHeader(topHeaders.get("from") ?? event.from),
+      subject: decodeMimeHeader(topHeaders.get("subject") ?? ""),
+      content: rawHead(raw),
+      classification: "no_body",
+      detail: null,
+      sourceState,
+    });
     await recordIngestEvent(ctx, {
-      addressId: address.id, state: "quarantined", reason: "PARSE_UNSUPPORTED",
+      addressId: address.id, state: "quarantined", reason: "unparsed",
       messageId, dedupeSeed: "no_body",
     });
-    event.setReject("No usable text body");
-    return { action: "reject", reason: "no_body" };
+    return { action: "accept", detail: "no_body" };
   }
 
   const subject = decodeMimeHeader(topHeaders.get("subject") ?? "");
   const sender = decodeMimeHeader(topHeaders.get("from") ?? event.from);
 
-  // 4) Gmail forward confirmation (v5 §3): diverted before any SMS logic.
-  //    It is never stored as a message and never reaches notifications or AI.
+  // 4) Gmail forward confirmation (v5 §3, any language): diverted before any
+  //    SMS logic. It always reaches the admin regardless of filter settings;
+  //    it is never stored as a message and never reaches notifications or AI.
   const classification = classify({ sender, subject, text: body.text, headers: topHeaders });
   if (classification.kind === "gmail_confirmation") {
-    await handleGmailConfirmation(ctx, address.id, body.text, !unverified, now);
+    await handleGmailConfirmation(ctx, address.id, body.text, sourceState === "trusted", now);
     await bumpDiagnostic(env.DB, address.id, "gmail_confirmation", now);
+    await recordIngestEvent(ctx, {
+      addressId: address.id, state: "stored", reason: "gmail_confirmation",
+      messageId, dedupeSeed: `${event.from}|${now}`,
+    });
     return { action: "accept", detail: "gmail_confirmation" };
   }
 
   if (classification.kind === "irrelevant") {
     await bumpDiagnostic(env.DB, address.id, "irrelevant", now);
+    // Not a Voice SMS: kept in full for the admin, never refused (the
+    // 2026-12-09 incident: a genuine verification mail died here and the
+    // content was lost forever).
+    await storeQuarantined(ctx, {
+      addressId: address.id,
+      sender,
+      subject,
+      content: body.text,
+      classification: "irrelevant",
+      detail: classification.reason,
+      sourceState,
+    });
     await recordIngestEvent(ctx, {
-      addressId: address.id, state: "rejected", reason: "irrelevant",
+      addressId: address.id, state: "quarantined", reason: "irrelevant",
       messageId, dedupeSeed: `${event.from}|${now}`,
     });
-    event.setReject("Not a Google Voice message");
-    return { action: "reject", reason: "irrelevant" };
+    return { action: "accept", detail: "quarantined" };
   }
   if (classification.kind === "unsupported" || classification.kind === "unparsed") {
     await bumpDiagnostic(env.DB, address.id, classification.kind === "unsupported" ? "unsupported" : "unparsed", now);
-    // Accept-and-drop unsupported/unparsed shapes (MMS/voicemail): rejecting
-    // would make Gmail retry forever.
+    // MMS/voicemail/unparsable shapes are real mail: accepted and kept in
+    // full for the admin, never stored as an SMS, never dropped.
+    await storeQuarantined(ctx, {
+      addressId: address.id,
+      sender,
+      subject,
+      content: body.text,
+      classification: classification.kind === "unsupported" ? "unsupported" : "unparsed",
+      detail: classification.reason,
+      sourceState,
+    });
     await recordIngestEvent(ctx, {
-      addressId: address.id, state: "quarantined", reason: "PARSE_UNSUPPORTED",
+      addressId: address.id, state: "quarantined",
+      reason: classification.kind === "unsupported" ? "unsupported" : "unparsed",
       messageId, dedupeSeed: `${event.from}|${now}`,
     });
-    return { action: "accept", detail: classification.reason };
+    return { action: "accept", detail: "quarantined" };
   }
 
-  // 5) Keyword rules (v5 §4/§5). Global; keywords only decide whether the
-  //    CONTENT is stored — never whether the sender is trusted.
-  if (settings) {
-    const match = await matchSmsKeywords(env.DB, classification.sms.content, settings);
-    if (!match.matched) {
-      // Silently drop (v5 §6): accept so Gmail does not retry, store nothing
-      // but the anonymous reason.
-      await bumpDiagnostic(env.DB, address.id, "keyword_filtered", now);
-      await recordIngestEvent(ctx, {
-        addressId: address.id, state: "rejected", reason: "KEYWORD_NOT_MATCHED",
-        messageId, dedupeSeed: `${event.from}|${now}`,
-      });
-      return { action: "accept", detail: "keyword_filtered" };
-    }
+  // 5) Display-layer rules (receive-first): the message is stored either way;
+  //    at most it is hidden from the default view (and from notifications and
+  //    AI processing) until the admin releases it. Keywords only decide
+  //    display; the source verdict stays its own metadata.
+  const strictHide = settings?.filterEnabled === true && settings.strictSource && sourceState !== "trusted";
+  let keywordMatched = true;
+  if (settings?.filterEnabled === true && settings.mode === "allowlist") {
+    keywordMatched = (await matchSmsKeywords(env.DB, classification.sms.content, settings)).matched;
   }
+  const hidden = strictHide || !keywordMatched;
+  const filterReason = strictHide ? "unverified_source" : keywordMatched ? null : "keyword_not_matched";
+  if (strictHide) await bumpDiagnostic(env.DB, address.id, "source_filtered", now);
+  if (!keywordMatched) await bumpDiagnostic(env.DB, address.id, "keyword_filtered", now);
 
   // 6) Unified ingest (v5 §8). The device is the address's stable virtual
   //    source (adapter detail); the source triple carries the stable
@@ -259,6 +287,9 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
     clientId: transportId,
     clientIdPolicy: "best-effort",
     source: { source_type: "google-voice", source_ref: address.id, source_external_id: deliveryKey },
+    gv: { filterState: hidden ? "hidden" : null, filterReason, sourceState },
+    translate: hidden ? false : undefined,
+    recognize: hidden ? false : undefined,
   });
   if (!result.ok) {
     // A transient/DB failure must not look like success; throw so the SMTP
@@ -269,11 +300,15 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
   await bumpDiagnostic(env.DB, address.id, result.duplicate ? "duplicate" : "valid_sms", now);
   await recordIngestEvent(ctx, {
     addressId: address.id, state: result.duplicate ? "duplicate" : "stored",
-    reason: unverified ? "stored_unverified" : "ok",
+    reason: result.duplicate
+      ? "ok"
+      : hidden
+        ? (strictHide ? "SOURCE_UNVERIFIED" : "KEYWORD_NOT_MATCHED")
+        : sourceState !== "trusted" ? "stored_unverified" : "ok",
     messageId: transportId, dedupeSeed: deliveryKey,
   });
   await touchAddressReceived(env.DB, address.id, now);
-  return { action: "accept", detail: result.duplicate ? "duplicate" : "stored" };
+  return { action: "accept", detail: result.duplicate ? "duplicate" : hidden ? "filtered" : "stored" };
 }
 
 interface VirtualDeviceRow {
@@ -327,6 +362,12 @@ function rawMessageId(raw: Uint8Array): string | null {
   const header = headerBlockOf(raw);
   const match = /^message-id\s*:\s*(.+)$/im.exec(header);
   return match?.[1]?.trim() ?? null;
+}
+
+/** Bounded decoded head of the raw MIME, for quarantined broken shapes. */
+function rawHead(raw: Uint8Array): string {
+  const text = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(raw);
+  return text.slice(0, 4096);
 }
 
 function scopedTransportId(messageId: string | null | undefined): string | undefined {

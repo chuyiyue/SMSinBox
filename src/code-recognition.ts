@@ -28,11 +28,13 @@ export interface RecognizedCode {
 
 // Regex stays authoritative: Workers AI is only consulted when the regex finds
 // nothing. Any AI failure degrades to "no code" so ingest never fails or waits
-// on it for more than AI_TIMEOUT_MS.
-export async function recognizeCode(env: Env, content: string): Promise<RecognizedCode> {
+// on it for more than AI_TIMEOUT_MS. `allowAi` (default true) restricts a
+// filtered message to the local regex path.
+export async function recognizeCode(env: Env, content: string, allowAi = true): Promise<RecognizedCode> {
   const regexCode = extractCode(content);
   if (regexCode !== null) return { code: regexCode, source: "regex" };
 
+  if (!allowAi) return { code: null, source: null };
   const aiCode = await extractCodeWithAi(env.AI, content, AI_TIMEOUT_MS, resolveAiModel(env));
   return aiCode === null ? { code: null, source: null } : { code: aiCode, source: "workers-ai" };
 }

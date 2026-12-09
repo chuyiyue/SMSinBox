@@ -29,7 +29,16 @@ export const API_TOKEN_LAST_USED_UPDATE_INTERVAL_MS = 60_000;
 
 const MESSAGE_COLUMNS = `m.id, m.device_id, d.name AS device_name, m.from_number, m.to_number,
               m.content, m.code, m.code_source, m.raw_payload, m.received_at, m.created_at, m.encrypted,
-              m.translated_content, m.source_lang, m.source_type, m.source_ref, m.source_external_id`;
+              m.translated_content, m.source_lang, m.source_type, m.source_ref, m.source_external_id,
+              m.gv_filter_state, m.gv_filter_reason, m.gv_source_state`;
+
+/**
+ * Receive-first display filter (Google Voice): a message the admin's rules
+ * hid (gv_filter_state = 'hidden') stays out of the inbox, the unified
+ * inbox, search, SSE and the OTP endpoints. 'released' and NULL both show.
+ * Device-sourced messages have NULL state and always pass.
+ */
+export const GV_NOT_HIDDEN_SQL = "(m.gv_filter_state IS NULL OR m.gv_filter_state <> 'hidden')";
 
 export function retentionDays(value: string | undefined): number {
   const parsed = Number(value);
@@ -1271,6 +1280,12 @@ export async function insertMessage(
     sourceType: string;
     sourceRef: string | null;
     sourceExternalId: string | null;
+    /** Google Voice intake metadata (receive-first); null for other sources. */
+    gv?: {
+      filterState: string | null;
+      filterReason: string | null;
+      sourceState: string | null;
+    } | null;
   },
   dedup?: MessageDedupWrite,
   notificationLocale?: "zh-CN" | "en",
@@ -1282,10 +1297,10 @@ export async function insertMessage(
       `INSERT INTO messages (
          id, device_id, from_number, to_number, content, content_hash, code, code_source, raw_payload,
          received_at, created_at, encrypted, translated_content, source_lang,
-         source_type, source_ref, source_external_id
+         source_type, source_ref, source_external_id, gv_filter_state, gv_filter_reason, gv_source_state
          ${dedup ? ", dedup_hash_v2, dedup_key_version, client_message_id" : ""}
        )
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          ${dedup ? ", ?, ?, ?" : ""}
        WHERE (? = 1 OR NOT EXISTS (
             SELECT 1 FROM schema_meta WHERE key = ? AND value = '1'
@@ -1321,6 +1336,9 @@ export async function insertMessage(
       message.sourceType,
       message.sourceRef,
       sourceExternalId,
+      message.gv?.filterState ?? null,
+      message.gv?.filterReason ?? null,
+      message.gv?.sourceState ?? null,
       ...(dedup ? [dedup.hash, dedup.version, dedup.clientId] : []),
       message.encrypted,
       CONTENT_ENCRYPTION_REQUIRED_KEY,
@@ -1364,7 +1382,7 @@ export async function listMessages(
     sources?: string[] | null;
   },
 ): Promise<{ total: number; messages: MessageView[]; searchTruncated: boolean }> {
-  const where = ["d.user_id = ?"];
+  const where = ["d.user_id = ?", GV_NOT_HIDDEN_SQL];
   const binds: Array<string | number> = [query.userId];
   if (Array.isArray(query.sources)) {
     if (query.sources.length > 0) {
@@ -1451,7 +1469,7 @@ export async function listMessagesSince(
       `SELECT ${MESSAGE_COLUMNS}
        FROM messages m
        JOIN devices d ON d.id = m.device_id
-       WHERE d.user_id = ?
+       WHERE d.user_id = ? AND ${GV_NOT_HIDDEN_SQL}
          AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?))
        ORDER BY m.created_at ASC, m.id ASC
        LIMIT ?`,
@@ -1568,6 +1586,9 @@ async function revealMessage(row: MessageRecord, key: ContentKey): Promise<Messa
     source_type: row.source_type,
     source_ref: row.source_ref ?? null,
     source_external_id: row.source_external_id ?? null,
+    gv_filter_state: row.gv_filter_state ?? null,
+    gv_filter_reason: row.gv_filter_reason ?? null,
+    gv_source_state: row.gv_source_state ?? null,
   };
 }
 
@@ -1751,7 +1772,7 @@ export async function listExtMessages(
     sources?: string[] | null;
   },
 ): Promise<{ total: number; messages: MessageView[]; hasMore: boolean }> {
-  const where = ["d.user_id = ?"];
+  const where = ["d.user_id = ?", GV_NOT_HIDDEN_SQL];
   const binds: Array<string | number> = [query.userId];
 
   if (Array.isArray(query.sources)) {
@@ -1902,7 +1923,7 @@ export async function getLatestExtOtp(
     contentKey: ContentKey;
   },
 ): Promise<MessageView | null> {
-  const where = ["d.user_id = ?", "m.code IS NOT NULL", "m.code != ''"];
+  const where = ["d.user_id = ?", "m.code IS NOT NULL", "m.code != ''", GV_NOT_HIDDEN_SQL];
   const binds: Array<string | number> = [query.userId];
   if (query.scopeDeviceIds.length > 0) {
     const placeholders = query.scopeDeviceIds.map(() => "?").join(", ");
@@ -1952,7 +1973,7 @@ export async function listExtOtp(
     sources?: string[] | null;
   },
 ): Promise<{ total: number; messages: MessageView[]; hasMore: boolean }> {
-  const where = ["d.user_id = ?", "m.code IS NOT NULL", "m.code != ''"];
+  const where = ["d.user_id = ?", "m.code IS NOT NULL", "m.code != ''", GV_NOT_HIDDEN_SQL];
   const binds: Array<string | number> = [query.userId];
   if (Array.isArray(query.sources)) {
     if (query.sources.length > 0) {
