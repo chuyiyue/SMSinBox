@@ -698,7 +698,9 @@ describe("site consistency", () => {
     // plugin-config-panels-gv.js joins the scanned sources in 0.2.23: the
     // simplified settings panel references the shared sprite directly for
     // its circle-alert hint icons, so its references must be counted too.
-    const sources = [...pages, "public/login.html", "public/registry.js", "public/sidebar-boot.js", "public/common.js", "public/ui.js", "public/inbox.js", "public/devices.js", "public/device-detail.js", "public/notify.js", "public/plugin-config-panels-gv.js"];
+    // device-panel.js joins in 0.2.33: DEVICE_TYPES carries the icon keys
+    // (including the bespoke Google Voice glyph) without inline geometry.
+    const sources = [...pages, "public/login.html", "public/registry.js", "public/sidebar-boot.js", "public/common.js", "public/ui.js", "public/inbox.js", "public/devices.js", "public/device-detail.js", "public/device-panel.js", "public/notify.js", "public/plugin-config-panels-gv.js"];
     for (const file of sources) {
       const text = readFileSync(file, "utf8");
       for (const m of text.matchAll(/icons\.svg#(icon-[a-z-]+)/g)) referenced.add(m[1]);
