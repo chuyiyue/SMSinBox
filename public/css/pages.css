@@ -1381,6 +1381,9 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
   flex-wrap: wrap;
 }
 .plugin-card-summary { margin-top: 8px; display: grid; gap: 2px; }
+/* Reserve one line while the async summary loads so the card keeps its
+   height from first paint instead of jumping when the text arrives. */
+.plugin-card-summary.has-summary { min-height: 1.5em; }
 .plugin-card-summary p { margin: 0; }
 .plugin-card-foot { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 

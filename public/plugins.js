@@ -4,7 +4,8 @@
 // the shared drawer (common.js ui-drawer) holding the full configuration —
 // enable switch, schema-driven config form, and the parameter panel
 // (GV / HeroSMS via plugin-config-panels.js). An un-built plugin opens
-// read-only. Closing the drawer repaints the cards so the summaries follow.
+// read-only. Closing the drawer refreshes only the affected card in place so
+// the grid is not repainted (and does not flash) on every open/close.
 //
 // All management traffic is GET /api/plugins plus the per-plugin
 // /api/plugins/:id routes; the endpoints enforce the admin/sensitive session
@@ -39,6 +40,33 @@ async function loadPlugins() {
   }
 }
 
+// Targeted refresh after a drawer change (enable/disable, save): repaint only
+// the affected card in place. A full renderPlugins() here made every drawer
+// close flash the whole grid and refetch every summary. Only when the list
+// itself changed shape do we fall back to a full repaint.
+async function refreshPluginCard(pluginId) {
+  let list;
+  try {
+    const { response, data } = await api("/api/plugins");
+    if (!response.ok) return;
+    list = Array.isArray(data.plugins) ? data.plugins : [];
+  } catch {
+    // Background refresh: a failed fetch just leaves the card as-is.
+    return;
+  }
+  const card = pluginList?.querySelector(`.plugin-card[data-plugin-id="${CSS.escape(pluginId)}"]`);
+  const fresh = list.find((plugin) => plugin.id === pluginId);
+  const sameShape = list.length === plugins.length && list.every((plugin) => plugins.some((item) => item.id === plugin.id));
+  plugins = list;
+  if (!card || !fresh || !sameShape) {
+    renderPlugins();
+    return;
+  }
+  paintPhase(card.querySelector(".badge"), fresh);
+  const summary = card.querySelector(".plugin-card-summary");
+  if (summary) void loadPluginSummary(fresh, summary);
+}
+
 function renderPlugins() {
   if (!pluginList) return;
   pluginList.replaceChildren();
@@ -51,6 +79,18 @@ function renderPlugins() {
   for (const plugin of plugins) pluginList.append(renderPluginCard(plugin));
 }
 
+function phaseOf(plugin) {
+  const status = plugin.status;
+  return !plugin.compiled ? "unbuilt" : status && status.phase ? status.phase : "disabled";
+}
+
+function paintPhase(badge, plugin) {
+  const phase = phaseOf(plugin);
+  badge.className = `badge plugin-phase phase-${phase}`;
+  badge.setAttribute("data-i18n", `plugin.phase.${phase}`);
+  badge.textContent = t(`plugin.phase.${phase}`);
+}
+
 function renderPluginCard(plugin) {
   const card = el("article", "plugin-card");
   card.dataset.pluginId = plugin.id;
@@ -59,16 +99,16 @@ function renderPluginCard(plugin) {
   const title = el("h3");
   title.setAttribute("data-i18n", plugin.name_key);
   title.textContent = t(plugin.name_key);
-  const status = plugin.status;
-  const phase = !plugin.compiled ? "unbuilt" : status && status.phase ? status.phase : "disabled";
-  const badge = el("span", `badge plugin-phase phase-${phase}`);
-  badge.setAttribute("data-i18n", `plugin.phase.${phase}`);
-  badge.textContent = t(`plugin.phase.${phase}`);
+  const badge = el("span", "badge plugin-phase");
+  paintPhase(badge, plugin);
   head.append(title, badge);
   card.append(head);
 
   // Key status summary only — the full configuration lives in the drawer.
+  // Cards with a summary loader reserve one line up front (has-summary) so
+  // the async summary cannot resize the card after first paint.
   const summary = el("div", "plugin-card-summary");
+  if (plugin.compiled && SUMMARY_LOADERS[plugin.id]) summary.classList.add("has-summary");
   card.append(summary);
   void loadPluginSummary(plugin, summary);
 
@@ -149,13 +189,16 @@ async function loadSaSummary() {
 // ─── Plugin detail drawer ────────────────────────────────────────────────────
 
 function openPluginDrawer(plugin) {
+  // Cards are refreshed in place, so the captured object may be stale; always
+  // open the drawer from the latest known state.
+  plugin = plugins.find((item) => item.id === plugin.id) ?? plugin;
   const body = el("div", "stack");
   const root = openDrawer({
     title: t(plugin.name_key),
     bodyHTML: body,
-    // Closing the drawer repaints the cards so their summaries follow
-    // whatever was changed inside.
-    onClose: () => void loadPlugins(),
+    // Closing the drawer refreshes only this card (badge + summary) so the
+    // rest of the grid is not repainted on every close.
+    onClose: () => void refreshPluginCard(plugin.id),
   });
   root.classList.add("plugin-drawer");
   root.dataset.pluginId = plugin.id;
@@ -320,8 +363,9 @@ async function togglePluginEnable(id, input) {
       toast(data.error || t("plugin.toggleFailed"), { tone: "danger" });
       return;
     }
-    // Repaint from the server so the phase badge follows the new status.
-    await loadPlugins();
+    // Refresh just this card from the server so the phase badge follows the
+    // new status without repainting the whole grid.
+    await refreshPluginCard(id);
   } catch (error) {
     if (isUnauthorized(error)) return;
     input.checked = !input.checked;
