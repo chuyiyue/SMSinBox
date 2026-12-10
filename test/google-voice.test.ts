@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { classify, parseVoiceBody, quotedHistoryIndex } from "../src/plugins/google-voice/parser";
 import { parseAuthenticationResults, verifySource, headerBlockOf, domainOf } from "../src/plugins/google-voice/auth";
 import { parseMime, primaryTextPart, stripHtml } from "../src/plugins/google-voice/mime";
-import { decodeHtmlEntities, extractConfirmationLink, isGoogleConfirmationLink } from "../src/plugins/google-voice/confirmations";
+import { decodeHtmlEntities, extractConfirmationCode, extractConfirmationLink, isGoogleConfirmationLink } from "../src/plugins/google-voice/confirmations";
 import { decodeQuotedPrintable } from "../src/plugins/core/email-limits";
 import {
   normalizeDomain,
@@ -168,6 +168,42 @@ describe("classification", () => {
     expect(isGoogleConfirmationLink("https://mail.google.com/mail/u/0/#inbox")).toBe(false);
     expect(isGoogleConfirmationLink("https://evil.example/mail/u/0/#settings/fwdandpop")).toBe(false);
     expect(isGoogleConfirmationLink("http://mail.google.com/mail/u/0/mail-forward")).toBe(false);
+  });
+
+  it("accepts the real vf- verify-forward links on both Google hosts and never the uf- cancel form (2026-12-10)", () => {
+    expect(isGoogleConfirmationLink("https://mail-settings.google.com/mail/vf-ABCdef123456ghiJ")).toBe(true);
+    expect(isGoogleConfirmationLink("https://mail.google.com/mail/vf-XYZ789tokenHere")).toBe(true);
+    // The cancel (unforward) shape is never a confirmation link.
+    expect(isGoogleConfirmationLink("https://mail-settings.google.com/mail/uf-ABCdef123456ghiJ")).toBe(false);
+    expect(isGoogleConfirmationLink("https://mail.google.com/mail/uf-XYZ789tokenHere")).toBe(false);
+    // Other hosts, plain http and empty tokens stay refused.
+    expect(isGoogleConfirmationLink("https://evil.example/mail/vf-ABCdef123456ghiJ")).toBe(false);
+    expect(isGoogleConfirmationLink("https://mail-settings.google.com/mail/vf-")).toBe(false);
+    expect(isGoogleConfirmationLink("http://mail-settings.google.com/mail/vf-ABCdef123456ghiJ")).toBe(false);
+    // mail-settings.google.com only carries the vf- form, not the legacy /mail/u/ shapes.
+    expect(isGoogleConfirmationLink("https://mail-settings.google.com/mail/u/0/#settings/fwdandpop")).toBe(false);
+  });
+
+  it("extracts vf- confirmation links from a real-format body", () => {
+    const text = "Gmail 转发确认\r\n\r\nsmsinbox@1791147.xyz\r\n\r\n确认转发：https://mail-settings.google.com/mail/vf-ABCdef123456ghiJ\r\n取消：https://mail-settings.google.com/mail/uf-ABCdef123456ghiJ\r\n";
+    expect(extractConfirmationLink(text, null)).toBe("https://mail-settings.google.com/mail/vf-ABCdef123456ghiJ");
+    const htmlText = "Your confirmation code is 458297.";
+    const html = '<a href="https://mail.google.com/mail/vf-XYZ789tokenHere">confirm</a> <a href="https://mail.google.com/mail/uf-XYZ789tokenHere">cancel</a>';
+    expect(extractConfirmationLink(htmlText, html)).toBe("https://mail.google.com/mail/vf-XYZ789tokenHere");
+    // The uf- cancel link alone must never surface as a confirmation link.
+    expect(extractConfirmationLink(htmlText, '<a href="https://mail-settings.google.com/mail/uf-ABCdef123456ghiJ">cancel</a>')).toBeNull();
+  });
+
+  it("does not take domain digits from an email address as the confirmation code (2026-12-10)", () => {
+    // The production fake code: the address smsinbox@1791147.xyz leaked its
+    // domain digits through the old \b(\d{6,9})\b match.
+    expect(extractConfirmationCode("Gmail 转发确认\r\n\r\nsmsinbox@1791147.xyz\r\n\r\nhttps://mail-settings.google.com/mail/vf-ABCdef123456ghiJ")).toBeNull();
+    expect(extractConfirmationCode("转发到 test.1791147.xyz 后 48 小时内有效")).toBeNull();
+    // A real code still comes through, including in sentence-final position.
+    expect(extractConfirmationCode("您的确认码是 458297。")).toBe("458297");
+    expect(extractConfirmationCode("Hello,\r\n\r\nYour confirmation code is 458297.\r\n")).toBe("458297");
+    // No code at all -> null, never a fabricated one.
+    expect(extractConfirmationCode("Hello, please confirm your forwarding address.")).toBeNull();
   });
 
   it("decodes the HTML entities that appear inside an href", () => {

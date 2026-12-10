@@ -32,7 +32,7 @@ import { resolveIncomingAddress, touchAddressReceived } from "./address-book";
 import { headerBlockOf, verifySource } from "./auth";
 import { bumpDiagnostic } from "./diagnostics";
 import { deliveryKeyDigest, recordDeliveryKey } from "./delivery";
-import { extractConfirmationLink, plainConfirmationPayload, recordConfirmation } from "./confirmations";
+import { extractConfirmationCode, extractConfirmationLink, plainConfirmationPayload, recordConfirmation } from "./confirmations";
 import { matchSmsKeywords, readFilterSettings } from "./keywords";
 import { decodedPartText, parseMime, primaryTextPart, type MimePart } from "./mime";
 import { classify } from "./parser";
@@ -416,7 +416,7 @@ async function handleGmailConfirmation(
   // the plain-text body and the HTML part. Both are shown to the admin only;
   // the Worker never opens the link, never renders HTML, never loads remote
   // images, and never logs either value.
-  const code = /\b(\d{6,9})\b/.exec(text)?.[1] ?? null;
+  const code = extractConfirmationCode(text);
   const safeLink = extractConfirmationLink(text, html);
   const payload = JSON.stringify({ code, link: safeLink });
   // With CONTENT_KEY the payload is sealed as before; without it (plaintext
