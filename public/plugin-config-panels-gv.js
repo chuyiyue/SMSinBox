@@ -3,8 +3,9 @@
 // address. Saving an address makes it ready to receive; external routing is
 // a collapsible one-time guide, never a gate.
 // Layout (settings simplification, 0.2.23): one plugin, one flat card. The
-// controls an admin actually touches stay visible; one-time or rare surfaces
-// (domains, connect guide with forward confirmations, expansions, rule
+// controls an admin actually touches stay visible (pending forward
+// confirmations included — pinned to the top of the addresses tab); one-time
+// or rare surfaces (domains, connect guide, expansions, rule
 // preview, filtered view, diagnostics) sit behind default-collapsed folds —
 // the same pattern as the notify page's webhook/bark advanced blocks. Long
 // explanations fold behind the circle-alert hint icon instead of running as
@@ -114,8 +115,10 @@ async function renderGvAddresses(panel) {
     return;
   }
 
-  // The common path first: the address book, flat. One-time surfaces fold
-  // below (domains, connect guide with the forward confirmations).
+  // The common path first: any pending forward confirmation sits at the very
+  // top (never folded away), then the address book, flat. One-time surfaces
+  // fold below (domains, connect guide).
+  panel.append(gvConfirmationsBlock());
   const toolbar = el("div", "plugin-toolbar");
   const add = button("gv.address.add", "primary");
   add.addEventListener("click", () => void openGvAddressDialog(panel, domains.domains));
@@ -271,49 +274,65 @@ function gvGuideCard(domains) {
     workerLine.append(mono);
     body.append(workerLine);
   }
-  body.append(gvConfirmationsBlock());
   card.append(body);
   return card;
 }
 
-/** The forward-confirmation entry (v5 §3): read-only info, admin acts in Gmail. */
+/**
+ * The forward-confirmation entry (v5 §3): pinned to the top of the addresses
+ * tab, never folded away — the code and the clickable confirmation link must
+ * be visible at a glance. Read-only info; the admin acts in Gmail. Stays
+ * hidden while there is no pending confirmation.
+ */
 function gvConfirmationsBlock() {
   const block = el("div", "stack gv-confirmations");
-  block.append(el("p", "subtle", `${t("gv.guide.confirmations")} · ${t("gv.guide.confirmationHint")}`));
-  const list = el("div", "stack");
-  block.append(list);
+  block.hidden = true;
   void (async () => {
     const { ok, body } = await gvApi("/forward-confirmations");
     if (!ok) return;
     const confirmations = Array.isArray(body.confirmations) ? body.confirmations : [];
-    if (confirmations.length === 0) {
-      list.append(el("p", "empty", t("gv.guide.confirmationsEmpty")));
-      return;
-    }
+    if (confirmations.length === 0) return;
+    block.hidden = false;
+    block.append(el("p", "subtle", `${t("gv.guide.confirmations")} · ${t("gv.guide.confirmationHint")}`));
+    const list = el("div", "stack");
+    block.append(list);
     for (const item of confirmations) {
-      const row = el("div", "plugin-address-line");
-      const parts = [formatDateTime(item.created_at)];
-      if (item.code) parts.push(`${t("gv.guide.confirmationCode")}: ${item.code}`);
-      row.append(el("span", "subtle", parts.join(" · ")));
-      if (item.source_state !== "trusted") row.append(badge(t("gv.guide.confirmationUnverified"), "is-note"));
-      if (item.link) {
-        const link = el("span", "plugin-mono", item.link);
-        link.style.wordBreak = "break-all";
-        const copy = button("common.copy", "ghost plugin-mini");
-        copy.addEventListener("click", () => void copyValue(item.link));
-        row.append(link, copy);
-      }
+      const card = el("div", "gv-confirm-card");
+      const head = el("div", "plugin-record-head");
+      head.append(el("strong", null, t("gv.guide.confirmations")));
+      head.append(el("span", "subtle", formatDateTime(item.created_at)));
+      if (item.source_state !== "trusted") head.append(badge(t("gv.guide.confirmationUnverified"), "is-note"));
       const remove = button("gv.guide.deleteConfirmation", "ghost plugin-mini");
       remove.addEventListener("click", async () => {
         const result = await del(`/api/plugins/${GV}/forward-confirmations/${item.id}`);
         if (result.ok) {
-          row.remove();
+          card.remove();
+          if (list.children.length === 0) block.hidden = true;
         } else {
           toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
         }
       });
-      row.append(remove);
-      list.append(row);
+      head.append(remove);
+      card.append(head);
+      if (item.code) {
+        const codeLine = el("div", "gv-confirm-code-line");
+        codeLine.append(el("span", "subtle", `${t("gv.guide.confirmationCode")}: `));
+        codeLine.append(el("span", "plugin-mono gv-confirm-code", item.code));
+        card.append(codeLine);
+      }
+      if (item.link) {
+        const linkRow = el("div", "gv-confirm-link-row");
+        const open = el("a", "button gv-confirm-open", t("gv.guide.openConfirmationLink"));
+        open.href = item.link;
+        open.target = "_blank";
+        open.rel = "noopener noreferrer";
+        const copy = button("common.copy", "ghost plugin-mini");
+        copy.addEventListener("click", () => void copyValue(item.link));
+        linkRow.append(open, copy);
+        card.append(linkRow);
+        card.append(el("div", "plugin-mono gv-confirm-raw", item.link));
+      }
+      list.append(card);
     }
   })();
   return block;

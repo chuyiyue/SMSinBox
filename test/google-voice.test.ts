@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { classify, parseVoiceBody, quotedHistoryIndex } from "../src/plugins/google-voice/parser";
 import { parseAuthenticationResults, verifySource, headerBlockOf, domainOf } from "../src/plugins/google-voice/auth";
 import { parseMime, primaryTextPart, stripHtml } from "../src/plugins/google-voice/mime";
-import { isGoogleConfirmationLink } from "../src/plugins/google-voice/confirmations";
+import { decodeHtmlEntities, extractConfirmationLink, isGoogleConfirmationLink } from "../src/plugins/google-voice/confirmations";
 import { decodeQuotedPrintable } from "../src/plugins/core/email-limits";
 import {
   normalizeDomain,
@@ -168,6 +168,38 @@ describe("classification", () => {
     expect(isGoogleConfirmationLink("https://mail.google.com/mail/u/0/#inbox")).toBe(false);
     expect(isGoogleConfirmationLink("https://evil.example/mail/u/0/#settings/fwdandpop")).toBe(false);
     expect(isGoogleConfirmationLink("http://mail.google.com/mail/u/0/mail-forward")).toBe(false);
+  });
+
+  it("decodes the HTML entities that appear inside an href", () => {
+    expect(decodeHtmlEntities("https://mail.google.com/mail/u/0/?a=1&amp;b=2")).toBe("https://mail.google.com/mail/u/0/?a=1&b=2");
+    expect(decodeHtmlEntities("https://x.test/&#63;a&#61;1&#x26;b&#x3D;2")).toBe("https://x.test/?a=1&b=2");
+    expect(decodeHtmlEntities("&lt;&gt;&quot;&apos;&nbsp;")).toBe("<>\"' ");
+    expect(decodeHtmlEntities("&unknown; &amp")).toBe("&unknown; &amp");
+  });
+
+  it("extracts the confirmation link from plain text exactly as before", () => {
+    const text = "您的确认码是 458297。链接：https://mail.google.com/mail/u/0/#settings/fwdandpop";
+    expect(extractConfirmationLink(text, null)).toBe("https://mail.google.com/mail/u/0/#settings/fwdandpop");
+    expect(extractConfirmationLink(text, "<p>no link here</p>")).toBe("https://mail.google.com/mail/u/0/#settings/fwdandpop");
+  });
+
+  it("extracts the confirmation link from the HTML part when the text has none (2026-12-10 bug)", () => {
+    const text = "Hello, your confirmation code is 458297.";
+    const html = '<html><body><p>Click <a href="https://mail.google.com/mail/u/0/mail-forward?verify=abc123&amp;token=xyz#settings/fwdandpop">here</a> to confirm</p></body></html>';
+    expect(extractConfirmationLink(text, html)).toBe("https://mail.google.com/mail/u/0/mail-forward?verify=abc123&token=xyz#settings/fwdandpop");
+    // Fragment-style link in an href, entities decoded.
+    const htmlFragment = '<a href="https://mail.google.com/mail/u/1/#settings/fwdandpop">confirm</a>';
+    expect(extractConfirmationLink(text, htmlFragment)).toBe("https://mail.google.com/mail/u/1/#settings/fwdandpop");
+  });
+
+  it("still refuses non-Google links found only in HTML and returns null when nothing validates", () => {
+    const text = "Your code is 458297.";
+    const evil = '<a href="https://evil.example/mail/u/0/#settings/fwdandpop">confirm</a>';
+    expect(extractConfirmationLink(text, evil)).toBeNull();
+    const inboxOnly = '<a href="https://mail.google.com/mail/u/0/#inbox">inbox</a>';
+    expect(extractConfirmationLink(text, inboxOnly)).toBeNull();
+    expect(extractConfirmationLink(text, null)).toBeNull();
+    expect(extractConfirmationLink(text, "<p>nothing</p>")).toBeNull();
   });
 
   it("drops quoted reply history from the body", () => {
