@@ -776,7 +776,7 @@ function paintCount(total) {
 
 function renderChannel(channel) {
   const meta = KINDS.find((item) => item.kind === channel.kind);
-  const name = meta ? meta.label() : channel.kind;
+  const kindName = meta ? meta.label() : channel.kind;
   const row = document.createElement("article");
   row.className = "channel-card";
   row.dataset.channelId = channel.id;
@@ -788,14 +788,14 @@ function renderChannel(channel) {
   badge.append(icon(meta?.icon || ""));
   const title = document.createElement("span");
   title.className = "channel-title";
-  const nameNode = document.createElement("strong");
-  nameNode.className = "channel-name";
-  nameNode.textContent = name;
+  // The owner's remark is the channel's display name and leads as a
+  // badge; the kind label drops to the small subtitle line (Roye).
+  const nameNode = document.createElement("span");
+  nameNode.className = "channel-name badge";
+  nameNode.textContent = channel.note || kindName;
   const hintText = document.createElement("span");
   hintText.className = "channel-hint";
-  // The owner's remark replaces the generic kind description under
-  // the channel title when one is set (Roye).
-  hintText.textContent = channel.note || (meta ? meta.hint() : "");
+  hintText.textContent = kindName;
   title.append(nameNode, hintText);
   head.append(badge, title, enabledDot(channel.enabled));
 
@@ -827,7 +827,7 @@ function renderChannel(channel) {
   toggle.type = "button";
   toggle.className = channel.enabled ? "btn-disable" : "btn-enable";
   toggle.textContent = channel.enabled ? t("notify.disable") : t("notify.enable");
-  toggle.setAttribute("aria-label", channel.enabled ? t("notify.disableNamed", { name }) : t("notify.enableNamed", { name }));
+  toggle.setAttribute("aria-label", channel.enabled ? t("notify.disableNamed", { name: kindName }) : t("notify.enableNamed", { name: kindName }));
   toggle.addEventListener("click", () => setEnabled(channel, toggle));
   const remove = document.createElement("button");
   remove.type = "button";
