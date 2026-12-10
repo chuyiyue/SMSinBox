@@ -1343,12 +1343,11 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
   .endpoint-path, .endpoint-desc { grid-column: 1; }
 }
 
-/* Plugin list and parameter panels (plugins page, 0.2.13): one plugin, one
-   card — each plugin entry is the single bordered layer on this page, using
-   the shared card skin. Inside the card everything stays flat (0.2.10):
-   panels and records are plain rows divided by hairlines, no nested boxes.
-   Between cards there is only the single 24px grid gap; the card's own
-   border is the boundary, so no divider line is needed. */
+/* Plugin list (plugins page): one plugin, one summary card — name, phase
+   badge, one or two status lines, and an edit entry. The card is the single
+   bordered layer on this page; clicking it opens the shared drawer with the
+   full configuration (0.2.28), so the card itself carries no forms, inputs
+   or nested boxes. Between cards there is only the single grid gap. */
 .plugin-grid {
   display: grid;
   gap: var(--space-6);
@@ -1359,7 +1358,22 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-1);
   padding: 20px;
+  cursor: pointer;
 }
+.plugin-card:hover { border-color: var(--border-strong); }
+.plugin-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.plugin-card-summary { margin-top: 8px; display: grid; gap: 2px; }
+.plugin-card-summary p { margin: 0; }
+.plugin-card-foot { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+
+/* The plugin drawer reuses the shared ui-drawer; only the panel is wider so
+   the parameter panels keep their tab layout. */
+.plugin-drawer .ui-drawer-panel { width: min(680px, 100%); }
 
 .plugin-panel {
   margin-top: 10px;
