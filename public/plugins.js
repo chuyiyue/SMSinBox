@@ -1,19 +1,20 @@
-// Plugin management page (/plugins.html). Lists what this build compiled,
-// shows each plugin's live status (compiled/enabled/visible/ready/draining),
-// and gives every compiled plugin its enable switch, its schema-driven config
-// form, and its parameter panel (GV 02 v4 / HeroSMS 03 v3 via
-// plugin-config-panels.js). An un-built plugin is read-only: "not included,
-// redeploy", no install button.
+// Plugin management page (/plugins.html). Lists what this build compiled and
+// shows each plugin as a summary card: name, phase badge (compiled/enabled),
+// and one or two key status lines. Clicking a card (or its edit entry) opens
+// the shared drawer (common.js ui-drawer) holding the full configuration —
+// enable switch, schema-driven config form, and the parameter panel
+// (GV / HeroSMS via plugin-config-panels.js). An un-built plugin opens
+// read-only. Closing the drawer repaints the cards so the summaries follow.
 //
 // All management traffic is GET /api/plugins plus the per-plugin
 // /api/plugins/:id routes; the endpoints enforce the admin/sensitive session
 // server-side. Disabling keeps history (PLUGIN_DISABLED 409 on the plugin's
 // own routes) and never deletes data.
-import { api, initShell, isUnauthorized, loadNav, showNotice, toast } from "./common.js";
+import { api, initShell, isUnauthorized, loadNav, openDrawer, showNotice, toast } from "./common.js";
 import { applyI18n, t } from "./i18n.js";
 import { registerView } from "./shell.js";
 import { attachPluginPanel } from "./plugin-config-panels.js";
-import { el } from "./plugin-panels-shared.js";
+import { call, el } from "./plugin-panels-shared.js";
 
 let pluginList;
 let pluginError;
@@ -66,7 +67,112 @@ function renderPluginCard(plugin) {
   head.append(title, badge);
   card.append(head);
 
-  if (!plugin.compiled) return card;
+  // Key status summary only — the full configuration lives in the drawer.
+  const summary = el("div", "plugin-card-summary");
+  card.append(summary);
+  void loadPluginSummary(plugin, summary);
+
+  const foot = el("div", "plugin-card-foot");
+  const edit = el("button", "secondary");
+  edit.type = "button";
+  const editKey = plugin.compiled ? "plugin.edit" : "common.view";
+  edit.setAttribute("data-i18n", editKey);
+  edit.textContent = t(editKey);
+  edit.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openPluginDrawer(plugin);
+  });
+  foot.append(edit);
+  if (plugin.menu && plugin.menu.href) {
+    const open = el("a", "secondary");
+    open.href = plugin.menu.href;
+    open.setAttribute("data-i18n", "plugin.open");
+    open.textContent = t("plugin.open");
+    foot.append(open);
+  }
+  card.append(foot);
+
+  card.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("button, a, input, select, textarea, summary, label")) return;
+    openPluginDrawer(plugin);
+  });
+  return card;
+}
+
+// ─── Card status summary ─────────────────────────────────────────────────────
+
+const SUMMARY_LOADERS = {
+  "google-voice": loadGvSummary,
+  "sms-activation": loadSaSummary,
+};
+
+async function loadPluginSummary(plugin, container) {
+  if (!plugin.compiled) return;
+  const loader = SUMMARY_LOADERS[plugin.id];
+  if (!loader) return;
+  container.replaceChildren(...(await loader()));
+}
+
+async function loadGvSummary() {
+  const [addresses, confirmations] = await Promise.all([
+    call("/api/plugins/google-voice/addresses"),
+    call("/api/plugins/google-voice/forward-confirmations"),
+  ]);
+  // A disabled plugin answers 409 on its own routes; the phase badge on the
+  // card already says 停用, so there is no summary line to add.
+  if (!addresses.ok) return [];
+  const list = Array.isArray(addresses.body.addresses) ? addresses.body.addresses : [];
+  const enabled = list.filter((address) => address.enabled).length;
+  const received = list.filter((address) => address.enabled && address.last_received_at).length;
+  const lines = [el("p", "subtle", t("plugin.summary.gvAddresses", { total: list.length, enabled, received }))];
+  if (confirmations.ok) {
+    const pending = Array.isArray(confirmations.body.confirmations) ? confirmations.body.confirmations.length : 0;
+    if (pending > 0) lines.push(el("p", "subtle", t("plugin.summary.gvPending", { count: pending })));
+  }
+  return lines;
+}
+
+async function loadSaSummary() {
+  const result = await call("/api/plugins/sms-activation/accounts");
+  if (!result.ok) return [];
+  const accounts = Array.isArray(result.body.accounts) ? result.body.accounts : [];
+  const enabled = accounts.filter((account) => account.enabled).length;
+  return [el("p", "subtle", t("plugin.summary.saAccounts", { total: accounts.length, enabled }))];
+}
+
+// ─── Plugin detail drawer ────────────────────────────────────────────────────
+
+function openPluginDrawer(plugin) {
+  const body = el("div", "stack");
+  const root = openDrawer({
+    title: t(plugin.name_key),
+    bodyHTML: body,
+    // Closing the drawer repaints the cards so their summaries follow
+    // whatever was changed inside.
+    onClose: () => void loadPlugins(),
+  });
+  root.classList.add("plugin-drawer");
+  root.dataset.pluginId = plugin.id;
+
+  root.addEventListener("change", (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || !input.matches("[data-plugin-enable]")) return;
+    const id = input.closest("[data-plugin-id]")?.getAttribute("data-plugin-id") || "";
+    void togglePluginEnable(id, input);
+  });
+  root.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches("[data-plugin-config]")) return;
+    event.preventDefault();
+    const id = form.getAttribute("data-plugin-config-id") || "";
+    void saveConfig(id, form);
+  });
+
+  if (!plugin.compiled) {
+    // Read-only: not part of this build, there is nothing to configure.
+    body.append(el("p", "callout warn", t("plugin.unbuiltReadOnly")));
+    return root;
+  }
 
   const actions = el("div", "plugin-actions");
   const enableLabel = el("label", "filter-field");
@@ -76,26 +182,19 @@ function renderPluginCard(plugin) {
   const enable = el("input");
   enable.type = "checkbox";
   enable.dataset.pluginEnable = "";
-  enable.checked = Boolean(status && status.enabled);
+  enable.checked = Boolean(plugin.status && plugin.status.enabled);
   enableLabel.append(enableText, enable);
   actions.append(enableLabel);
-  if (plugin.menu && plugin.menu.href) {
-    const open = el("a", "secondary");
-    open.href = plugin.menu.href;
-    open.setAttribute("data-i18n", "plugin.open");
-    open.textContent = t("plugin.open");
-    actions.append(open);
-  }
-  card.append(actions);
+  body.append(actions);
 
   // Generic, schema-driven config form (pollSeconds). Secret fields are never
   // rendered.
-  card.append(renderConfigSection(plugin));
+  body.append(renderConfigSection(plugin));
 
-  // Parameter panels (02 v4 §2 / 03 v3 §8): the full configuration surface
-  // lives on this page, under the plugin's own card.
-  attachPluginPanel(plugin, card);
-  return card;
+  // Parameter panels (GV / HeroSMS): the full configuration surface, now
+  // inside the drawer instead of under the card.
+  attachPluginPanel(plugin, body);
+  return root;
 }
 
 // ─── Generic schema config form ──────────────────────────────────────────────
@@ -235,19 +334,6 @@ async function start() {
   applyI18n(document);
   pluginList = document.querySelector("#plugin-list");
   pluginError = document.querySelector("#plugin-error");
-  pluginList?.addEventListener("change", (event) => {
-    const input = event.target;
-    if (!(input instanceof HTMLInputElement) || !input.matches("[data-plugin-enable]")) return;
-    const id = input.closest("[data-plugin-id]")?.getAttribute("data-plugin-id") || "";
-    void togglePluginEnable(id, input);
-  });
-  pluginList?.addEventListener("submit", (event) => {
-    const form = event.target;
-    if (!(form instanceof HTMLFormElement) || !form.matches("[data-plugin-config]")) return;
-    event.preventDefault();
-    const id = form.getAttribute("data-plugin-config-id") || "";
-    void saveConfig(id, form);
-  });
   await loadPlugins();
 }
 

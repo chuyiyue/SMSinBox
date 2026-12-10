@@ -41,7 +41,11 @@ describe("plugin config panels (plugins page)", () => {
   it("keeps plugins.js wired to the panel registry and users.js free of it", () => {
     const plugins = readFileSync("public/plugins.js", "utf8");
     expect(plugins).toContain('from "./plugin-config-panels.js"');
-    expect(plugins).toContain("attachPluginPanel(plugin, card)");
+    // Cards only summarize; the config form and the panel move into the
+    // shared drawer body (0.2.28), never back under the card.
+    expect(plugins).toContain("openDrawer({");
+    expect(plugins).toContain("attachPluginPanel(plugin, body)");
+    expect(plugins).not.toContain("attachPluginPanel(plugin, card)");
     const users = readFileSync("public/users.js", "utf8");
     expect(users).not.toContain('from "./plugin-config-panels.js"');
     expect(users).not.toContain("attachPluginPanel");

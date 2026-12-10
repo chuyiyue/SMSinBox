@@ -60,6 +60,11 @@ const ZH = {
   "plugin.phase.draining": "收尾中",
   "plugin.phase.ready": "已就绪",
   "plugin.phase.unbuilt": "未构建",
+  "plugin.edit": "编辑",
+  "plugin.unbuiltReadOnly": "该插件未包含在本次构建中，仅可查看，重新部署包含它的构建后才可配置",
+  "plugin.summary.gvAddresses": "收件邮箱 {total} 个 · 启用 {enabled} 个 · 已收信 {received} 个",
+  "plugin.summary.gvPending": "待确认转发 {count} 条",
+  "plugin.summary.saAccounts": "账号 {total} 个 · 启用 {enabled} 个",
 
   "shell.openNav": "打开导航",
   "shell.refresh": "刷新",
@@ -1164,6 +1169,11 @@ const EN = {
   "plugin.phase.draining": "Draining",
   "plugin.phase.ready": "Ready",
   "plugin.phase.unbuilt": "Not built",
+  "plugin.edit": "Edit",
+  "plugin.unbuiltReadOnly": "This plugin is not part of the current build and is read-only; redeploy a build that includes it to configure",
+  "plugin.summary.gvAddresses": "Inbox addresses: {total} · enabled: {enabled} · with received mail: {received}",
+  "plugin.summary.gvPending": "{count} pending forward confirmations",
+  "plugin.summary.saAccounts": "Accounts: {total} · enabled: {enabled}",
 
   "shell.openNav": "Open navigation",
   "shell.refresh": "Refresh",
