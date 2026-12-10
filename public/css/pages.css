@@ -1410,6 +1410,21 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
 .plugin-mono { font-family: var(--font-mono); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .plugin-mini { padding: 2px 8px; font-size: var(--fs-xs); }
 
+/* Forward confirmations (v5 §3): pinned to the top of the GV addresses tab,
+   one standout card per pending confirmation — code large, link a real
+   clickable button. Never folded away. */
+.gv-confirmations { margin: 0 0 12px; }
+.gv-confirm-card {
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+}
+.gv-confirm-code-line { display: flex; align-items: baseline; gap: 6px; margin: 4px 0; }
+.gv-confirm-code { font-size: var(--fs-lg); font-weight: 600; letter-spacing: 0.12em; }
+.gv-confirm-link-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.gv-confirm-raw { color: var(--text-2); font-size: var(--fs-xs); margin-top: 6px; }
+
 .plugin-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .plugin-toolbar { margin: 6px 0 12px; }
 .plugin-form {

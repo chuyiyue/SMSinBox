@@ -32,9 +32,9 @@ import { resolveIncomingAddress, touchAddressReceived } from "./address-book";
 import { headerBlockOf, verifySource } from "./auth";
 import { bumpDiagnostic } from "./diagnostics";
 import { deliveryKeyDigest, recordDeliveryKey } from "./delivery";
-import { isGoogleConfirmationLink, plainConfirmationPayload, recordConfirmation } from "./confirmations";
+import { extractConfirmationLink, plainConfirmationPayload, recordConfirmation } from "./confirmations";
 import { matchSmsKeywords, readFilterSettings } from "./keywords";
-import { parseMime, primaryTextPart, type MimePart } from "./mime";
+import { decodedPartText, parseMime, primaryTextPart, type MimePart } from "./mime";
 import { classify } from "./parser";
 import { storeQuarantined, type SourceState } from "./quarantine";
 import type { SmsInput } from "../../types";
@@ -198,7 +198,10 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
   //    it is never stored as a message and never reaches notifications or AI.
   const classification = classify({ sender, subject, text: body.text, headers: topHeaders });
   if (classification.kind === "gmail_confirmation") {
-    await handleGmailConfirmation(ctx, address.id, body.text, sourceState === "trusted", now);
+    // The clickable confirmation link lives in the HTML part of the mail
+    // (the plain-text part usually carries only the code), so both are
+    // scanned; only isGoogleConfirmationLink-validated links are stored.
+    await handleGmailConfirmation(ctx, address.id, body.text, htmlPartText(parts), sourceState === "trusted", now);
     await bumpDiagnostic(env.DB, address.id, "gmail_confirmation", now);
     await recordIngestEvent(ctx, {
       addressId: address.id, state: "stored", reason: "gmail_confirmation",
@@ -382,20 +385,39 @@ function scopedTransportId(messageId: string | null | undefined): string | undef
   return value;
 }
 
+/**
+ * The first decoded text/html part, when the mail carries one. The Gmail
+ * forward confirmation keeps its clickable link only in this part; a decode
+ * failure must not lose the confirmation, so it degrades to null (the
+ * plain-text body is still scanned).
+ */
+function htmlPartText(parts: MimePart[]): string | null {
+  for (const part of parts) {
+    const type = part.contentType.split(";")[0].trim().toLowerCase();
+    if (type !== "text/html") continue;
+    try {
+      return decodedPartText(part);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 async function handleGmailConfirmation(
   ctx: PluginContext,
   addressId: string,
   text: string,
+  html: string | null,
   trusted: boolean,
   now: number,
 ): Promise<void> {
-  // Extract a short code and/or a strictly-validated confirmation link. Both
-  // are shown to the admin only; the Worker never opens the link, never
-  // renders HTML, never loads remote images, and never logs either value.
+  // Extract a short code and/or a strictly-validated confirmation link from
+  // the plain-text body and the HTML part. Both are shown to the admin only;
+  // the Worker never opens the link, never renders HTML, never loads remote
+  // images, and never logs either value.
   const code = /\b(\d{6,9})\b/.exec(text)?.[1] ?? null;
-  const safeLink = [...text.matchAll(/https:\/\/[^\s"'<>]+/gi)]
-    .map((match) => match[0])
-    .find((link) => isGoogleConfirmationLink(link)) ?? null;
+  const safeLink = extractConfirmationLink(text, html);
   const payload = JSON.stringify({ code, link: safeLink });
   // With CONTENT_KEY the payload is sealed as before; without it (plaintext
   // deployments) sealSecret returns null and the payload is stored behind the

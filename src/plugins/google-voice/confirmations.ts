@@ -127,6 +127,55 @@ export async function pruneConfirmations(db: D1Database, now: number): Promise<v
 }
 
 /**
+ * Decode the HTML entities that can appear inside an href URL (&amp; and the
+ * numeric forms). Unknown entities are left untouched, so a link that cannot
+ * be decoded cleanly simply fails validation instead of being mangled.
+ */
+export function decodeHtmlEntities(value: string): string {
+  return value.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (entity, body: string) => {
+    if (body.startsWith("#")) {
+      const code = body[1] === "x" || body[1] === "X" ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10);
+      if (!Number.isSafeInteger(code) || code <= 0 || code > 0x10ffff) return entity;
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return entity;
+      }
+    }
+    switch (body.toLowerCase()) {
+      case "amp": return "&";
+      case "lt": return "<";
+      case "gt": return ">";
+      case "quot": return '"';
+      case "apos": return "'";
+      case "nbsp": return " ";
+      default: return entity;
+    }
+  });
+}
+
+const URL_CANDIDATE = /https:\/\/[^\s"'<>]+/gi;
+
+/**
+ * Extract the confirmation link from the plain-text body and, when present,
+ * the raw HTML part (the Gmail confirmation mail carries the clickable link
+ * only in its <a href>). Candidates from HTML are entity-decoded first; every
+ * candidate must still pass isGoogleConfirmationLink, so only Gmail's own
+ * mail settings surface is ever surfaced. Returns null when no candidate
+ * validates — the code alone is still stored in that case.
+ */
+export function extractConfirmationLink(text: string, html: string | null): string | null {
+  const fromText = [...text.matchAll(URL_CANDIDATE)]
+    .map((match) => match[0])
+    .find((link) => isGoogleConfirmationLink(link));
+  if (fromText) return fromText;
+  if (!html) return null;
+  return [...html.matchAll(URL_CANDIDATE)]
+    .map((match) => decodeHtmlEntities(match[0]))
+    .find((link) => isGoogleConfirmationLink(link)) ?? null;
+}
+
+/**
  * A verified-looking HTTPS confirmation hint (never fetched). The target may
  * sit in the path (mail-forward, settings) or in the fragment
  * (#settings/fwdandpop, the shape current Gmail links use); the host must

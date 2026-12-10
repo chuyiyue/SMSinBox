@@ -37,6 +37,37 @@ function confirmationMail(): Uint8Array {
   return new TextEncoder().encode(`${headers.join("\r\n")}\r\n\r\n${ZH_CONFIRMATION_BODY}`);
 }
 
+// The 2026-12-10 production shape: a multipart/alternative confirmation
+// whose plain-text part carries only the code and whose text/html part carries
+// the clickable link (with &amp; entities, possibly quoted-printable encoded).
+function multipartConfirmationMail(input: { html: string; htmlTransfer?: string; plain?: string }): Uint8Array {
+  const boundary = "=_smsinbox-test-boundary";
+  const plain = input.plain ?? "Hello,\r\n\r\nYour confirmation code is 458297.\r\n";
+  const htmlTransfer = input.htmlTransfer ?? "";
+  const htmlHeaders = ["Content-Type: text/html; charset=utf-8", ...(htmlTransfer ? [`Content-Transfer-Encoding: ${htmlTransfer}`] : [])];
+  const headers = [
+    "From: Gmail <mail-noreply@google.com>",
+    `To: ${ADDRESS}`,
+    "Subject: Gmail Forwarding Confirmation - Receive Mail from me",
+    `Message-ID: <${crypto.randomUUID()}@mail.example>`,
+    AUTH_OK,
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+  ];
+  const body = [
+    `--${boundary}`,
+    "Content-Type: text/plain; charset=utf-8",
+    "",
+    plain,
+    `--${boundary}`,
+    ...htmlHeaders,
+    "",
+    input.html,
+    `--${boundary}--`,
+    "",
+  ].join("\r\n");
+  return new TextEncoder().encode(`${headers.join("\r\n")}\r\n\r\n${body}`);
+}
+
 function emailEvent(raw: Uint8Array): EmailEvent {
   return {
     to: ADDRESS,
@@ -160,5 +191,67 @@ describe("Gmail forward confirmation storage", () => {
     expect(views).toHaveLength(1);
     expect(views[0].code).toBe("458297");
     expect(views[0].link).toBe("https://mail.google.com/mail/u/0/#settings/fwdandpop");
+  });
+});
+
+describe("Gmail forward confirmation with the link only in the HTML part", () => {
+  it("stores the link extracted from text/html (entities decoded) alongside the code", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(undefined);
+    const raw = multipartConfirmationMail({
+      html: '<html><body><p>Click <a href="https://mail.google.com/mail/u/0/mail-forward?verify=abc123&amp;token=xyz#settings/fwdandpop">Confirm forwarding</a></p></body></html>',
+    });
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBe("458297");
+    expect(views[0].link).toBe("https://mail.google.com/mail/u/0/mail-forward?verify=abc123&token=xyz#settings/fwdandpop");
+  });
+
+  it("extracts the link from a quoted-printable HTML part with soft line breaks", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(undefined);
+    const html = '<a href="https://mail.google.com/mail/u/2/mail-for=\r\nward?verify=3Dabc&amp;tok=3Dx#settings/fwdandpop">confirm</a>';
+    const raw = multipartConfirmationMail({ html, htmlTransfer: "quoted-printable" });
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBe("458297");
+    expect(views[0].link).toBe("https://mail.google.com/mail/u/2/mail-forward?verify=abc&tok=x#settings/fwdandpop");
+  });
+
+  it("keeps the plain-text link behavior unchanged when both parts carry a link", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(undefined);
+    const raw = multipartConfirmationMail({
+      plain: "Hello,\r\n\r\nYour confirmation code is 458297. Link: https://mail.google.com/mail/u/0/#settings/fwdandpop\r\n",
+      html: '<a href="https://mail.google.com/mail/u/0/mail-forward?verify=other">other</a>',
+    });
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBe("458297");
+    expect(views[0].link).toBe("https://mail.google.com/mail/u/0/#settings/fwdandpop");
+  });
+
+  it("still stores the code when no HTML link passes validation (non-Google link rejected)", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(undefined);
+    const raw = multipartConfirmationMail({
+      html: '<a href="https://evil.example/mail/u/0/#settings/fwdandpop">confirm</a> <a href="https://mail.google.com/mail/u/0/#inbox">inbox</a>',
+    });
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBe("458297");
+    expect(views[0].link).toBeNull();
   });
 });
