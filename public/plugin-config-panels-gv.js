@@ -278,11 +278,66 @@ function gvGuideCard(domains) {
   return card;
 }
 
+// The stored confirmation mail itself (0.2.29), admin-only. The plain-text
+// body shows with clickable URLs; the HTML part is shown as SOURCE text only
+// and never rendered (no script, no remote image can ever load), with the
+// URLs found inside it listed as plain clickable anchors so the admin can
+// open a confirmation link the server-side extraction missed.
+const MAIL_URL_RE = /https?:\/\/[^\s"'<>]+/g;
+
+function gvMailAnchor(href) {
+  const anchor = el("a", null, href);
+  anchor.href = href;
+  anchor.target = "_blank";
+  anchor.rel = "noopener noreferrer nofollow";
+  return anchor;
+}
+
+function gvLinkifiedText(text) {
+  const pre = el("pre", "plugin-mono gv-confirm-mail");
+  let last = 0;
+  for (const match of text.matchAll(MAIL_URL_RE)) {
+    if (match.index > last) pre.append(text.slice(last, match.index));
+    pre.append(gvMailAnchor(match[0]));
+    last = match.index + match[0].length;
+  }
+  pre.append(text.slice(last));
+  return pre;
+}
+
+function gvConfirmMailFold(item) {
+  const mail = fold("gv.guide.confirmationMail", "gv-confirm-mail-fold");
+  const body = el("div", "stack");
+  if (item.text) {
+    body.append(el("p", "subtle", t("gv.guide.confirmationMailPlain")));
+    body.append(gvLinkifiedText(item.text));
+  }
+  if (item.html) {
+    body.append(el("p", "subtle", t("gv.guide.confirmationMailHtml")));
+    const source = el("pre", "plugin-mono gv-confirm-mail");
+    source.textContent = item.html;
+    body.append(source);
+    const links = [...new Set(
+      [...item.html.matchAll(MAIL_URL_RE)].map((match) => match[0].replace(/&amp;/gi, "&")),
+    )];
+    if (links.length > 0) {
+      body.append(el("p", "subtle", t("gv.guide.confirmationMailLinks")));
+      for (const href of links) {
+        const anchor = gvMailAnchor(href);
+        anchor.className = "plugin-mono gv-confirm-mail-link";
+        body.append(anchor);
+      }
+    }
+  }
+  mail.append(body);
+  return mail;
+}
+
 /**
  * The forward-confirmation entry (v5 §3): pinned to the top of the addresses
  * tab, never folded away — the code and the clickable confirmation link must
- * be visible at a glance. Read-only info; the admin acts in Gmail. Stays
- * hidden while there is no pending confirmation.
+ * be visible at a glance, and the full stored mail sits one fold below. The
+ * admin acts in Gmail. Stays hidden while there is no pending confirmation.
  */
 function gvConfirmationsBlock() {
   const block = el("div", "stack gv-confirmations");
@@ -332,6 +387,7 @@ function gvConfirmationsBlock() {
         card.append(linkRow);
         card.append(el("div", "plugin-mono gv-confirm-raw", item.link));
       }
+      if (item.text || item.html) card.append(gvConfirmMailFold(item));
       list.append(card);
     }
   })();

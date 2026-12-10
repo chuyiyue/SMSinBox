@@ -195,7 +195,9 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
 
   // 4) Gmail forward confirmation (v5 §3, any language): diverted before any
   //    SMS logic. It always reaches the admin regardless of filter settings;
-  //    it is never stored as a message and never reaches notifications or AI.
+  //    since 0.2.29 the mail content (text + HTML) is stored with the
+  //    confirmation record — never as an SMS message, never to notifications
+  //    or AI.
   const classification = classify({ sender, subject, text: body.text, headers: topHeaders });
   if (classification.kind === "gmail_confirmation") {
     // The clickable confirmation link lives in the HTML part of the mail
@@ -413,12 +415,15 @@ async function handleGmailConfirmation(
   now: number,
 ): Promise<void> {
   // Extract a short code and/or a strictly-validated confirmation link from
-  // the plain-text body and the HTML part. Both are shown to the admin only;
-  // the Worker never opens the link, never renders HTML, never loads remote
-  // images, and never logs either value.
+  // the plain-text body and the HTML part. The mail content itself is stored
+  // too (0.2.29): a missed extraction must never lose the mail, so the admin
+  // can always read the full text and the HTML part in the panel and find the
+  // link by hand. All of it is shown to the admin only; the Worker never
+  // opens the link, never renders HTML, never loads remote images, and never
+  // logs either value.
   const code = extractConfirmationCode(text);
   const safeLink = extractConfirmationLink(text, html);
-  const payload = JSON.stringify({ code, link: safeLink });
+  const payload = JSON.stringify({ code, link: safeLink, text, html });
   // With CONTENT_KEY the payload is sealed as before; without it (plaintext
   // deployments) sealSecret returns null and the payload is stored behind the
   // plain marker so the admin read path can still reveal it. Either way the

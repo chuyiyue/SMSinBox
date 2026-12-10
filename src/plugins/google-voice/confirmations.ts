@@ -1,11 +1,15 @@
 // Short-lived Gmail forward confirmations (v5 §3). Gmail itself demands a
 // one-time confirmation before it will forward to a new address; when that
-// confirmation mail arrives, only the identified confirmation info (a code
-// and/or a strictly validated Google link) is stored — sealed with
-// CONTENT_KEY, admin-only, ~24 h retention. It never enters the SMS inbox,
-// never triggers notifications or AI, is never fetched, and no HTML is ever
-// rendered. A link is only surfaced when it provably points at Gmail's own
-// forward-settings surface; an unknown origin shows the code only.
+// confirmation mail arrives, the identified confirmation info (a code and/or
+// a strictly validated Google link) AND the mail content itself (plain-text
+// body + HTML part, 0.2.29) are stored — sealed with CONTENT_KEY, admin-only,
+// ~24 h retention. Storing the mail is the point of receiving it: if the
+// extraction ever misses the link, the admin can still read the full mail in
+// the panel and click the link by hand. It never enters the SMS inbox, never
+// triggers notifications or AI, is never fetched, and no HTML is ever
+// rendered server-side. A surfaced link is still only one that provably
+// points at Gmail's own forward-settings surface; an unknown origin shows
+// the code only.
 import { errorText, logError } from "../../log";
 
 export interface ConfirmationRow {
@@ -25,6 +29,9 @@ export interface ConfirmationView {
   created_at: number;
   code: string | null;
   link: string | null;
+  /** The stored mail content (0.2.29); null on records written before it. */
+  text: string | null;
+  html: string | null;
 }
 
 export const CONFIRMATION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -89,12 +96,16 @@ export async function listConfirmations(
   for (const row of rows.results) {
     let code: string | null = null;
     let link: string | null = null;
+    let text: string | null = null;
+    let html: string | null = null;
     const opened = await openConfirmationPayload(row.encrypted_payload, open);
     if (opened) {
       try {
-        const payload = JSON.parse(opened) as { code?: unknown; link?: unknown };
+        const payload = JSON.parse(opened) as { code?: unknown; link?: unknown; text?: unknown; html?: unknown };
         code = typeof payload.code === "string" ? payload.code : null;
         link = typeof payload.link === "string" ? payload.link : null;
+        text = typeof payload.text === "string" ? payload.text : null;
+        html = typeof payload.html === "string" ? payload.html : null;
       } catch {
         // A damaged payload shows as an unreadable entry, never as an error.
       }
@@ -107,6 +118,8 @@ export async function listConfirmations(
       created_at: row.created_at,
       code,
       link,
+      text,
+      html,
     });
   }
   return views;
