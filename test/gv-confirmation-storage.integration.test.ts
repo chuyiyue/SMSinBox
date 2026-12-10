@@ -10,7 +10,14 @@ import { ENCRYPTED_PREFIX } from "../src/crypto";
 import { buildPluginContext } from "../src/plugins/core/context";
 import type { EmailEvent, PluginContext, PluginStatus } from "../src/plugins/core/types";
 import { handleEmail } from "../src/plugins/google-voice/email";
-import { listConfirmations, PLAIN_CONFIRMATION_PREFIX } from "../src/plugins/google-voice/confirmations";
+import {
+  CONFIRMATION_TTL_MS,
+  listConfirmations,
+  plainConfirmationPayload,
+  PLAIN_CONFIRMATION_PREFIX,
+  pruneConfirmations,
+  recordConfirmation,
+} from "../src/plugins/google-voice/confirmations";
 
 const CONTENT_KEY = bytesToBase64Url(new Uint8Array(32).fill(7));
 const DOMAIN = "gv.example.test";
@@ -340,5 +347,92 @@ describe("Gmail forward confirmation with the real vf- link format", () => {
     expect(views).toHaveLength(1);
     expect(views[0].code).toBe("458297");
     expect(views[0].link).toBeNull();
+  });
+});
+
+// 0.2.29 (Roye): the confirmation mail itself must be persisted with the
+// record — extracting code/link alone loses the mail, and once the link is
+// missed it is gone forever. The stored mail (plain-text body + HTML part)
+// rides in the same sealed/plain payload, the same 24 h TTL and the same
+// prune as the confirmation record, and never enters the SMS inbox.
+describe("Gmail forward confirmation stores the full mail (0.2.29)", () => {
+  // The real-format body Roye reported: no code, the forwarding address and
+  // the vf- link (here only in the HTML part, so the stored mail is the only
+  // place the link survives if extraction regresses).
+  const VF_PLAIN = "Gmail 转发确认\r\n\r\nsmsinbox@1791147.xyz 希望转发邮件到此地址。\r\n";
+  // The MIME decoder keeps the CRLF that precedes the next boundary, so the
+  // stored plain-text part is the sample plus one trailing CRLF.
+  const VF_PLAIN_DECODED = `${VF_PLAIN}\r\n`;
+  const VF_HTML = '<html><body><p>确认转发到 smsinbox@1791147.xyz</p><p><a href="https://mail-settings.google.com/mail/vf-ABCdef123456ghiJ&amp;lang=zh">确认转发</a></p></body></html>';
+  const VF_HTML_DECODED = `${VF_HTML}\r\n`;
+
+  it("stores the plain-text body and the HTML part alongside code/link (plaintext deployment)", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(undefined);
+    const raw = multipartConfirmationMail({ plain: VF_PLAIN, html: VF_HTML });
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    // The panel read path (the same call GET /forward-confirmations makes)
+    // returns the stored mail, not just the extraction result.
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBeNull();
+    expect(views[0].link).toBe("https://mail-settings.google.com/mail/vf-ABCdef123456ghiJ&lang=zh");
+    expect(views[0].text).toBe(VF_PLAIN_DECODED);
+    expect(views[0].html).toBe(VF_HTML_DECODED);
+  });
+
+  it("stores the full mail sealed when CONTENT_KEY is configured", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(CONTENT_KEY);
+    const raw = multipartConfirmationMail({ plain: VF_PLAIN, html: VF_HTML });
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    const row = await db
+      .prepare("SELECT encrypted_payload FROM gv_verifications WHERE address_id = ?")
+      .bind(ADDRESS_ID)
+      .first<{ encrypted_payload: string }>();
+    expect(row!.encrypted_payload.startsWith(ENCRYPTED_PREFIX)).toBe(true);
+
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].text).toBe(VF_PLAIN_DECODED);
+    expect(views[0].html).toBe(VF_HTML_DECODED);
+    expect(views[0].code).toBeNull();
+    expect(views[0].link).toBe("https://mail-settings.google.com/mail/vf-ABCdef123456ghiJ&lang=zh");
+  });
+
+  it("keeps reading pre-0.2.29 records that carry no stored mail", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const now = Date.now();
+    await recordConfirmation(db, {
+      addressId: ADDRESS_ID,
+      encrypted: plainConfirmationPayload(JSON.stringify({ code: "458297", link: null })),
+      trusted: true,
+    }, now);
+
+    const views = await listConfirmations(db, () => Promise.resolve(null), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBe("458297");
+    expect(views[0].link).toBeNull();
+    expect(views[0].text).toBeNull();
+    expect(views[0].html).toBeNull();
+  });
+
+  it("prunes the stored mail together with the expired confirmation", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(undefined);
+    const raw = multipartConfirmationMail({ plain: VF_PLAIN, html: VF_HTML });
+    await handleEmail(emailEvent(raw), plugin);
+
+    let total = await db.prepare("SELECT COUNT(*) AS total FROM gv_verifications").first<{ total: number }>();
+    expect(total!.total).toBe(1);
+
+    // One hour past the 24 h TTL: the prune takes the record and the mail.
+    await pruneConfirmations(db, Date.now() + CONFIRMATION_TTL_MS + 2 * 60 * 60 * 1000);
+    total = await db.prepare("SELECT COUNT(*) AS total FROM gv_verifications").first<{ total: number }>();
+    expect(total!.total).toBe(0);
   });
 });

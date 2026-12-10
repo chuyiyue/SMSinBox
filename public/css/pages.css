@@ -1412,7 +1412,8 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
 
 /* Forward confirmations (v5 §3): pinned to the top of the GV addresses tab,
    one standout card per pending confirmation — code large, link a real
-   clickable button. Never folded away. */
+   clickable button. Never folded away. The stored mail content (0.2.29) sits
+   in a default-collapsed fold inside the card, shown as text only. */
 .gv-confirmations { margin: 0 0 12px; }
 .gv-confirm-card {
   padding: 12px 14px;
@@ -1424,6 +1425,16 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
 .gv-confirm-code { font-size: var(--fs-lg); font-weight: 600; letter-spacing: 0.12em; }
 .gv-confirm-link-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .gv-confirm-raw { color: var(--text-2); font-size: var(--fs-xs); margin-top: 6px; }
+.gv-confirm-mail-fold { margin-top: 8px; }
+.gv-confirm-mail {
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 320px;
+  overflow-y: auto;
+  margin: 4px 0 0;
+  font-size: var(--fs-xs);
+}
+.gv-confirm-mail-link { display: block; word-break: break-all; font-size: var(--fs-xs); }
 
 .plugin-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .plugin-toolbar { margin: 6px 0 12px; }

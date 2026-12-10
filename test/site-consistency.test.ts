@@ -118,13 +118,14 @@ describe("google voice settings panel shape", () => {
     }
   });
 
-  it("folds the six rare surfaces and keeps the long explanations behind the icon", () => {
-    // Default-collapsed folds: domains, connect guide, expansions, rule
-    // preview, filtered view, diagnostics.
+  it("folds the seven rare surfaces and keeps the long explanations behind the icon", () => {
+    // Default-collapsed folds: the stored confirmation mail, domains,
+    // connect guide, expansions, rule preview, filtered view, diagnostics.
     const folds = [...gv.matchAll(/fold\("([a-zA-Z.]+)"/g)].map((match) => match[1]).sort();
     expect(folds).toEqual([
       "gv.diagnostics.title",
       "gv.domains.title",
+      "gv.guide.confirmationMail",
       "gv.guide.title",
       "gv.settings.expansions",
       "gv.settings.filteredTitle",
