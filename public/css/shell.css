@@ -89,17 +89,6 @@
 
 .sidebar-nav a.active .icon { color: var(--sidebar-active-ink); }
 
-/* Section header inside the nav (e.g. 功能), rendered by sidebar-boot.js
-   above the first module of a registry `section` group. */
-.sidebar-section {
-  margin-top: 8px;
-  padding: 4px 12px;
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--sidebar-text-muted);
-}
-
-.sidebar-section:first-child { margin-top: 0; }
 
 /* Collapse control injected by sidebar-boot.js. */
 .sidebar-collapse {
@@ -157,7 +146,6 @@
   padding-right: 0;
 }
 :root[data-sidebar="collapsed"] .sidebar-devices { display: none; }
-:root[data-sidebar="collapsed"] .sidebar-section { display: none; }
 
 .sidebar-devices {
   margin-top: auto;

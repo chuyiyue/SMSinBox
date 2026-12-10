@@ -71,24 +71,8 @@
     if (!nav) return;
     var active = canonicalPath(location.pathname);
     nav.replaceChildren();
-    var section = "";
     for (var index = 0; index < NAV_ITEMS.length; index += 1) {
       var item = NAV_ITEMS[index];
-      // A module with a `section` starts a labelled group; the header key is
-      // "nav.section.<section>" in both the boot tables and public/i18n.js.
-      if (item.section) {
-        if (item.section !== section) {
-          section = item.section;
-          var header = document.createElement("div");
-          header.className = "sidebar-section";
-          var sectionKey = "nav.section." + section;
-          header.setAttribute("data-i18n", sectionKey);
-          header.textContent = bootT(sectionKey);
-          nav.append(header);
-        }
-      } else {
-        section = "";
-      }
       var link = document.createElement("a");
       link.href = item.href;
       link.setAttribute("data-nav-key", item.key);
@@ -366,7 +350,6 @@
     "nav.notify": "推送渠道",
     "nav.api-mcp": "API 与 MCP",
     "nav.plugins": "插件",
-    "nav.section.features": "功能",
     "nav.users": "系统管理",
     "nav.collapse": "收起侧栏",
     "nav.expand": "展开侧栏",
@@ -391,7 +374,6 @@
     "nav.notify": "Notifications",
     "nav.api-mcp": "API & MCP",
     "nav.plugins": "Plugins",
-    "nav.section.features": "Features",
     "nav.users": "Settings",
     "nav.collapse": "Collapse sidebar",
     "nav.expand": "Expand sidebar",
