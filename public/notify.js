@@ -788,15 +788,15 @@ function renderChannel(channel) {
   badge.append(icon(meta?.icon || ""));
   const title = document.createElement("span");
   title.className = "channel-title";
-  // The owner's remark is the channel's display name and leads as a
-  // badge; the kind label drops to the small subtitle line (Roye).
+  // The owner's remark is the channel's display name and leads as the
+  // big title; the kind label rides under it as a pill badge (Roye).
   const nameNode = document.createElement("span");
-  nameNode.className = "channel-name badge";
+  nameNode.className = "channel-name";
   nameNode.textContent = channel.note || kindName;
-  const hintText = document.createElement("span");
-  hintText.className = "channel-hint";
-  hintText.textContent = kindName;
-  title.append(nameNode, hintText);
+  const kindBadge = document.createElement("span");
+  kindBadge.className = "channel-kind badge";
+  kindBadge.textContent = kindName;
+  title.append(nameNode, kindBadge);
   head.append(badge, title, enabledDot(channel.enabled));
 
   // The card shows only who receives the pushes (Roye); keys, tokens
