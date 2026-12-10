@@ -1,36 +1,29 @@
-# 插件页压平报告（0.2.10）
+# REPORT-PLUGIN-CARDS (0.2.29)
 
-## §1 嵌套表（改前实查，main f7ee737）
+- 分支 `refactor/plugin-cards-drawer`（基于最新 origin/main 919df0e），PR：https://github.com/chuyiyue/SMSinBox/pull/142
+- 提交：`d03990c` refactor: plugin cards show summary only, full config moves into the shared drawer
+- 版本号：0.2.28 已被并行分支 fix/gv-confirm-link-vf（PR #140）在 main 上占用，本分支顺延为 0.2.29（仅 package.json；src/version.ts 跟随 package.json 读取，无需改动）
 
-`/plugins` 页上同时出现的带边框/背景卡片容器（改前，桌面端共 3 层）：
+## 改动
 
-| 层 | 容器 | class | 来源 |
-|---|---|---|---|
-| 1 | 外层分节「已构建插件」 | `section.settings-section.panel.stack`（`.panel`：背景 + 边框 + 阴影） | `public/plugins.html:38` |
-| 2 | 每个插件条目 | `article.record.plugin-card`（`.record`：背景 + 边框 + 阴影） | `public/plugins.js:60` |
-| 3 | GV 账户/域名/诊断记录、临时短信账户/订单记录 | `div.record.plugin-record`（`.record`：背景 + 边框 + 阴影） | `public/plugin-config-panels-gv.js`（3 处）、`public/plugin-config-panels-sms.js`（2 处） |
+- `public/plugins.js`：插件卡片只保留摘要——插件名、阶段徽标（启用/停用/未构建等）、一两行状态摘要（GV：收件邮箱数量/启用/已收信、待确认转发条数；SMS：账号数量/启用数量）和编辑入口。点卡片或编辑按钮用 `common.js` 的共享 `openDrawer` 打开抽屉（标题为插件名，带关闭），抽屉 body 原样放入原来内联在卡片下的启用开关、`renderConfigSection` 配置表单和 `attachPluginPanel` 参数面板（GV/SMS 各自不变）。关闭抽屉时重新加载卡片列表，摘要随之更新。未编译插件的抽屉只读（只显示说明，无任何输入控件）
+- `public/i18n.js`：新增中英键 `plugin.edit`、`plugin.unbuiltReadOnly`、`plugin.summary.gvAddresses` / `gvPending` / `saAccounts`
+- `public/css/pages.css`：卡片可点（cursor/hover）、摘要行与底部入口样式；抽屉复用共享 `ui-drawer`，仅加 `.plugin-drawer` 把面板加宽到 `min(680px, 100%)`
+- `test/site-consistency.test.ts`：原断言 `attachPluginPanel(plugin, card)` 按新结构更新为抽屉内 `attachPluginPanel(plugin, body)`，并钉住 `openDrawer({`、不再允许面板挂回卡片下
 
-无边框/无背景的中间容器（不算层）：`.plugin-grid`、`.plugin-card-head`、`.plugin-meta`、`.plugin-config`、`.plugin-panel`（仅虚线分隔线）、`.tab-panel`、`.tabs`、`.plugin-summary`、`.plugin-actions`、`.plugin-toolbar`、`.plugin-form`、`.plugin-kv`、`.plugin-aliases`、`.plugin-check-row`。
+## 验证
 
-另有带边框小盒 `.plugin-probe-box`：GV 六步向导弹窗内 6 处（弹窗组件，不动）；临时短信「目录」页签报价框 1 处（`public/plugin-config-panels-sms.js:307`）——不在任何带边框容器内，是孤立小盒，本轮一并压平为分隔线分组。移动端（≤639px）全局规则给 `.settings-section` 加边框（`public/css/pages.css:848`），属全局样式，未改；压平后移动端该分节是页面上唯一的卡片层，内部全扁平。
+- `npx tsc --noEmit` 干净
+- `npm test -- --maxWorkers 1` 全量：42 文件 703 测试全部通过（rebase 到 919df0e 后重跑）
+- 本地 `wrangler dev --local` + headless Chromium（CDP）实测，两轮共 30 项断言全过：
+  - 卡片内无配置表单/参数面板/启用开关，只有摘要行；GV 卡片显示「收件邮箱 0 个 · 启用 0 个 · 已收信 0 个」，停用中的 SMS 卡片徽标为「停用」
+  - 点卡片打开共享抽屉（`ui-drawer-overlay/panel/head/body` + `body.drawer-open`），标题为插件名；抽屉内启用开关、配置表单（pollSeconds 改 45 保存成功）、SMS 三个 tab 面板齐全
+  - 抽屉内切换启用后卡片徽标变为「已就绪」；关闭抽屉后卡片摘要刷新为「账号 0 个 · 启用 0 个」；Esc 与关闭按钮均可关闭抽屉
+  - 临时构建去掉 sms-activation 后实测：未构建卡片徽标「未构建」、入口为「查看」，抽屉只读（无输入控件，显示未包含在本次构建的说明）
 
-其他页面同款检查（只列不改）：
+## 边界
 
-- `public/api-mcp.html` + `api-mcp.js`：4 个 `.panel` 页签容器里各套 `.record` 卡片（permission-card / tool-card / endpoint-detail 等）——「panel 套 record」两层嵌套，与插件页同款思路，等 Roye 定。
-- `public/google-voice.html`、`public/sms-activation.html`：两个平级 `.settings-section.panel` 分节，内部无嵌套卡片，不属同款问题。
-- `public/users.html`（设置页）：4 个 `.settings-section.panel` 分节，`users.js` 未在分节内渲染 `.record` 卡片，无同款嵌套。
+- 只改呈现：启用/停用、配置保存、校验、GV/SMS 面板逻辑与接口、后端/API/D1/认证均未改动；未动 `EMAIL_MAX_RAW_BYTES`
+- 未合 main、未部署，只开 PR
 
-## §2 改动
-
-- `public/plugins.html`：外层分节去掉 `.panel` → `settings-section stack`，变普通分节（桌面端无边框背景）。
-- `public/plugins.js`：插件条目 `article.record.plugin-card` → `article.plugin-card`（去掉 `.record` 卡片皮），结构与事件委托（`data-plugin-id`）不变。
-- `public/plugin-config-panels-gv.js`：账户/域名/诊断 3 处 `record plugin-record` → `plugin-record` 扁平行。
-- `public/plugin-config-panels-sms.js`：账户/订单 2 处 `record plugin-record` → `plugin-record`；报价框 `plugin-probe-box` → `plugin-inline-form`（分隔线分组）。
-- `public/css/pages.css`：插件样式块内新增分隔线规则（`.plugin-grid` 列间距、`.plugin-card + .plugin-card` 与 `.plugin-record + .plugin-record` 用 `--border` 分隔线 + `--space-*` 间距）；`.plugin-record` 改为扁平行 padding；更新该块开头描述性注释使其与现状一致。未改任何全局规则（`.panel`、`.record`、`.settings-section` 原样）。
-- 功能、文案、i18n 键、API 路由、弹窗（GV 向导 `.modal`）、页签、开关全部未动。
-
-改后层数：桌面端 0 层带边框卡片（分节普通、条目扁平行 + 分隔线、记录扁平行 + 分隔线）；移动端 ≤639px 为 1 层（全局 `.settings-section` 卡片把整个列表框起来，内部全扁平）。任一时刻页面上带边框容器最多 1 层。
-
-## §3 验证与上线
-
-（待补：tsc、串行测试、提交 hash、PR、部署 run、线上复验）
+DONE
