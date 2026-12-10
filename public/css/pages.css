@@ -1451,6 +1451,9 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
 .gv-confirm-mail-link { display: block; word-break: break-all; font-size: var(--fs-xs); }
 
 .plugin-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+/* Address action rows (GV 收件邮箱): all actions stay on one line — the
+   drawer is wide enough, wrapping only made the row look broken. */
+.plugin-actions-nowrap { flex-wrap: nowrap; }
 .plugin-toolbar { margin: 6px 0 12px; }
 .plugin-form {
   display: flex;
