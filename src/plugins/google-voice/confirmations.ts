@@ -177,15 +177,19 @@ export function extractConfirmationLink(text: string, html: string | null): stri
 
 /**
  * A verified-looking HTTPS confirmation hint (never fetched). The target may
- * sit in the path (mail-forward, settings) or in the fragment
- * (#settings/fwdandpop, the shape current Gmail links use); the host must
- * still be Gmail's own mail settings surface so an attacker-controlled URL is
- * never displayed as "the link".
+ * sit in the path (mail-forward, settings), in the fragment
+ * (#settings/fwdandpop, the shape current Gmail links use), or be Gmail's
+ * verify-forward form /mail/vf-<token> on mail.google.com or
+ * mail-settings.google.com (vf- = verify forwarding; the uf- cancel form is
+ * never a confirmation). The host must still be Gmail's own mail settings
+ * surface so an attacker-controlled URL is never displayed as "the link".
  */
 export function isGoogleConfirmationLink(raw: string): boolean {
   try {
     const url = new URL(raw);
     if (url.protocol !== "https:") return false;
+    if (url.hostname !== "mail.google.com" && url.hostname !== "mail-settings.google.com") return false;
+    if (/^\/mail\/vf-.+/.test(url.pathname)) return true;
     if (url.hostname !== "mail.google.com") return false;
     if (!/^\/mail\/u\/\d+/.test(url.pathname)) return false;
     if (/\/(?:mail[-_]?forward|settings)/i.test(url.pathname)) return true;
@@ -193,4 +197,21 @@ export function isGoogleConfirmationLink(raw: string): boolean {
   } catch {
     return false;
   }
+}
+
+// A confirmation code is a 6-9 digit run that is NOT part of an email address
+// or domain: the digits must not touch a word character, "@" or a dot on the
+// left (smsinbox@1791147.xyz, v1.123456), and on the right a dot only passes
+// when it is not followed by a word character (458297. stays a code,
+// 1791147.xyz does not).
+const CODE_CANDIDATE = /(?<![\w@.\/])\d{6,9}(?![\w@\/]|\.\w)/g;
+
+/**
+ * Extract the first code-looking digit run that is not part of an email
+ * address, a domain or a URL (2026-12-10: smsinbox@1791147.xyz used to leak
+ * its domain digits as a fake confirmation code). Returns null when the body
+ * carries no real code — Gmail's current confirmations carry a link only.
+ */
+export function extractConfirmationCode(text: string): string | null {
+  return text.match(CODE_CANDIDATE)?.[0] ?? null;
 }

@@ -37,6 +37,20 @@ function confirmationMail(): Uint8Array {
   return new TextEncoder().encode(`${headers.join("\r\n")}\r\n\r\n${ZH_CONFIRMATION_BODY}`);
 }
 
+// A plain-text confirmation mail with a custom body (the real-format samples
+// below need bodies that carry no code, only the forwarding address and links).
+function plainConfirmationMail(body: string, subject: string, id: string): Uint8Array {
+  const headers = [
+    "From: Gmail <mail-noreply@google.com>",
+    `To: ${ADDRESS}`,
+    `Subject: ${subject}`,
+    `Message-ID: <${id}@mail.example>`,
+    AUTH_OK,
+    "Content-Type: text/plain; charset=utf-8",
+  ];
+  return new TextEncoder().encode(`${headers.join("\r\n")}\r\n\r\n${body}`);
+}
+
 // The 2026-12-10 production shape: a multipart/alternative confirmation
 // whose plain-text part carries only the code and whose text/html part carries
 // the clickable link (with &amp; entities, possibly quoted-printable encoded).
@@ -246,6 +260,79 @@ describe("Gmail forward confirmation with the link only in the HTML part", () =>
     const raw = multipartConfirmationMail({
       html: '<a href="https://evil.example/mail/u/0/#settings/fwdandpop">confirm</a> <a href="https://mail.google.com/mail/u/0/#inbox">inbox</a>',
     });
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBe("458297");
+    expect(views[0].link).toBeNull();
+  });
+});
+
+// The 2026-12-10 production shape Roye reported: the confirmation mail carries
+// NO code, only the forwarding address and a /mail/vf-<token> link (the old
+// validator rejected it and the old \b(\d{6,9})\b match stored the domain
+// digits of smsinbox@1791147.xyz as a fake code 1791147).
+describe("Gmail forward confirmation with the real vf- link format", () => {
+  it("stores the mail-settings.google.com/mail/vf- link and null code when the body has no code", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(undefined);
+    const raw = plainConfirmationMail(
+      "Gmail 转发确认\r\n\r\nsmsinbox@1791147.xyz 希望转发邮件到此地址。\r\n\r\n确认转发：https://mail-settings.google.com/mail/vf-ABCdef123456ghiJ\r\n取消转发：https://mail-settings.google.com/mail/uf-ABCdef123456ghiJ\r\n",
+      "Gmail 转发确认 - 接收来自我的邮件",
+      "vf-confirm-1",
+    );
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBeNull();
+    expect(views[0].link).toBe("https://mail-settings.google.com/mail/vf-ABCdef123456ghiJ");
+  });
+
+  it("stores the mail.google.com/mail/vf- link found in the HTML part", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(undefined);
+    const raw = multipartConfirmationMail({
+      plain: "Gmail Forwarding Confirmation\r\n\r\nsmsinbox@1791147.xyz\r\n",
+      html: '<html><body><p>Confirm forwarding to smsinbox@1791147.xyz</p><p><a href="https://mail.google.com/mail/vf-XYZ789tokenHere">Confirm</a></p></body></html>',
+    });
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBeNull();
+    expect(views[0].link).toBe("https://mail.google.com/mail/vf-XYZ789tokenHere");
+  });
+
+  it("never stores the uf- cancel link as a confirmation link", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(undefined);
+    const raw = plainConfirmationMail(
+      "Gmail 转发确认\r\n\r\nsmsinbox@1791147.xyz\r\n\r\n取消转发：https://mail-settings.google.com/mail/uf-ABCdef123456ghiJ\r\n",
+      "Gmail 转发确认 - 接收来自我的邮件",
+      "uf-cancel-1",
+    );
+    const disposition = await handleEmail(emailEvent(raw), plugin);
+    expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
+
+    const views = await listConfirmations(db, (stored) => plugin.openSecret(stored), ADDRESS_ID);
+    expect(views).toHaveLength(1);
+    expect(views[0].code).toBeNull();
+    expect(views[0].link).toBeNull();
+  });
+
+  it("keeps the plain-text code-only behavior unchanged (no link, no address)", async () => {
+    await db.prepare("DELETE FROM gv_verifications").run();
+    const plugin = await makePlugin(undefined);
+    const raw = plainConfirmationMail(
+      "Hello,\r\n\r\nYour confirmation code is 458297.\r\n",
+      "Gmail Forwarding Confirmation - Receive Mail from me",
+      "code-only-1",
+    );
     const disposition = await handleEmail(emailEvent(raw), plugin);
     expect(disposition).toEqual({ action: "accept", detail: "gmail_confirmation" });
 
