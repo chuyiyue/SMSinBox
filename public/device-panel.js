@@ -51,9 +51,10 @@ export const DEVICE_TYPES = [
   { value: "linux", label: "Linux", icon: "icon-type-linux" },
   { value: "openwrt", label: "OpenWrt", icon: "icon-type-openwrt" },
   // The GV plugin creates its virtual device with this platform; the icon
-  // reuses the existing generic smartphone glyph (no bespoke Google Voice
-  // art in the sprite).
-  { value: "google-voice", label: "Google Voice", icon: "icon-smartphone" },
+  // is the bespoke Google Voice sprite glyph (a voice-call handset with
+  // sound arcs, after the Lucide phone-call line icon) so GV reads as a
+  // calling service instead of reusing the iOS/phone silhouette.
+  { value: "google-voice", label: "Google Voice", icon: "icon-type-google-voice" },
   { value: "other", label: "Other", icon: "icon-type-other" },
 ];
 

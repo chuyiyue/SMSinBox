@@ -112,23 +112,23 @@ describe("device panel status", () => {
     expect(deviceTypeOf("google-voice")).toEqual({
       value: "google-voice",
       label: "Google Voice",
-      icon: "icon-smartphone",
+      icon: "icon-type-google-voice",
     });
     expect(deviceTypeOf("Google-Voice")).toEqual(deviceTypeOf("google-voice"));
     expect(deviceTypeOf("gv")).toEqual(deviceTypeOf("google-voice"));
     expect(platformFromPreselect("google-voice")).toEqual({
       key: "google-voice",
       label: "Google Voice",
-      icon: "icon-smartphone",
+      icon: "icon-type-google-voice",
     });
 
     // A GV device in the list shows the Google Voice label, never the raw
     // platform identifier and never "Other".
     const view = describeDevice({ ...DEVICE, platform: "google-voice" }, null);
-    expect(view.platform).toEqual({ key: "google-voice", label: "Google Voice", icon: "icon-smartphone" });
+    expect(view.platform).toEqual({ key: "google-voice", label: "Google Voice", icon: "icon-type-google-voice" });
     expect(view.platformBadge).toBe("Google Voice");
     expect(view.platformDetail).toBe("Google Voice");
-    expect(sidebarDeviceIcon({ platform: "google-voice" })).toBe("icon-smartphone");
+    expect(sidebarDeviceIcon({ platform: "google-voice" })).toBe("icon-type-google-voice");
 
     // Unknown types still fall back to Other instead of matching anything.
     expect(deviceTypeOf("satellite")).toBeNull();
