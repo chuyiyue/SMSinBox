@@ -34,7 +34,10 @@
   },
   "vars": {
     "RETENTION_DAYS": "90",
-    "CONTENT_KEY": ""
+    "CONTENT_KEY": "",
+    // Google Voice raw MIME size cap (bytes). Honored only inside the schema
+    // bounds 16384–524288; anything else falls back to 262144 at runtime.
+    "GV_MAX_RAW_BYTES": "262144"
   },
   "secrets": {
     // Synced from repository secrets on deploy. Runtime login does not read them.

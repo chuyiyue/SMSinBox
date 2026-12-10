@@ -26,7 +26,7 @@
 import { sha256Hex } from "../../auth";
 import { errorText, logError } from "../../log";
 import { consumeRateLimit } from "../../db";
-import type { EmailDisposition, EmailEvent, PluginContext, PluginConfigView } from "../core/types";
+import type { EmailDisposition, EmailEvent, PluginContext } from "../core/types";
 import { decodeMimeHeader } from "../core/email-limits";
 import { resolveIncomingAddress, touchAddressReceived } from "./address-book";
 import { headerBlockOf, verifySource } from "./auth";
@@ -39,7 +39,12 @@ import { classify } from "./parser";
 import { storeQuarantined, type SourceState } from "./quarantine";
 import type { SmsInput } from "../../types";
 
-/** Default size cap; the admin can configure it (schema bounds apply). */
+/**
+ * Default size cap. Not an admin-panel setting anymore: the panel entry was
+ * removed (2026-12-10) and a legacy value stored in plugin_config is ignored.
+ * Override goes through the GV_MAX_RAW_BYTES Worker var, honored only inside
+ * the schema bounds; anything else falls back to the default.
+ */
 export const DEFAULT_MAX_RAW_BYTES = 256 * 1024;
 export const MIN_RAW_BYTES = 16 * 1024;
 export const MAX_RAW_BYTES_CAP = 512 * 1024;
@@ -48,10 +53,10 @@ export const ADDRESS_RATE_LIMIT = 20;
 export const DEVICE_RATE_LIMIT = 60;
 export const GLOBAL_RATE_LIMIT = 300;
 
-export function configuredMaxRawBytes(config: PluginConfigView): number {
-  const value = config.values.maxRawBytes;
-  if (typeof value === "number" && Number.isSafeInteger(value)) {
-    return Math.min(Math.max(value, MIN_RAW_BYTES), MAX_RAW_BYTES_CAP);
+export function configuredMaxRawBytes(env: Env): number {
+  const value = Number(env.GV_MAX_RAW_BYTES);
+  if (Number.isSafeInteger(value) && value >= MIN_RAW_BYTES && value <= MAX_RAW_BYTES_CAP) {
+    return value;
   }
   return DEFAULT_MAX_RAW_BYTES;
 }
@@ -115,7 +120,7 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
   }
 
   const raw = event.raw;
-  const maxRawBytes = configuredMaxRawBytes(ctx.config);
+  const maxRawBytes = configuredMaxRawBytes(env);
   const messageId = scopedTransportId(rawMessageId(raw));
   if (raw.byteLength > maxRawBytes) {
     await bumpDiagnostic(env.DB, address.id, "too_large", now);

@@ -88,8 +88,8 @@ function renderPluginCard(plugin) {
   }
   card.append(actions);
 
-  // Generic, schema-driven config form (maxRawBytes / setupTtlMinutes /
-  // pollSeconds). Secret fields are never rendered.
+  // Generic, schema-driven config form (pollSeconds). Secret fields are never
+  // rendered.
   card.append(renderConfigSection(plugin));
 
   // Parameter panels (02 v4 §2 / 03 v3 §8): the full configuration surface

@@ -240,13 +240,23 @@ describe("address rules (v5 §2.1/§2.2)", () => {
   });
 });
 
-describe("configurable size cap", () => {
-  it("defaults to 256 KiB and clamps configured values into the schema bounds", () => {
+describe("size cap from the GV_MAX_RAW_BYTES var", () => {
+  it("defaults to 256 KiB when the var is unset or unusable", () => {
     expect(DEFAULT_MAX_RAW_BYTES).toBe(256 * 1024);
-    expect(configuredMaxRawBytes({ values: {}, version: 0, updatedAt: 0 })).toBe(256 * 1024);
-    expect(configuredMaxRawBytes({ values: { maxRawBytes: 1024 * 1024 }, version: 0, updatedAt: 0 })).toBe(512 * 1024);
-    expect(configuredMaxRawBytes({ values: { maxRawBytes: 1 * 1024 }, version: 0, updatedAt: 0 })).toBe(16 * 1024);
-    expect(configuredMaxRawBytes({ values: { maxRawBytes: "big" }, version: 0, updatedAt: 0 })).toBe(256 * 1024);
+    expect(configuredMaxRawBytes({} as Env)).toBe(256 * 1024);
+    expect(configuredMaxRawBytes({ GV_MAX_RAW_BYTES: "" } as unknown as Env)).toBe(256 * 1024);
+    expect(configuredMaxRawBytes({ GV_MAX_RAW_BYTES: "big" } as unknown as Env)).toBe(256 * 1024);
+  });
+
+  it("falls back to 256 KiB outside the schema bounds instead of clamping", () => {
+    expect(configuredMaxRawBytes({ GV_MAX_RAW_BYTES: String(1 * 1024) } as unknown as Env)).toBe(256 * 1024);
+    expect(configuredMaxRawBytes({ GV_MAX_RAW_BYTES: String(1024 * 1024) } as unknown as Env)).toBe(256 * 1024);
+  });
+
+  it("honors an in-range var and ignores legacy panel config in plugin_config", () => {
+    expect(configuredMaxRawBytes({ GV_MAX_RAW_BYTES: String(64 * 1024) } as unknown as Env)).toBe(64 * 1024);
+    expect(configuredMaxRawBytes({ GV_MAX_RAW_BYTES: String(512 * 1024) } as unknown as Env)).toBe(512 * 1024);
+    expect(configuredMaxRawBytes({ GV_MAX_RAW_BYTES: String(16 * 1024) } as unknown as Env)).toBe(16 * 1024);
   });
 });
 
