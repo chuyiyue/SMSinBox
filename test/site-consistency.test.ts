@@ -455,6 +455,22 @@ describe("site consistency", () => {
     expect(js).not.toContain("channel-test");
   });
 
+  it("titles notify channel cards with the note and badges the kind under it", () => {
+    // Roye: the owner's remark is the big plain title; the kind label
+    // (Webhook, email, Telegram, ...) rides under it as a pill badge.
+    // Never the other way round, and never the raw kind value.
+    const js = readFileSync("public/notify.js", "utf8");
+    const css = readFileSync("public/css/pages.css", "utf8");
+    expect(js).toContain('nameNode.className = "channel-name"');
+    expect(js).toContain("nameNode.textContent = channel.note || kindName");
+    expect(js).toContain('kindBadge.className = "channel-kind badge"');
+    expect(js).toContain("kindBadge.textContent = kindName");
+    expect(js).not.toContain('nameNode.className = "channel-name badge"');
+    expect(js).not.toContain("channel-hint");
+    expect(css).toContain("font-size: var(--fs-md)");
+    expect(css).not.toContain(".channel-hint");
+  });
+
   it("keeps the notify page actions in the body toolbar beside the tabs", () => {
     const html = readFileSync("public/notify.html", "utf8");
     const js = readFileSync("public/notify.js", "utf8");

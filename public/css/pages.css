@@ -641,16 +641,22 @@
   flex: 1;
 }
 
-/* The name leads as a pill badge: the shared .badge class carries the
-   pill radius, background, color and font size; here it only stays
-   content-sized inside the title grid and wraps long names in place. */
+/* The name leads as the big title; long names wrap in place instead of
+   overflowing the card horizontally. */
 .channel-name {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* The kind rides under the name as a pill: the shared .badge class
+   carries the pill radius, background, color and font size; here it
+   only stays content-sized inside the title grid. */
+.channel-kind {
   justify-self: start;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-
-.channel-hint { color: var(--text-3); font-size: var(--fs-xs); }
 
 .channel-card-head .ui-status { flex: none; }
 
