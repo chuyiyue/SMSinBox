@@ -164,7 +164,9 @@ function gvAddressRecord(address, panel) {
   const rows = [[t("gv.address.lastReceived"), address.last_received_at ? formatDateTime(address.last_received_at) : t("gv.address.noMail")]];
   record.append(detailRows(rows));
 
-  const actions = el("div", "plugin-actions");
+  // One row, no wrap: the drawer is wide enough for all three actions, and
+  // .plugin-actions wraps by default (shared with other panels).
+  const actions = el("div", "plugin-actions plugin-actions-nowrap");
   const edit = button("gv.address.edit", "secondary");
   edit.addEventListener("click", () => void openGvEditDialog(address, panel));
   actions.append(edit);
@@ -173,7 +175,7 @@ function gvAddressRecord(address, panel) {
     window.location.href = `/?device=${encodeURIComponent(address.device_id)}`;
   });
   actions.append(view);
-  const remove = button("gv.address.delete", "ghost plugin-mini");
+  const remove = button("gv.address.delete", "secondary");
   remove.addEventListener("click", async () => {
     const confirmed = await openModal({
       title: t("gv.address.delete"),

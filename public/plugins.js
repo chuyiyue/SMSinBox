@@ -84,10 +84,16 @@ function renderPluginCard(plugin) {
   });
   foot.append(edit);
   if (plugin.menu && plugin.menu.href) {
-    const open = el("a", "secondary");
-    open.href = plugin.menu.href;
+    // Same secondary button look as 编辑 (device cards use buttons only) —
+    // navigation happens on click, not via a bare underlined link.
+    const open = el("button", "secondary");
+    open.type = "button";
     open.setAttribute("data-i18n", "plugin.open");
     open.textContent = t("plugin.open");
+    open.addEventListener("click", (event) => {
+      event.stopPropagation();
+      window.location.href = plugin.menu.href;
+    });
     foot.append(open);
   }
   card.append(foot);
