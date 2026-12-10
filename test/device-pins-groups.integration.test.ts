@@ -248,8 +248,17 @@ describe("device type changes", () => {
     expect(alias.status).toBe(200);
     expect((await body(alias)).platform).toBe("openwrt");
 
+    // The Google Voice plugin's virtual-device platform is a first-class
+    // type (it used to be rejected here and lumped into "other" in the UI).
+    const gv = await call(`/api/v1/devices/${deviceId}`, jsonInit("PATCH", { platform: "google-voice" }));
+    expect(gv.status).toBe(200);
+    expect((await body(gv)).platform).toBe("google-voice");
+    const gvAlias = await call(`/api/v1/devices/${deviceId}`, jsonInit("PATCH", { platform: "gv" }));
+    expect(gvAlias.status).toBe(200);
+    expect((await body(gvAlias)).platform).toBe("google-voice");
+
     const listed = (await body(await call("/api/v1/devices"))).devices as any[];
-    expect(listed.find((d) => d.id === deviceId)?.platform).toBe("openwrt");
+    expect(listed.find((d) => d.id === deviceId)?.platform).toBe("google-voice");
 
     const bogus = await call(`/api/v1/devices/${deviceId}`, jsonInit("PATCH", { platform: "satellite" }));
     expect(bogus.status).toBe(400);
