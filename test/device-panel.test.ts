@@ -5,6 +5,7 @@ import {
   canRevealPushSecret,
   credentialBoxes,
   describeDevice,
+  deviceTypeOf,
   latestByDevice,
   platformFromPreselect,
   selectSidebarDevices,
@@ -103,6 +104,41 @@ describe("device panel status", () => {
     expect(sidebarDeviceIcon({ platform: "router" })).toBe("icon-type-openwrt");
     expect(sidebarDeviceIcon({ platform: "" })).toBe("icon-type-other");
     expect(sidebarDeviceIcon(null)).toBe("icon-type-other");
+  });
+
+  it("recognizes the Google Voice platform instead of folding it into Other", () => {
+    // The GV plugin writes platform "google-voice" when it creates the
+    // virtual device, so the type list has to know it directly.
+    expect(deviceTypeOf("google-voice")).toEqual({
+      value: "google-voice",
+      label: "Google Voice",
+      icon: "icon-smartphone",
+    });
+    expect(deviceTypeOf("Google-Voice")).toEqual(deviceTypeOf("google-voice"));
+    expect(deviceTypeOf("gv")).toEqual(deviceTypeOf("google-voice"));
+    expect(platformFromPreselect("google-voice")).toEqual({
+      key: "google-voice",
+      label: "Google Voice",
+      icon: "icon-smartphone",
+    });
+
+    // A GV device in the list shows the Google Voice label, never the raw
+    // platform identifier and never "Other".
+    const view = describeDevice({ ...DEVICE, platform: "google-voice" }, null);
+    expect(view.platform).toEqual({ key: "google-voice", label: "Google Voice", icon: "icon-smartphone" });
+    expect(view.platformBadge).toBe("Google Voice");
+    expect(view.platformDetail).toBe("Google Voice");
+    expect(sidebarDeviceIcon({ platform: "google-voice" })).toBe("icon-smartphone");
+
+    // Unknown types still fall back to Other instead of matching anything.
+    expect(deviceTypeOf("satellite")).toBeNull();
+    expect(deviceTypeOf("googlevoice")).toBeNull();
+    expect(platformFromPreselect("satellite")).toEqual({
+      key: "reported",
+      label: "satellite",
+      icon: "icon-type-other",
+    });
+    expect(sidebarDeviceIcon({ platform: "satellite" })).toBe("icon-type-other");
   });
 
   it("ignores a reported device type on the latest message", () => {

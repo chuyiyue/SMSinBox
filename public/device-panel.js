@@ -39,9 +39,10 @@ export function pushConfirm(action, name) {
 }
 
 // Device types are operating systems (Roye: classify by OS, labels all in
-// English), each with its own small icon in the sprite. The stored
-// platform value is one of these keys; older values (phone / computer /
-// router presets and OS aliases) fold into the same list.
+// English), each with its own small icon in the sprite — plus Google
+// Voice for the GV plugin's virtual device. The stored platform value is
+// one of these keys; older values (phone / computer / router presets and
+// OS aliases) fold into the same list.
 export const DEVICE_TYPES = [
   { value: "android", label: "Android", icon: "icon-type-android" },
   { value: "ios", label: "iOS", icon: "icon-type-ios" },
@@ -49,11 +50,16 @@ export const DEVICE_TYPES = [
   { value: "windows", label: "Windows", icon: "icon-type-windows" },
   { value: "linux", label: "Linux", icon: "icon-type-linux" },
   { value: "openwrt", label: "OpenWrt", icon: "icon-type-openwrt" },
+  // The GV plugin creates its virtual device with this platform; the icon
+  // reuses the existing generic smartphone glyph (no bespoke Google Voice
+  // art in the sprite).
+  { value: "google-voice", label: "Google Voice", icon: "icon-smartphone" },
   { value: "other", label: "Other", icon: "icon-type-other" },
 ];
 
 const TYPE_BY_VALUE = new Map(DEVICE_TYPES.map((type) => [type.value, type]));
 const TYPE_ALIASES = {
+  gv: "google-voice",
   iphone: "ios",
   ipad: "ios",
   apple: "ios",

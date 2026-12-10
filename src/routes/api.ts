@@ -1685,11 +1685,13 @@ function readProfileUsername(value: unknown): { username: string } | { error: st
   return { username };
 }
 
-// Device types are operating systems. Aliases cover what reporters and
-// older clients send (an iPhone reports "iphone", routers ran OpenWrt,
-// the retired phone/computer presets fold into "other").
-const PLATFORMS = new Set(["ios", "android", "macos", "windows", "linux", "openwrt", "other"]);
+// Device types are operating systems, plus the Google Voice plugin's
+// virtual device platform. Aliases cover what reporters and older clients
+// send (an iPhone reports "iphone", routers ran OpenWrt, the retired
+// phone/computer presets fold into "other").
+const PLATFORMS = new Set(["ios", "android", "macos", "windows", "linux", "openwrt", "google-voice", "other"]);
 const PLATFORM_ALIASES: Record<string, string> = {
+  gv: "google-voice",
   iphone: "ios",
   ipad: "ios",
   apple: "ios",
