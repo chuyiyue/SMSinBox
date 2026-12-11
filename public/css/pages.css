@@ -254,21 +254,29 @@
 .message-source-icon { display: inline-flex; margin-right: 3px; }
 .message-source-icon .icon { width: 12px; height: 12px; }
 .message-source.is-device { background: transparent; color: var(--text-3, #9a9a9a); padding: 1px 2px; }
+/* Match the custom select toggle (device picker) so every filter
+   control in the bar shares one shape: same height, border, radius
+   and surface. The chevron is the ::after below. */
 .source-picker {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
   min-width: 0;
-  max-width: 180px;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-pill);
-  background: var(--bg);
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface);
   color: var(--text);
-  font-size: var(--fs-sm);
+  text-align: left;
   white-space: nowrap;
+  overflow: hidden;
   cursor: pointer;
 }
+.source-picker:hover { border-color: var(--accent); }
+.source-picker:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring); outline: none; }
 .source-picker::after {
   content: "";
   width: 8px;

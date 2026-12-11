@@ -459,7 +459,11 @@
 }
 
 .auth-card .brand { padding: 0; }
-.auth-title { margin: 12px 0 4px; font-size: var(--fs-2xl); }
+/* Login header is one centered row: logo on the left, big title beside
+   it. No separate brand-name line, so SMSinBox is not shown twice. */
+.auth-brand { justify-content: center; gap: 12px; }
+.auth-brand .mark { width: 40px; height: 40px; }
+.auth-title { margin: 0; font-size: var(--fs-2xl); }
 .auth-card form { display: grid; gap: 14px; margin-top: 20px; }
 .auth-card .button, .auth-card button[type="submit"] { width: 100%; }
 .auth-error { margin: 16px 0 0; }
