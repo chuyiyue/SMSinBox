@@ -87,7 +87,7 @@ describe("plugin config panels (plugins page)", () => {
       expect(sw, file).toContain(`"${file.slice("public".length)}"`);
     }
     // The precache list changed, so the cache version must have moved too.
-    expect(sw).toContain("smsinbox-shell-v4");
+    expect(sw).toContain("smsinbox-shell-v5");
   });
 });
 
