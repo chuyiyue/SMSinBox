@@ -15,24 +15,11 @@ permissions:
 
 jobs:
   deploy:
-    name: Deploy (${{ matrix.site }})
+    name: Deploy
     runs-on: ubuntu-latest
-    strategy:
-      # Both production sites deploy from the same commit so they never
-      # drift apart: sms.outtw.com (OXI SI) and sms.1791147.xyz (Agents).
-      # One site failing must not cancel the other.
-      fail-fast: false
-      matrix:
-        include:
-          - site: sms.outtw.com
-            account_id_secret: CLOUDFLARE_ACCOUNT_ID
-            api_token_secret: CLOUDFLARE_API_TOKEN
-          - site: sms.1791147.xyz
-            account_id_secret: CLOUDFLARE_ACCOUNT_ID_AGENTS
-            api_token_secret: CLOUDFLARE_API_TOKEN_AGENTS
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets[matrix.api_token_secret] }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets[matrix.account_id_secret] }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       GH_CLIENT_ID_SECRET: ${{ secrets.GH_CLIENT_ID }}
       GH_CLIENT_SECRET_SECRET: ${{ secrets.GH_CLIENT_SECRET }}
       AI_MODEL_SECRET: ${{ secrets.AI_MODEL }}
