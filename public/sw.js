@@ -1,7 +1,7 @@
 // Shell cache. Bump the version when the precache list changes so activate
-// drops the previous cache. Content images (flags, sender logos) are not
-// part of the shell; a later GET still fills them via stale-while-revalidate.
-const CACHE = "smsinbox-shell-v4";
+// drops the previous cache. Fetches are network-first (see below), so this
+// cache is an offline fallback, never a source of stale code after a deploy.
+const CACHE = "smsinbox-shell-v5";
 
 const PRECACHE = [
   "/style.css",
@@ -81,15 +81,10 @@ self.addEventListener("fetch", (event) => {
   // Don't pin the worker script itself; the browser updates it by byte check.
   if (url.pathname === "/sw.js") return;
 
-  if (request.mode === "navigate") {
-    event.respondWith(networkFirst(request));
-    return;
-  }
-
-  // Static assets: stale-while-revalidate. A cached copy is returned at
-  // once, and a background fetch replaces it. The first request waits
-  // for the network because there is nothing cached yet.
-  event.respondWith(staleWhileRevalidate(event, request));
+  // Network-first for navigations and static assets alike: a deploy takes
+  // effect on the next load instead of lagging behind a stale cache. The
+  // cache only answers when the network fails (offline).
+  event.respondWith(networkFirst(request));
 });
 
 async function networkFirst(request) {
@@ -102,29 +97,6 @@ async function networkFirst(request) {
     if (cached) return cached;
     throw error;
   }
-}
-
-// waitUntil is called synchronously, before the first await, so the
-// background refresh stays alive after a cached response is returned.
-function staleWhileRevalidate(event, request) {
-  const refresh = refreshStatic(request);
-  event.waitUntil(refresh.then(() => undefined));
-  return caches.open(CACHE).then(async (cache) => {
-    const cached = await cache.match(request);
-    if (cached) return cached;
-    const response = await refresh;
-    if (response) return response;
-    throw new Error("offline");
-  });
-}
-
-function refreshStatic(request) {
-  return fetch(request)
-    .then(async (response) => {
-      await storeIfOk(request, response);
-      return response;
-    })
-    .catch(() => null);
 }
 
 async function storeIfOk(request, response) {

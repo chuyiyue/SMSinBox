@@ -54,7 +54,7 @@ describe("PWA shell", () => {
 
   it("keeps /api/ off the service worker cache", () => {
     const sw = readFileSync("public/sw.js", "utf8");
-    expect(sw).toContain('const CACHE = "smsinbox-shell-v4"');
+    expect(sw).toContain('const CACHE = "smsinbox-shell-v5"');
     expect(sw).toContain("skipWaiting");
     expect(sw).toContain("clients.claim");
     expect(sw).toContain('request.method !== "GET"');
