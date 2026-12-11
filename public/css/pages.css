@@ -275,7 +275,7 @@
   overflow: hidden;
   cursor: pointer;
 }
-.source-picker:hover { border-color: var(--accent); }
+.source-picker:hover { background: var(--surface); border-color: var(--accent); }
 .source-picker:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring); outline: none; }
 .source-picker::after {
   content: "";
