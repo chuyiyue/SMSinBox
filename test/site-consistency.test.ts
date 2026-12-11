@@ -225,7 +225,9 @@ describe("site consistency", () => {
       const html = readFileSync(file, "utf8");
       expect(html).toContain('class="auth-body"');
       expect(html).toContain('class="auth-card"');
-      expect(html).toContain('class="brand"');
+      // Login centers the brand row with an extra auth-brand class; 404
+      // keeps the plain brand. Both must carry the brand element.
+      expect(html).toMatch(/class="brand(\s|")/);
       expect(html).toContain('src="/logo.png"');
     }
   });
