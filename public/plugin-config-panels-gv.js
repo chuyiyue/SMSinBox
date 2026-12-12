@@ -2,14 +2,15 @@
 // settings. No wizard, no challenge codes, no route tests, no primary
 // address. Saving an address makes it ready to receive; external routing is
 // a collapsible one-time guide, never a gate.
-// Layout (settings simplification, 0.2.23): one plugin, one flat card. The
-// controls an admin actually touches stay visible (pending forward
-// confirmations included — pinned to the top of the addresses tab); one-time
-// or rare surfaces (domains, connect guide, expansions, rule
-// preview, filtered view, diagnostics) sit behind default-collapsed folds —
-// the same pattern as the notify page's webhook/bark advanced blocks. Long
-// explanations fold behind the circle-alert hint icon instead of running as
-// permanent hint lines; redundant hints were deleted outright.
+// Layout (settings simplification, 0.2.23 + 0.2.44): one plugin, one flat
+// card. The settings tab groups by task — intake & display switches and the
+// keyword allowlist stay visible; every rare surface (expansions, rule
+// preview, filtered view, diagnostics) sits inside one default-collapsed
+// advanced fold, the same pattern as the notify page's webhook/bark
+// advanced blocks. Pending forward confirmations stay pinned to the top of
+// the addresses tab. Long explanations fold behind the circle-alert hint icon
+// instead of running as permanent hint lines; redundant hints were deleted
+// outright, and raw ingest codes are never shown — they map to labels.
 import { toast, t, formatDateTime } from "./common.js";
 import { openModal } from "./ui.js";
 import { el, button, field, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows } from "./plugin-panels-shared.js";
@@ -55,6 +56,51 @@ function heading(labelKey, hintKey) {
   head.append(el("span", null, t(labelKey)));
   if (hintKey) head.append(hintTip(hintKey));
   return head;
+}
+
+/** A labeled subsection inside the advanced fold — a flat heading row, not
+ *  a nested card. */
+function advSection(titleKey) {
+  const sec = el("div", "gv-advanced-section");
+  const head = el("div", "plugin-record-head");
+  head.append(el("strong", null, t(titleKey)));
+  sec.append(head);
+  return sec;
+}
+
+// Ingest event codes never reach the user as raw identifiers: states and
+// reasons map to labels (unknown future codes still fall back to the raw
+// value so nothing is silently dropped).
+const DIAG_STATE_KEYS = {
+  stored: "gv.diagnostics.stateStored",
+  duplicate: "gv.diagnostics.stateDuplicate",
+  rejected: "gv.diagnostics.stateRejected",
+  quarantined: "gv.diagnostics.stateQuarantined",
+};
+const DIAG_REASON_KEYS = {
+  valid_sms: "gv.diagnostics.reasonValid",
+  duplicate: "gv.diagnostics.reasonDuplicate",
+  keyword_filtered: "gv.filtered.reasonKeyword",
+  source_filtered: "gv.filtered.reasonSource",
+  gmail_confirmation: "gv.guide.confirmations",
+  irrelevant: "gv.diagnostics.reasonIrrelevant",
+  auth_failed: "gv.diagnostics.reasonAuthFailed",
+  unverified_stored: "gv.filtered.reasonSource",
+  unparsed: "gv.diagnostics.reasonUnparsed",
+  rate_limited: "gv.diagnostics.reasonRateLimited",
+  unsupported: "gv.diagnostics.reasonUnsupported",
+  too_large: "gv.diagnostics.reasonTooLarge",
+};
+const QUARANTINE_CLASS_KEYS = {
+  irrelevant: "gv.diagnostics.reasonIrrelevant",
+  unsupported: "gv.diagnostics.reasonUnsupported",
+  unparsed: "gv.diagnostics.reasonUnparsed",
+  no_body: "gv.diagnostics.reasonNoBody",
+  malformed: "gv.diagnostics.reasonMalformed",
+};
+function diagLabel(map, code) {
+  const key = map[code];
+  return key ? t(key) : code;
 }
 
 // ─── Panel shell ────────────────────────────────────────────────────────────
@@ -600,12 +646,12 @@ async function renderGvSettings(panel) {
   let revision = Number(settings.revision ?? 1);
   const keywords = Array.isArray(body.keywords) ? body.keywords : [];
 
-  // Visible group: mode, the display-filter switches and the keyword
-  // allowlist — the controls an admin actually touches. Receive-first: a
-  // mode only decides display; unmatched mail is stored and shows up in
-  // the filtered fold below.
-  const modeCard = el("section", "plugin-record");
-  modeCard.append(heading("gv.settings.mode", "gv.settings.modeHint"));
+  // Visible group 1 — intake & display (the controls an admin actually
+  // touches): mode, master switch, strict source, smart expansion.
+  // Receive-first: a mode only decides display; unmatched mail is stored
+  // and shows up in the advanced filtered view below.
+  const filterCard = el("section", "plugin-record");
+  filterCard.append(heading("gv.settings.mode", "gv.settings.modeHint"));
   const allLabel = el("label", "filter-field");
   const allRadio = el("input");
   allRadio.type = "radio";
@@ -618,31 +664,27 @@ async function renderGvSettings(panel) {
   allowRadio.name = "gv-filter-mode";
   allowRadio.checked = settings.mode === "allowlist";
   allowLabel.append(el("span", "filter-label", t("gv.settings.modeAllowlist")), allowRadio);
-  modeCard.append(allLabel, allowLabel);
-  panel.append(modeCard);
-
-  // Display-filter toggles (receive-first, default all OFF): the master
-  // switch and the strict source mode. Nothing is filtered unless the admin
-  // turns these on; intake never drops mail regardless.
-  const togglesCard = el("section", "plugin-record");
+  filterCard.append(allLabel, allowLabel);
+  // Display-filter toggles (receive-first, default all OFF): nothing is
+  // filtered unless the admin turns these on; intake never drops mail.
   const master = el("input");
   master.type = "checkbox";
   master.checked = settings.filter_enabled === true;
   const masterField = field(t("gv.settings.filterMaster"), master);
   masterField.append(hintTip("gv.settings.filterMasterHint"));
-  togglesCard.append(masterField);
+  filterCard.append(masterField);
   const strict = el("input");
   strict.type = "checkbox";
   strict.checked = settings.strict_source === true;
-  togglesCard.append(field(t("gv.settings.strictSource"), strict));
+  filterCard.append(field(t("gv.settings.strictSource"), strict));
   const smart = el("input");
   smart.type = "checkbox";
   smart.checked = settings.smart_enabled !== false;
-  togglesCard.append(field(t("gv.settings.smart"), smart));
-  panel.append(togglesCard);
+  filterCard.append(field(t("gv.settings.smart"), smart));
+  panel.append(filterCard);
 
-  // Keywords tag editor (v5 §4): chips plus one batch input, saved together
-  // with the mode and switches above in a single settings PUT.
+  // Visible group 2 — keyword allowlist: chips plus one batch input, saved
+  // together with group 1 in a single settings PUT.
   const keywordsCard = el("section", "plugin-record");
   keywordsCard.append(heading("gv.settings.keywords"));
   const chips = el("div", "plugin-keyword-chips");
@@ -688,12 +730,18 @@ async function renderGvSettings(panel) {
   keywordsCard.append(chips, input, saveKeywords);
   panel.append(keywordsCard);
 
-  // Expansions viewer (v5 §5.2) — advanced fold: inspect, remove a wrong
-  // term, regenerate.
-  const expansionsCard = fold("gv.settings.expansions", "gv-expansions");
+  // Advanced (default-collapsed): every rare surface lives in one fold —
+  // expansions, rule preview, filtered/quarantined view, diagnostics.
+  const advanced = fold("gv.settings.advanced", "gv-advanced");
+  const advBody = el("div", "stack");
+  advanced.append(advBody);
+  panel.append(advanced);
+
+  // Expansions viewer (v5 §5.2): inspect, remove a wrong term, regenerate.
+  const expansionsSec = advSection("gv.settings.expansions");
   const expansionsList = el("div", "stack");
-  expansionsCard.append(expansionsList);
-  panel.append(expansionsCard);
+  expansionsSec.append(expansionsList);
+  advBody.append(expansionsSec);
 
   function paintExpansions(rows) {
     expansionsList.replaceChildren();
@@ -756,9 +804,8 @@ async function renderGvSettings(panel) {
   }
   saveKeywords.addEventListener("click", () => void saveAll());
 
-  // Rule preview (v5 §4) — advanced fold: local computation via the backend,
-  // no mail is sent.
-  const previewCard = fold("gv.settings.previewTitle", "gv-preview");
+  // Rule preview (v5 §4): local computation via the backend, no mail is sent.
+  const previewSec = advSection("gv.settings.previewTitle");
   const previewText = el("textarea", "plugin-keyword-preview");
   previewText.rows = 3;
   previewText.placeholder = t("gv.settings.previewPlaceholder");
@@ -780,18 +827,20 @@ async function renderGvSettings(panel) {
       ? `${t("gv.settings.previewMatched")} (${result.body.matched_keyword || ""}${result.body.matched_term ? ` · ${result.body.matched_term}` : ""})`
       : t("gv.settings.previewNotMatched");
   });
-  previewCard.append(previewText, previewRun, previewResult);
-  panel.append(previewCard);
+  previewSec.append(previewText, previewRun, previewResult);
+  advBody.append(previewSec);
 
-  // Filtered / quarantined view (receive-first) — advanced fold: everything
-  // the display rules hid, in full, with release and delete per item.
-  panel.append(gvFilteredCard());
+  // Filtered / quarantined view (receive-first): everything the display
+  // rules hid, in full, with release and delete per item.
+  const filteredSec = advSection("gv.settings.filteredTitle");
+  filteredSec.append(gvFilteredList());
+  advBody.append(filteredSec);
 
-  // Passive diagnostics (v5 §6) — advanced fold: reasons and counts only.
-  const diagCard = fold("gv.diagnostics.title", "gv-diagnostics");
+  // Passive diagnostics (v5 §6): labeled states and counts only.
+  const diagSec = advSection("gv.diagnostics.title");
   const diagRows = el("div", "stack");
-  diagCard.append(diagRows);
-  panel.append(diagCard);
+  diagSec.append(diagRows);
+  advBody.append(diagSec);
   void (async () => {
     const result = await gvApi("/diagnostics");
     if (!result.ok) return;
@@ -810,7 +859,9 @@ async function renderGvSettings(panel) {
     if (events.length > 0) {
       const list2 = el("ul", "plugin-event-list");
       for (const event of events) {
-        list2.append(el("li", null, `${formatDateTime(event.created_at)} · ${event.state} · ${event.reason || ""}`));
+        const state = diagLabel(DIAG_STATE_KEYS, event.state);
+        const reason = event.reason ? diagLabel(DIAG_REASON_KEYS, event.reason) : "";
+        list2.append(el("li", null, `${formatDateTime(event.created_at)} · ${state}${reason ? ` · ${reason}` : ""}`));
       }
       diagRows.append(list2);
     } else {
@@ -819,12 +870,11 @@ async function renderGvSettings(panel) {
   })();
 }
 
-// Filtered / quarantined view (receive-first): hidden Voice SMS and
-// quarantined non-SMS mail in full, with per-item release and delete.
-function gvFilteredCard() {
-  const card = fold("gv.settings.filteredTitle", "gv-filtered");
+// Filtered / quarantined list (receive-first): hidden Voice SMS and
+// quarantined non-SMS mail in full, with per-item release and delete. Rendered
+// as a subsection of the settings tab's advanced fold.
+function gvFilteredList() {
   const list = el("div", "stack");
-  card.append(list);
   void (async () => {
     const { ok, body } = await gvApi("/filtered");
     if (!ok) return;
@@ -881,7 +931,7 @@ function gvFilteredCard() {
         formatDateTime(item.created_at),
         item.sender || "",
         item.subject || "",
-        item.classification,
+        diagLabel(QUARANTINE_CLASS_KEYS, item.classification),
         sourceLabel[item.source_state] || item.source_state || "",
       ];
       row.append(el("span", "subtle", head.join(" · ")));
@@ -914,7 +964,7 @@ function gvFilteredCard() {
       list.append(row);
     }
   })();
-  return card;
+  return list;
 }
 
 function gvQuarantineReleasedRow(item, sourceLabel) {
@@ -923,7 +973,7 @@ function gvQuarantineReleasedRow(item, sourceLabel) {
     formatDateTime(item.created_at),
     item.sender || "",
     item.subject || "",
-    item.classification,
+    diagLabel(QUARANTINE_CLASS_KEYS, item.classification),
     sourceLabel[item.source_state] || item.source_state || "",
   ];
   row.append(el("span", "subtle", head.join(" · ")));
