@@ -91,13 +91,15 @@ describe("plugin config panels (plugins page)", () => {
   });
 });
 
-// The Google Voice settings panel was flattened in 0.2.23 (Roye's UI pass):
-// one plugin, one flat card — rare surfaces moved behind default-collapsed
-// folds (the notify page's advanced-block pattern), the persistent summary
-// strip and the per-control hint lines were deleted, and the two necessary
-// long explanations now sit behind the circle-alert icon. These assertions
-// pin the simplified shape so a future edit cannot quietly re-grow the old
-// layout, while every pre-simplification control stays reachable.
+// The Google Voice settings panel was flattened in 0.2.23 and regrouped in
+// 0.2.44 (Roye's UI passes): one plugin, one flat card — the settings tab
+// groups by task (intake & display switches, keyword allowlist) with rare
+// surfaces inside a single default-collapsed advanced fold (the notify
+// page's advanced-block pattern), the persistent summary strip and the
+// per-control hint lines were deleted, and the two necessary long
+// explanations sit behind the circle-alert icon. These assertions pin the
+// simplified shape so a future edit cannot quietly re-grow the old layout,
+// while every pre-simplification control stays reachable.
 describe("google voice settings panel shape", () => {
   const gv = readFileSync("public/plugin-config-panels-gv.js", "utf8");
 
@@ -122,19 +124,26 @@ describe("google voice settings panel shape", () => {
     }
   });
 
-  it("folds the seven rare surfaces and keeps the long explanations behind the icon", () => {
-    // Default-collapsed folds: the stored confirmation mail, domains,
-    // connect guide, expansions, rule preview, filtered view, diagnostics.
+  it("folds the rare surfaces and keeps the long explanations behind the icon", () => {
+    // Default-collapsed folds: the stored confirmation mail, domains, the
+    // connect guide, and the settings tab's single advanced fold.
     const folds = [...gv.matchAll(/fold\("([a-zA-Z.]+)"/g)].map((match) => match[1]).sort();
     expect(folds).toEqual([
-      "gv.diagnostics.title",
       "gv.domains.title",
       "gv.guide.confirmationMail",
       "gv.guide.title",
-      "gv.settings.expansions",
-      "gv.settings.filteredTitle",
-      "gv.settings.previewTitle",
+      "gv.settings.advanced",
     ]);
+    // The four rare settings surfaces live as labeled subsections inside
+    // the one advanced fold (0.2.44), never as separate folds.
+    for (const key of [
+      "gv.settings.expansions",
+      "gv.settings.previewTitle",
+      "gv.settings.filteredTitle",
+      "gv.diagnostics.title",
+    ]) {
+      expect(gv).toContain(`advSection("${key}")`);
+    }
     // The two necessary long explanations sit behind the circle-alert icon:
     // the mode hint rides on the section heading, the master-switch hint on
     // its field.
