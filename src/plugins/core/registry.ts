@@ -17,10 +17,6 @@ export function compiledIds(): readonly string[] {
   return COMPILED_IDS;
 }
 
-export function isCompiled(id: string): boolean {
-  return COMPILED_IDS.includes(id);
-}
-
 export function compiledModule(id: string): PluginModule | null {
   return COMPILED_PLUGINS.find((row) => row.id === id)?.module ?? null;
 }

@@ -1,7 +1,7 @@
 // Shell cache. Bump the version when the precache list changes so activate
 // drops the previous cache. Fetches are network-first (see below), so this
 // cache is an offline fallback, never a source of stale code after a deploy.
-const CACHE = "smsinbox-shell-v5";
+const CACHE = "smsinbox-shell-v6";
 
 const PRECACHE = [
   "/style.css",
@@ -19,6 +19,10 @@ const PRECACHE = [
   "/devices.js",
   "/i18n.js",
   "/inbox.js",
+  "/inbox-avatars.js",
+  "/inbox-core.js",
+  "/inbox-detail.js",
+  "/inbox-sources.js",
   "/link-host.js",
   "/login.js",
   "/notify.js",
