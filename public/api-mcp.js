@@ -49,6 +49,24 @@ const PERMISSION_DEFS = [
     description: () => t("api.permPushDesc"),
     reads: () => t("api.permPushReads"),
   },
+  {
+    key: "sa:balance",
+    name: () => t("api.permSaBalanceName"),
+    description: () => t("api.permSaBalanceDesc"),
+    reads: () => t("api.permSaBalanceReads"),
+  },
+  {
+    key: "sa:catalog",
+    name: () => t("api.permSaCatalogName"),
+    description: () => t("api.permSaCatalogDesc"),
+    reads: () => t("api.permSaCatalogReads"),
+  },
+  {
+    key: "gv:admin",
+    name: () => t("api.permGvAdminName"),
+    description: () => t("api.permGvAdminDesc"),
+    reads: () => t("api.permGvAdminReads"),
+  },
 ];
 
 const MCP_TOOLS = [

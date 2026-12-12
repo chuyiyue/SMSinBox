@@ -4,7 +4,7 @@
 // auto-consume tool. Only offered while the plugin is compiled+enabled+ready.
 import { hasPermission, type AuthedToken } from "../../routes/ext-auth";
 import type { McpToolDefinition, McpToolResult, PluginContext } from "../core/types";
-import { findAccount, findOrder } from "./store";
+import { findAccountScoped, findOrderScoped, listOrdersScoped } from "./store";
 import { classifyProviderError, heroSmsGet, parseBalance, providerCapabilities } from "./herosms";
 import { openAccountKey, providerRateAllows } from "./purchase";
 
@@ -14,12 +14,19 @@ function text(value: string, structuredContent?: unknown): McpToolResult {
   return { content: [{ type: "text", text: value }], structuredContent };
 }
 
+function denied(permission: string): McpToolResult {
+  return { content: [{ type: "text", text: `权限不足: 该工具需要 ${permission} 权限` }], isError: true };
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-async function accountOf(args: Record<string, unknown>, plugin: PluginContext) {
+// A01: a token with a non-empty device scope may only touch provider
+// accounts whose virtual device is inside that scope and owned by the same
+// user; accounts without an assigned device are refused for scoped tokens.
+async function accountOf(args: Record<string, unknown>, token: AuthedToken, plugin: PluginContext) {
   const accountId = typeof args.account_id === "string" ? args.account_id : "";
   if (!UUID_RE.test(accountId)) return null;
-  return findAccount(plugin.env.DB, accountId);
+  return findAccountScoped(plugin.env.DB, token.user_id, token.device_scope, accountId);
 }
 
 export const tools: readonly McpToolDefinition[] = [
@@ -61,9 +68,10 @@ export const tools: readonly McpToolDefinition[] = [
       required: ["account_id", "balance_minor", "currency"],
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
-    permission: "messages:read",
-    handler: async (args, _env, _token, plugin, _signal) => {
-      const account = await accountOf(args, plugin);
+    permission: "sa:balance",
+    handler: async (args, _env, token: AuthedToken, plugin, _signal) => {
+      if (!hasPermission(token, "sa:balance")) return denied("sa:balance");
+      const account = await accountOf(args, token, plugin);
       if (!account) return text("账号不存在", { account_id: String(args.account_id ?? ""), balance_minor: null, currency: "USD" });
       const apiKey = await openAccountKey(plugin, account);
       if (!apiKey || !(await providerRateAllows(plugin, account.id))) {
@@ -104,9 +112,10 @@ export const tools: readonly McpToolDefinition[] = [
       required: ["kind", "raw"],
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
-    permission: "messages:read",
-    handler: async (args, _env, _token, plugin, _signal) => {
-      const account = await accountOf(args, plugin);
+    permission: "sa:catalog",
+    handler: async (args, _env, token: AuthedToken, plugin, _signal) => {
+      if (!hasPermission(token, "sa:catalog")) return denied("sa:catalog");
+      const account = await accountOf(args, token, plugin);
       if (!account) return text("账号不存在", { kind: "error", raw: "" });
       const apiKey = await openAccountKey(plugin, account);
       if (!apiKey || !(await providerRateAllows(plugin, account.id))) return text("凭证不可用或请求过于频繁", { kind: "error", raw: "" });
@@ -160,11 +169,9 @@ export const tools: readonly McpToolDefinition[] = [
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
     permission: "messages:read",
-    handler: async (args, _env, _token, plugin, _signal) => {
+    handler: async (args, _env, token: AuthedToken, plugin, _signal) => {
       const limit = typeof args.limit === "number" && Number.isInteger(args.limit) ? Math.min(Math.max(args.limit, 1), 100) : 20;
-      const rows = await plugin.env.DB.prepare("SELECT * FROM sa_orders ORDER BY created_at DESC LIMIT ?").bind(limit).all();
-      const orders = rows.results.map((row) => {
-        const order = row as never as import("./store").OrderRow;
+      const orders = (await listOrdersScoped(plugin.env.DB, token.user_id, token.device_scope, limit)).map((order) => {
         return {
           id: order.id,
           service: order.service,
@@ -212,7 +219,9 @@ export const tools: readonly McpToolDefinition[] = [
     handler: async (args, _env, token: AuthedToken, plugin, _signal) => {
       const orderId = typeof args.order_id === "string" ? args.order_id : "";
       if (!UUID_RE.test(orderId)) return text("订单不存在", { id: orderId, service: "", state: "not_found" });
-      const order = await findOrder(plugin.env.DB, orderId);
+      // A01: scoped tokens only reach orders whose account's virtual device
+      // is inside their scope; the code is decrypted only after this passes.
+      const order = await findOrderScoped(plugin.env.DB, token.user_id, token.device_scope, orderId);
       if (!order) return text("订单不存在", { id: orderId, service: "", state: "not_found" });
       // Code exposure needs the explicit otp:read permission on top of the ask.
       let code: string | null = null;
