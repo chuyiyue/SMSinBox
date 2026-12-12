@@ -96,6 +96,12 @@ export interface PluginContext {
   id: PluginId;
   env: Env;
   now: number;
+  /**
+   * Propagated cancellation (A04): cron scheduler timeout, lease expiry and
+   * the HTTP request signal all land here, so outbound work stops starting
+   * new requests instead of only losing a Promise.race.
+   */
+  signal: AbortSignal;
   waitUntil(promise: Promise<unknown>): void;
   config: PluginConfigView;
   status: PluginStatus;

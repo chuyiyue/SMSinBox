@@ -47,6 +47,7 @@ const EXPECTED_MIGRATIONS = [
   "0028_google_voice_v4.sql",
   "0029_google_voice_v5.sql",
   "0030_google_voice_receive_first.sql",
+  "0031_sa_poll_stoploss.sql",
 ];
 const TABLES = [
   "api_tokens",

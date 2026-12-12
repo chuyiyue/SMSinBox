@@ -17,8 +17,16 @@
 // proxy. The buyer API and the partner/protocol API are kept strictly apart:
 // this file speaks only to the buyer handler_api.php endpoint.
 import { toMinorUnits } from "./money";
+import { readBodyCapped } from "../../stream-read";
 
 const BUYER_BASE = "https://hero-sms.com/stubs/handler_api.php";
+
+/** Response-body cap: truncation semantics stay at the 16 KiB level (A06). */
+export const HERO_SMS_MAX_BODY_BYTES = 16 * 1024;
+/** Retry-After hints are honored only up to this bound (A04 outbound discipline). */
+export const HERO_RETRY_AFTER_CAP_MS = 5 * 60 * 1000;
+/** Per-request wall clock, covering response headers AND the body read. */
+export const HERO_SMS_TIMEOUT_MS = 15_000;
 
 /** Anything else is refused before a fetch is built. */
 export const PROVIDER_ORIGIN_ALLOWLIST: readonly string[] = ["https://hero-sms.com"];
@@ -59,10 +67,24 @@ export interface ProviderResponse {
   status: number;
   text: string;
   json: unknown;
+  /** Bounded Retry-After hint (ms, already capped); null when absent/unusable. */
+  retryAfterMs?: number | null;
 }
 
-/** A single GET with a hard timeout. Callers add retry policy. */
-export async function heroSmsGet(apiKey: string, action: HeroSmsAction, params: Record<string, string | number | undefined>): Promise<ProviderResponse> {
+/**
+ * A single GET with a hard timeout and an optional propagated cancel signal
+ * (A04: cron / order-loop / HTTP share one signal, so a scheduler timeout or
+ * an aborted request cancels the in-flight provider call, not just the race).
+ * The timeout covers headers AND the body; the body is read through the shared
+ * capped reader and the timer is cleared only when the read has finished.
+ * Callers add retry policy; there is never an un-backed-off retry here.
+ */
+export async function heroSmsGet(
+  apiKey: string,
+  action: HeroSmsAction,
+  params: Record<string, string | number | undefined>,
+  signal?: AbortSignal,
+): Promise<ProviderResponse> {
   const url = new URL(BUYER_BASE);
   if (!PROVIDER_ORIGIN_ALLOWLIST.includes(url.origin)) throw new ProviderError("invalid", "provider origin not allowed");
   url.searchParams.set("api_key", apiKey);
@@ -72,7 +94,12 @@ export async function heroSmsGet(apiKey: string, action: HeroSmsAction, params: 
     url.searchParams.set(key, String(value));
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
+  const timer = setTimeout(() => controller.abort(), HERO_SMS_TIMEOUT_MS);
+  const onExternalAbort = () => controller.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
   let response: Response;
   try {
     response = await fetch(url.toString(), {
@@ -81,18 +108,38 @@ export async function heroSmsGet(apiKey: string, action: HeroSmsAction, params: 
       signal: controller.signal,
     });
   } catch {
-    clearTimeout(timer);
     throw new ProviderError("transient", "provider network error");
+  } finally {
+    if (signal) signal.removeEventListener("abort", onExternalAbort);
   }
-  clearTimeout(timer);
-  const text = (await response.text()).slice(0, 16 * 1024);
+  // The timer stays armed until the capped body read has finished: a slow
+  // response body is part of the request budget, not just the headers.
+  let body: { text: string; truncated: boolean };
+  try {
+    body = await readBodyCapped(response, HERO_SMS_MAX_BODY_BYTES, controller.signal);
+  } catch {
+    throw new ProviderError("transient", "provider response read error");
+  } finally {
+    clearTimeout(timer);
+  }
+  const text = body.text;
   let json: unknown = null;
   try {
     json = JSON.parse(text);
   } catch {
     json = null;
   }
-  return { status: response.status, text, json };
+  return { status: response.status, text, json, retryAfterMs: boundedRetryAfterMs(response) };
+}
+
+/** Parse Retry-After (delta-seconds or HTTP-date) into a capped millisecond hint. */
+function boundedRetryAfterMs(response: Response): number | null {
+  const raw = response.headers.get("retry-after")?.trim();
+  if (!raw) return null;
+  if (/^\d+$/.test(raw)) return Math.min(Number(raw) * 1000, HERO_RETRY_AFTER_CAP_MS);
+  const asDate = Date.parse(raw);
+  if (Number.isFinite(asDate)) return Math.min(Math.max(0, asDate - Date.now()), HERO_RETRY_AFTER_CAP_MS);
+  return null;
 }
 
 /**

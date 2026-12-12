@@ -358,6 +358,8 @@ describe("notification text and config", () => {
       "https://instance-data.ec2.internal/latest/meta-data/",
       "http://instance-data/latest/meta-data/",
       "https://kubernetes.default.svc.cluster.local/",
+      // A05: plain http is no longer accepted for new/edited webhook channels.
+      "http://example.com/hook",
     ];
     for (const url of blocked) {
       expect(parseChannelInput({ kind: "webhook", url }).ok, url).toBe(false);
@@ -366,7 +368,6 @@ describe("notification text and config", () => {
       "https://example.com/hook",
       "https://metadata.example.com/hook",
       "https://hooks.slack.com/services/T/B/x",
-      "http://example.com/hook",
     ]) {
       expect(parseChannelInput({ kind: "webhook", url }).ok, url).toBe(true);
     }

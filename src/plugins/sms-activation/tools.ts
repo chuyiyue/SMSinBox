@@ -6,6 +6,8 @@ import { hasPermission, type AuthedToken } from "../../routes/ext-auth";
 import type { McpToolDefinition, McpToolResult, PluginContext } from "../core/types";
 import { findAccountScoped, findOrderScoped, listOrdersScoped } from "./store";
 import { classifyProviderError, heroSmsGet, parseBalance, providerCapabilities } from "./herosms";
+import { accountCircuitOpen } from "./purchase";
+import { circuitBreakAccount } from "./store";
 import { openAccountKey, providerRateAllows } from "./purchase";
 
 const stringSchema = { type: "string" };
@@ -73,14 +75,19 @@ export const tools: readonly McpToolDefinition[] = [
       if (!hasPermission(token, "sa:balance")) return denied("sa:balance");
       const account = await accountOf(args, token, plugin);
       if (!account) return text("账号不存在", { account_id: String(args.account_id ?? ""), balance_minor: null, currency: "USD" });
+      // Circuit breaker (A04): a bad key stops outbound calls on the account.
+      if (accountCircuitOpen(account)) return text("账号已因坏密钥熔断，请重新保存 API Key", { account_id: account.id, balance_minor: null, currency: account.currency });
       const apiKey = await openAccountKey(plugin, account);
       if (!apiKey || !(await providerRateAllows(plugin, account.id))) {
         return text("凭证不可用或请求过于频繁", { account_id: account.id, balance_minor: null, currency: account.currency });
       }
       try {
-        const response = await heroSmsGet(apiKey, "getBalance", {});
+        const response = await heroSmsGet(apiKey, "getBalance", {}, plugin.signal);
         const providerError = classifyProviderError(response);
-        if (providerError) return text(`供应商错误: ${providerError.kind}`, { account_id: account.id, balance_minor: null, currency: account.currency });
+        if (providerError) {
+          if (providerError.kind === "bad_key") await circuitBreakAccount(plugin.env.DB, account.id, plugin.now);
+          return text(`供应商错误: ${providerError.kind}`, { account_id: account.id, balance_minor: null, currency: account.currency });
+        }
         const balanceMinor = parseBalance(response.text);
         return text(
           `余额: ${balanceMinor === null ? "未知" : `${balanceMinor} ${account.currency} (最小单位)`}`,
@@ -117,6 +124,8 @@ export const tools: readonly McpToolDefinition[] = [
       if (!hasPermission(token, "sa:catalog")) return denied("sa:catalog");
       const account = await accountOf(args, token, plugin);
       if (!account) return text("账号不存在", { kind: "error", raw: "" });
+      // Circuit breaker (A04): a bad key stops outbound calls on the account.
+      if (accountCircuitOpen(account)) return text("账号已因坏密钥熔断，请重新保存 API Key", { kind: "error", raw: "" });
       const apiKey = await openAccountKey(plugin, account);
       if (!apiKey || !(await providerRateAllows(plugin, account.id))) return text("凭证不可用或请求过于频繁", { kind: "error", raw: "" });
       const kind = args.kind === "services" || args.kind === "countries" ? args.kind : "prices";
@@ -127,9 +136,12 @@ export const tools: readonly McpToolDefinition[] = [
         if (typeof args.country === "number") params.country = args.country;
       }
       try {
-        const response = await heroSmsGet(apiKey, action, params);
+        const response = await heroSmsGet(apiKey, action, params, plugin.signal);
         const providerError = classifyProviderError(response);
-        if (providerError) return text(`供应商错误: ${providerError.kind}`, { kind, raw: "" });
+        if (providerError) {
+          if (providerError.kind === "bad_key") await circuitBreakAccount(plugin.env.DB, account.id, plugin.now);
+          return text(`供应商错误: ${providerError.kind}`, { kind, raw: "" });
+        }
         return text(response.text.slice(0, 2000), { kind, raw: response.text.slice(0, 4000) });
       } catch {
         return text("供应商请求失败", { kind, raw: "" });

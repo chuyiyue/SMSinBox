@@ -42,9 +42,13 @@ export async function runScheduledPlugins(env: Env, ctx: WaitCtx): Promise<Sched
       results.push({ id, ok: true, skipped: true });
       continue;
     }
-    const pluginCtx = await buildPluginContext({ id, env, status, ctx, now });
+    // The timeout aborts a real signal that is propagated into the plugin
+    // context (A04): the plugin loop stops starting new outbound requests
+    // instead of only losing the Promise.race.
+    const controller = new AbortController();
+    const pluginCtx = await buildPluginContext({ id, env, status, ctx, now, signal: controller.signal });
     try {
-      await withTimeout(module.scheduled!(pluginCtx), PLUGIN_TASK_TIMEOUT_MS);
+      await withTimeout(module.scheduled!(pluginCtx), PLUGIN_TASK_TIMEOUT_MS, controller);
       results.push({ id, ok: true, skipped: false });
     } catch (error) {
       logError({ message: "plugin_scheduled_failed", plugin_id: id, error: errorText(error) });
@@ -71,13 +75,18 @@ async function safeDraining(
   }
 }
 
-async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+async function withTimeout<T>(promise: Promise<T>, ms: number, controller?: AbortController): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       promise,
       new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("plugin_task_timeout")), ms);
+        timer = setTimeout(() => {
+          // Cancel the propagated signal too: the plugin's in-flight work
+          // sees the abort instead of running past the task budget.
+          controller?.abort(new Error("plugin_task_timeout"));
+          reject(new Error("plugin_task_timeout"));
+        }, ms);
       }),
     ]);
   } finally {

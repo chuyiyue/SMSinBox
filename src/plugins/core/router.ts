@@ -125,7 +125,9 @@ async function dispatch(
     token = auth;
   }
 
-  const pluginCtx = await buildPluginContext({ id, env, status, ctx, now });
+  // The HTTP request's own signal is propagated so a disconnected client or
+  // runtime cancellation stops the plugin's outbound work (A04).
+  const pluginCtx = await buildPluginContext({ id, env, status, ctx, now, signal: request.signal });
   // Short-lived route params are attached without widening PluginContext.
   const requestWithParams = withParams(request, params);
   try {

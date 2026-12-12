@@ -1,6 +1,7 @@
 import { bytesToBase64 } from "./auth";
 import { insertPushLogs, type PushLogInput } from "./db";
 import { logError, logInfo } from "./log";
+import { cancelBody, readBodyCapped } from "./stream-read";
 import { openSmtpSocket, sendSmtp, SmtpError, type LineSocket } from "./smtp";
 import { sourceLangLabel, sourceLangLabelEn } from "./translate";
 import type { NotifyChannelRow } from "./types";
@@ -49,6 +50,13 @@ export interface WebhookConfig {
   body_template?: string;
   content_type?: string;
   success_rule?: WebhookSuccessRule;
+  /**
+   * Internal marker for legacy channels that were stored while plain http was
+   * still accepted (A05). Set only by the storage reload path — never by
+   * create/edit validation, which is https-only — so an existing http channel
+   * keeps working instead of being silently cut off. Never user-writable.
+   */
+  legacy_http?: boolean;
 }
 
 export interface NotifyxConfig {
@@ -145,6 +153,8 @@ export function isSecretHeaderName(name: string): boolean {
 // Webhook template variables (§3.1). Names are case-sensitive; unknown
 // variables are preserved verbatim and reported at save time.
 const TEMPLATE_RE = /\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}/g;
+// Non-global twin for stateful-safe .test() checks (A05 host-part validation).
+const TEMPLATE_RE_STATIC = /\{\{[A-Za-z_][A-Za-z0-9_]*\}\}/;
 const KNOWN_TEMPLATE_VARS = new Set(["title", "text", "code", "timestamp", "timestamp_unix", "channel_note"]);
 
 const WEBHOOK_METHODS = ["GET", "POST", "PUT", "PATCH"] as const;
@@ -308,8 +318,18 @@ function notificationBody(input: {
   return `${label}\n${translated}\n\n（原文）\n${input.content}`;
 }
 
+export interface ParseChannelOptions {
+  /**
+   * A05: storage reload passes true so a legacy http webhook channel keeps
+   * loading (and sending) instead of being silently cut off. Create/edit
+   * paths leave it false: new or edited webhook channels must be https.
+   */
+  allowLegacyWebhookHttp?: boolean;
+}
+
 export function parseChannelInput(
   value: unknown,
+  options: ParseChannelOptions = {},
 ): { ok: true; kind: NotifyKind; config: ChannelConfig } | { ok: false; error: string } {
   if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, error: "请求体无效" };
   const record = value as Record<string, unknown>;
@@ -317,7 +337,7 @@ export function parseChannelInput(
   if (record.kind === "wecom") return parseWecom(record);
   if (record.kind === "bark") return parseBark(record);
   if (record.kind === "email") return parseEmail(record);
-  if (record.kind === "webhook") return parseWebhook(record);
+  if (record.kind === "webhook") return parseWebhook(record, options);
   if (record.kind === "notifyx") return parseNotifyx(record);
   if (record.kind === "meowpush") return parseMeowpush(record);
   if (record.kind === "feishu") return parseFeishu(record);
@@ -333,7 +353,10 @@ export function channelFromRow(row: NotifyChannelRow): StoredChannel | null {
   } catch {
     return null;
   }
-  const checked = parseChannelInput({ kind: row.kind, ...(asRecord(parsed) ?? {}) });
+  // A05: stored rows were validated under the rules of their save time, so a
+  // legacy plain-http webhook still loads (marked legacy_http) and keeps
+  // sending; new/edited channels are validated https-only.
+  const checked = parseChannelInput({ kind: row.kind, ...(asRecord(parsed) ?? {}) }, { allowLegacyWebhookHttp: true });
   if (!checked.ok) return null;
   return {
     id: row.id,
@@ -875,6 +898,20 @@ async function deliverWebhook(
 ): Promise<void> {
   const vars = buildTemplateVars(payload, channelNote, Date.now());
   const url = renderTemplate(config.url, vars, escapeUrlComponent);
+  // A05: re-validate the PARSED, RENDERED target at send time (the save-time
+  // check alone cannot see what the template produced). https-only unless this
+  // is a legacy stored http channel; the blocked-host semantics are unchanged.
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    throw new Error("Webhook 目标地址无效");
+  }
+  if (target.protocol !== "https:" && config.legacy_http !== true) {
+    throw new Error("Webhook 目标必须是 https 地址");
+  }
+  if (target.username || target.password) throw new Error("Webhook 目标地址无效");
+  if (isBlockedHost(target.hostname)) throw new Error("Webhook 目标主机被拒绝");
   const method = config.method ?? "POST";
   const contentType = (config.content_type ?? "").trim() || "application/json";
   const headers = new Headers();
@@ -904,11 +941,19 @@ async function deliverWebhook(
     const thrown = error instanceof Error ? error.message : "Webhook 请求失败";
     throw new Error(redactWebhookSecrets(thrown, config));
   }
-  const parsed = await readJsonLimited(response);
   if (!webhookStatusOk(response, config.success_rule)) {
+    // A06: a failed status needs no body — cancel it instead of buffering.
+    await cancelBody(response);
     throw new Error(`Webhook 返回 ${response.status}`);
   }
-  if (!webhookBodyOk(parsed, config.success_rule)) {
+  const rule = config.success_rule;
+  if (rule && !rule.json_path && !("equals" in rule)) {
+    // Status-only success rule: the body is never parsed, cancel it directly.
+    await cancelBody(response);
+    return;
+  }
+  const parsed = await readJsonLimited(response);
+  if (!webhookBodyOk(parsed, rule)) {
     throw new Error("Webhook拒绝了这条通知");
   }
 }
@@ -944,10 +989,15 @@ async function postJson(
   check?.(parsed);
 }
 
+// A06: notification JSON parsing keeps its 4_000 truncation semantic, but the
+// body is now read through the shared capped reader — declared Content-Length
+// is checked first and the reader is cancelled the moment the cap is exceeded.
+const NOTIFY_JSON_MAX_BYTES = 4_000;
+
 async function readJsonLimited(response: Response): Promise<unknown> {
   let text: string;
   try {
-    text = await response.text();
+    text = (await readBodyCapped(response, NOTIFY_JSON_MAX_BYTES)).text;
   } catch {
     throw new NotifyDeliveryError("response_read_error", true);
   }
@@ -1059,9 +1109,19 @@ function parseEmail(record: Record<string, unknown>): { ok: true; kind: "email";
   };
 }
 
-function parseWebhook(record: Record<string, unknown>): { ok: true; kind: "webhook"; config: WebhookConfig } | { ok: false; error: string } {
+function parseWebhook(
+  record: Record<string, unknown>,
+  options: ParseChannelOptions = {},
+): { ok: true; kind: "webhook"; config: WebhookConfig } | { ok: false; error: string } {
   const raw = stringField(record, "url");
   if (!raw) return { ok: false, error: "Webhook URL 不能为空" };
+  // A05: template variables may sit in the path / query / request body, but
+  // never in the authority (userinfo@host:port) — otherwise the SMS content
+  // could steer the outbound target host. Reject before URL parsing.
+  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/.exec(raw)?.[1] ?? "";
+  if (TEMPLATE_RE_STATIC.test(authority)) {
+    return { ok: false, error: "Webhook URL 的主机部分不能包含模板变量" };
+  }
   // Template variables may sit in the URL; validate a probe with them
   // replaced so {{...}} cannot break URL parsing or the host check.
   const probe = raw.replace(TEMPLATE_RE, "0");
@@ -1069,16 +1129,21 @@ function parseWebhook(record: Record<string, unknown>): { ok: true; kind: "webho
   try {
     url = new URL(probe);
   } catch {
-    return { ok: false, error: "Webhook URL 必须是 http/https 地址" };
+    return { ok: false, error: "Webhook URL 必须是 https 地址" };
   }
-  if (!(["http:", "https:"] as const).includes(url.protocol as "http:" | "https:")) {
-    return { ok: false, error: "Webhook URL 必须是 http/https 地址" };
+  // A05: new/edited webhook channels are https-only. A legacy stored http
+  // channel is accepted only on the storage reload path and marked, so it is
+  // not silently cut off (see channelFromRow).
+  const allowHttp = options.allowLegacyWebhookHttp === true && url.protocol === "http:";
+  if (url.protocol !== "https:" && !allowHttp) {
+    return { ok: false, error: "Webhook URL 必须是 https 地址" };
   }
-  if (url.username || url.password) return { ok: false, error: "Webhook URL 必须是 http/https 地址" };
-  if (isBlockedHost(url.hostname)) return { ok: false, error: "Webhook URL 必须是 http/https 地址" };
+  if (url.username || url.password) return { ok: false, error: "Webhook URL 必须是 https 地址" };
+  if (isBlockedHost(url.hostname)) return { ok: false, error: "Webhook URL 必须是 https 地址" };
   // Keep the raw string when it carries variables (URL normalization would
   // percent-encode the braces); otherwise store the normalized form.
   const config: WebhookConfig = { url: raw.includes("{{") ? raw : url.toString() };
+  if (allowHttp) config.legacy_http = true;
 
   const method = stringField(record, "method").toUpperCase();
   if (method) {
