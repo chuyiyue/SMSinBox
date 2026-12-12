@@ -1893,7 +1893,10 @@ export async function getExtMessage(
   scopeDeviceIds: string[], // empty = all devices
   contentKey: ContentKey,
 ): Promise<MessageView | null> {
-  const where = ["m.id = ?", "d.user_id = ?"];
+  // A10: hidden GV messages stay hidden on the external detail path too —
+  // same condition as the list/OTP queries, so a known ID returns 404.
+  // The admin filtered view uses its own query and is unaffected.
+  const where = ["m.id = ?", "d.user_id = ?", GV_NOT_HIDDEN_SQL];
   const binds: Array<string | number> = [messageId, userId];
   if (scopeDeviceIds.length > 0) {
     const placeholders = scopeDeviceIds.map(() => "?").join(", ");

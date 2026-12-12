@@ -142,6 +142,76 @@ export async function findOrder(db: D1Database, id: string): Promise<OrderRow | 
   return db.prepare("SELECT * FROM sa_orders WHERE id = ?").bind(id).first<OrderRow>();
 }
 
+// ── Token-scope-limited reads (security fix A01). An empty scopeDeviceIds
+// means the token is authorized for ALL devices and keeps the legacy
+// unscoped behavior. A non-empty scope additionally constrains the owning
+// user AND the account's virtual device at SQL level; accounts with no
+// assigned device (device_id IS NULL) can never match a scoped token. ──────
+
+/** Orders whose provider account belongs to a device inside the token scope. */
+export async function listOrdersScoped(
+  db: D1Database,
+  userId: string,
+  scopeDeviceIds: readonly string[],
+  limit: number,
+): Promise<OrderRow[]> {
+  if (scopeDeviceIds.length === 0) {
+    const result = await db.prepare("SELECT * FROM sa_orders ORDER BY created_at DESC LIMIT ?").bind(limit).all<OrderRow>();
+    return result.results;
+  }
+  const placeholders = scopeDeviceIds.map(() => "?").join(", ");
+  const result = await db
+    .prepare(
+      `SELECT o.* FROM sa_orders o
+       JOIN sa_accounts a ON a.id = o.account_id
+       JOIN devices d ON d.id = a.device_id
+       WHERE d.user_id = ? AND a.device_id IN (${placeholders})
+       ORDER BY o.created_at DESC LIMIT ?`,
+    )
+    .bind(userId, ...scopeDeviceIds, limit)
+    .all<OrderRow>();
+  return result.results;
+}
+
+/** One order, only when its provider account's device is inside the scope. */
+export async function findOrderScoped(
+  db: D1Database,
+  userId: string,
+  scopeDeviceIds: readonly string[],
+  orderId: string,
+): Promise<OrderRow | null> {
+  if (scopeDeviceIds.length === 0) return findOrder(db, orderId);
+  const placeholders = scopeDeviceIds.map(() => "?").join(", ");
+  return db
+    .prepare(
+      `SELECT o.* FROM sa_orders o
+       JOIN sa_accounts a ON a.id = o.account_id
+       JOIN devices d ON d.id = a.device_id
+       WHERE o.id = ? AND d.user_id = ? AND a.device_id IN (${placeholders})`,
+    )
+    .bind(orderId, userId, ...scopeDeviceIds)
+    .first<OrderRow>();
+}
+
+/** One provider account, only when its virtual device is inside the scope. */
+export async function findAccountScoped(
+  db: D1Database,
+  userId: string,
+  scopeDeviceIds: readonly string[],
+  accountId: string,
+): Promise<AccountRow | null> {
+  if (scopeDeviceIds.length === 0) return findAccount(db, accountId);
+  const placeholders = scopeDeviceIds.map(() => "?").join(", ");
+  return db
+    .prepare(
+      `SELECT a.* FROM sa_accounts a
+       JOIN devices d ON d.id = a.device_id
+       WHERE a.id = ? AND d.user_id = ? AND a.device_id IN (${placeholders})`,
+    )
+    .bind(accountId, userId, ...scopeDeviceIds)
+    .first<AccountRow>();
+}
+
 /** Open orders that the poller should still settle (next_poll_at due first). */
 export async function listOpenOrders(db: D1Database, now: number, limit = 20): Promise<OrderRow[]> {
   const result = await db

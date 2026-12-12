@@ -234,26 +234,17 @@ export function parseKeywordTexts(raw: readonly unknown[]): string[] {
 }
 
 /**
- * Replace the keyword set atomically. Keywords that stay keep their
- * expansions; removed keywords are deleted with their expansions. The
- * settings row's rules_version moves so stale expansion caches can be
- * detected. Switching to allowlist with an empty result is refused.
+ * Build the keyword-replacement statements shared by saveKeywordSet and the
+ * atomic filter update (A03). Keywords that stay keep their expansions;
+ * removed keywords are deleted with their expansions.
  */
-export async function saveKeywordSet(
+function keywordReplaceStatements(
   db: D1Database,
-  texts: readonly unknown[],
+  existing: readonly KeywordRow[],
+  parsed: readonly string[],
   now: number,
-): Promise<KeywordRow[]> {
-  await ensureFilterSettingsRow(db, now);
-  const parsed = parseKeywordTexts(texts);
-  if (parsed.length === 0) {
-    const settings = await readFilterSettings(db);
-    if (settings.mode === "allowlist") {
-      throw new KeywordError("白名单模式下不能清空关键词，请先切换回全部短信");
-    }
-  }
+): D1PreparedStatement[] {
   const wanted = new Map(parsed.map((text) => [normalizeForMatch(text), text]));
-  const existing = await listKeywords(db);
   const statements: D1PreparedStatement[] = [];
   for (const row of existing) {
     if (!wanted.has(row.normalized)) {
@@ -270,6 +261,29 @@ export async function saveKeywordSet(
         .bind(crypto.randomUUID(), text, normalized, now, now),
     );
   }
+  return statements;
+}
+
+/**
+ * Replace the keyword set atomically. The settings row's rules_version moves
+ * so stale expansion caches can be detected. Switching to allowlist with an
+ * empty result is refused.
+ */
+export async function saveKeywordSet(
+  db: D1Database,
+  texts: readonly unknown[],
+  now: number,
+): Promise<KeywordRow[]> {
+  await ensureFilterSettingsRow(db, now);
+  const parsed = parseKeywordTexts(texts);
+  if (parsed.length === 0) {
+    const settings = await readFilterSettings(db);
+    if (settings.mode === "allowlist") {
+      throw new KeywordError("白名单模式下不能清空关键词，请先切换回全部短信");
+    }
+  }
+  const existing = await listKeywords(db);
+  const statements = keywordReplaceStatements(db, existing, parsed, now);
   statements.push(
     db
       .prepare("UPDATE gv_filter_settings SET rules_version = rules_version + 1, updated_at = ? WHERE id = 1")
@@ -285,6 +299,103 @@ export async function saveKeywordSet(
     });
   }
   return saved;
+}
+
+export interface AtomicFilterUpdate {
+  expectedRevision: number;
+  mode?: FilterMode;
+  smartEnabled?: boolean;
+  filterEnabled?: boolean;
+  strictSource?: boolean;
+  /** When present, the keyword set is replaced in the same atomic update. */
+  keywords?: readonly unknown[];
+  now: number;
+}
+
+export type AtomicFilterUpdateResult = { conflict: true } | { conflict: false; settings: FilterSettingsRow };
+
+/**
+ * A03: apply a keyword replacement and a settings change as ONE atomic
+ * update. A single D1 batch carries a revision guard, the keyword
+ * replacement, the rules_version bump and the settings UPDATE; if the stored
+ * revision has moved on, the guard INSERT collides with the singleton row
+ * (id = 1) and aborts the whole batch, so a conflicting update can never
+ * land the keywords without the settings (or vice versa). When no settings
+ * field is given, only the keyword set moves (revision unchanged), matching
+ * the previous MCP behavior.
+ */
+export async function applyFilterUpdate(db: D1Database, input: AtomicFilterUpdate): Promise<AtomicFilterUpdateResult> {
+  await ensureFilterSettingsRow(db, input.now);
+  const previous = await readFilterSettings(db);
+  if (previous.revision !== input.expectedRevision) return { conflict: true };
+  const mode = input.mode ?? previous.mode;
+  const smartEnabled = input.smartEnabled ?? previous.smartEnabled;
+  const filterEnabled = input.filterEnabled ?? previous.filterEnabled;
+  const strictSource = input.strictSource ?? previous.strictSource;
+  const parsed = input.keywords !== undefined ? parseKeywordTexts(input.keywords) : null;
+  const wantsSettings =
+    input.mode !== undefined ||
+    typeof input.smartEnabled === "boolean" ||
+    typeof input.filterEnabled === "boolean" ||
+    typeof input.strictSource === "boolean";
+  if (parsed && mode === "allowlist" && parsed.length === 0) {
+    throw new KeywordError("关键词白名单至少需要一个有效关键词，请先切换回全部短信");
+  }
+  if (mode === "allowlist") {
+    const usable = parsed ? parsed.length : await countEnabledKeywords(db);
+    if (usable === 0) throw new KeywordError("关键词白名单至少需要一个有效关键词");
+  }
+  const statements: D1PreparedStatement[] = [
+    // Revision guard: matches only while the stored revision is unchanged;
+    // otherwise the INSERT hits the existing singleton row and, because a D1
+    // batch is all-or-nothing, rolls back every statement below.
+    db
+      .prepare(
+        `INSERT INTO gv_filter_settings (id, mode, smart_enabled, compat_accept_unverified, filter_enabled, strict_source, revision, rules_version, updated_at)
+         SELECT id, mode, smart_enabled, compat_accept_unverified, filter_enabled, strict_source, revision, rules_version, updated_at
+         FROM gv_filter_settings WHERE id = 1 AND revision <> ?`,
+      )
+      .bind(input.expectedRevision),
+  ];
+  if (parsed) {
+    statements.push(...keywordReplaceStatements(db, await listKeywords(db), parsed, input.now));
+    statements.push(
+      db.prepare("UPDATE gv_filter_settings SET rules_version = rules_version + 1, updated_at = ? WHERE id = 1").bind(input.now),
+    );
+  }
+  if (wantsSettings) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE gv_filter_settings
+           SET mode = ?, smart_enabled = ?, compat_accept_unverified = ?, filter_enabled = ?, strict_source = ?, revision = revision + 1, updated_at = ?
+           WHERE id = 1 AND revision = ?`,
+        )
+        .bind(
+          mode,
+          smartEnabled ? 1 : 0,
+          previous.compatAcceptUnverified ? 1 : 0,
+          filterEnabled ? 1 : 0,
+          strictSource ? 1 : 0,
+          input.now,
+          input.expectedRevision,
+        ),
+    );
+  }
+  try {
+    await db.batch(statements);
+  } catch {
+    return { conflict: true };
+  }
+  const updated = await readFilterSettings(db);
+  const expectedNext = wantsSettings ? input.expectedRevision + 1 : input.expectedRevision;
+  if (updated.revision !== expectedNext) return { conflict: true };
+  if (wantsSettings) {
+    await syncFilterDisplayState(db, previous, updated).catch((error) => {
+      logError({ message: "gv_filter_sync_failed", error: errorText(error) });
+    });
+  }
+  return { conflict: false, settings: updated };
 }
 
 /** Insert the built-in concept terms for one keyword (idempotent). */

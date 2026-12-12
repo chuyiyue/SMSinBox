@@ -14,13 +14,11 @@ import {
   softDeleteAddress,
 } from "./address-book";
 import {
+  applyFilterUpdate,
   KeywordError,
   listExpansions,
   listKeywords,
-  parseKeywordTexts,
   readFilterSettings,
-  saveKeywordSet,
-  writeFilterSettings,
   type FilterMode,
 } from "./keywords";
 import { readDiagnostics } from "./diagnostics";
@@ -229,10 +227,13 @@ export const tools: readonly McpToolDefinition[] = [
       required: ["mode", "smart_enabled", "filter_enabled", "strict_source", "keywords"],
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
-    permission: "devices:read",
+    // A03: the intake rules are global (they cover every GV address), so
+    // reading them requires the dedicated GV admin permission, not a
+    // per-device read permission.
+    permission: "gv:admin",
     handler: async (_args, _env, token, plugin: PluginContext, signal): Promise<McpToolResult> => {
       if (signal.aborted) return { content: [{ type: "text", text: "已取消" }], isError: true };
-      if (!hasPermission(token, "devices:read")) return denied("devices:read");
+      if (!hasPermission(token, "gv:admin")) return denied("gv:admin");
       const settings = await readFilterSettings(plugin.env.DB);
       const keywords = await listKeywords(plugin.env.DB);
       const expansions = await listExpansions(plugin.env.DB);
@@ -282,50 +283,47 @@ export const tools: readonly McpToolDefinition[] = [
       required: ["mode", "revision"],
     },
     annotations: { readOnlyHint: false, openWorldHint: false },
-    permission: "devices:create",
+    // A03: the intake rules are global, so writing them is reserved for the
+    // dedicated GV admin permission and refused outright for tokens that
+    // carry a device scope — a scoped token must never be able to change
+    // filtering for addresses outside its scope. The admin panel keeps its
+    // own session-based route and is unaffected.
+    permission: "gv:admin",
     handler: async (args, _env, token, plugin: PluginContext, signal): Promise<McpToolResult> => {
       if (signal.aborted) return { content: [{ type: "text", text: "已取消" }], isError: true };
-      if (!hasPermission(token, "devices:create")) return denied("devices:create");
+      if (!hasPermission(token, "gv:admin")) return denied("gv:admin");
+      if (token.device_scope.length > 0) return denied("gv:admin（全局规则不授予设备范围受限的令牌）");
       const revision = Number(args.revision);
       const current = await readFilterSettings(plugin.env.DB);
       if (!Number.isSafeInteger(revision) || current.revision !== revision) {
         return text("设置已被更新，请刷新后重试", null);
       }
       const mode = (args.mode === "all" || args.mode === "allowlist" ? args.mode : undefined) as FilterMode | undefined;
-      if (Array.isArray(args.keywords)) {
-        try {
-          const parsed = parseKeywordTexts(args.keywords as readonly unknown[]);
-          if ((mode ?? current.mode) === "allowlist" && parsed.length === 0) {
-            return text("关键词白名单至少需要一个有效关键词，请先切换回全部短信", null);
-          }
-          await saveKeywordSet(plugin.env.DB, args.keywords as readonly unknown[], Date.now());
-        } catch (error) {
-          if (error instanceof KeywordError) return text(error.message, null);
-          throw error;
-        }
-      }
-      if (mode !== undefined || typeof args.smart_enabled === "boolean" || typeof args.filter_enabled === "boolean" || typeof args.strict_source === "boolean") {
-        try {
-          const updated = await writeFilterSettings(plugin.env.DB, {
-            expectedRevision: revision,
-            mode,
-            smartEnabled: typeof args.smart_enabled === "boolean" ? args.smart_enabled : undefined,
-            filterEnabled: typeof args.filter_enabled === "boolean" ? args.filter_enabled : undefined,
-            strictSource: typeof args.strict_source === "boolean" ? args.strict_source : undefined,
-            now: Date.now(),
-          });
-          if (!updated) return text("设置已被更新，请刷新后重试", null);
+      try {
+        // Keyword replacement and the settings version check land in one
+        // atomic update: a revision conflict rolls both back.
+        const result = await applyFilterUpdate(plugin.env.DB, {
+          expectedRevision: revision,
+          mode,
+          smartEnabled: typeof args.smart_enabled === "boolean" ? args.smart_enabled : undefined,
+          filterEnabled: typeof args.filter_enabled === "boolean" ? args.filter_enabled : undefined,
+          strictSource: typeof args.strict_source === "boolean" ? args.strict_source : undefined,
+          keywords: Array.isArray(args.keywords) ? (args.keywords as readonly unknown[]) : undefined,
+          now: Date.now(),
+        });
+        if (result.conflict) return text("设置已被更新，请刷新后重试", null);
+        const updated = result.settings;
+        if (mode !== undefined || typeof args.smart_enabled === "boolean" || typeof args.filter_enabled === "boolean" || typeof args.strict_source === "boolean") {
           return text(`已保存，接收模式 ${updated.mode === "allowlist" ? "关键词白名单" : "全部短信"}`, {
             mode: updated.mode,
             revision: updated.revision,
           });
-        } catch (error) {
-          if (error instanceof KeywordError) return text(error.message, null);
-          throw error;
         }
+        return text("已保存", { mode: updated.mode, revision: updated.revision });
+      } catch (error) {
+        if (error instanceof KeywordError) return text(error.message, null);
+        throw error;
       }
-      const refreshed = await readFilterSettings(plugin.env.DB);
-      return text("已保存", { mode: refreshed.mode, revision: refreshed.revision });
     },
   },
   {

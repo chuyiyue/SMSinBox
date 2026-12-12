@@ -18,7 +18,10 @@ export type ExtPermission =
   | "devices:read"
   | "devices:status"
   | "devices:create"
-  | "devices:push";
+  | "devices:push"
+  | "sa:balance"
+  | "sa:catalog"
+  | "gv:admin";
 
 export const EXT_PERMISSIONS: ExtPermission[] = [
   "messages:read",
@@ -27,6 +30,9 @@ export const EXT_PERMISSIONS: ExtPermission[] = [
   "devices:status",
   "devices:create",
   "devices:push",
+  "sa:balance",
+  "sa:catalog",
+  "gv:admin",
 ];
 
 export interface AuthedToken {
