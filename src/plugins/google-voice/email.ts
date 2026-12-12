@@ -29,7 +29,7 @@ import { consumeRateLimit } from "../../db";
 import type { EmailDisposition, EmailEvent, PluginContext } from "../core/types";
 import { decodeMimeHeader } from "../core/email-limits";
 import { resolveIncomingAddress, touchAddressReceived } from "./address-book";
-import { headerBlockOf, verifySource } from "./auth";
+import { addressOfHeader, AUTHENTICATED_SOURCE_DOMAINS, domainOf, headerBlockOf, verifySource } from "./auth";
 import { bumpDiagnostic } from "./diagnostics";
 import { deliveryKeyDigest, recordDeliveryKey } from "./delivery";
 import { extractConfirmationCode, extractConfirmationLink, plainConfirmationPayload, recordConfirmation } from "./confirmations";
@@ -193,6 +193,19 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
   const subject = decodeMimeHeader(topHeaders.get("subject") ?? "");
   const sender = decodeMimeHeader(topHeaders.get("from") ?? event.from);
 
+  // A02 (audit 2026-12-12): a Cloudflare DMARC pass only proves the DOMAIN of
+  // the original sender, so the stored source verdict stays verdict-only
+  // metadata. Automation additionally requires the visible From addr-spec to
+  // be one of the accepted authenticated forwarding identities (the sender
+  // accounts this address's forward is bound to) — a domain-level pass for a
+  // lookalike or non-Google From never unlocks push/OTP/AI.
+  const fromAddress = addressOfHeader(sender);
+  const fromDomain = fromAddress === null ? null : domainOf(fromAddress);
+  const boundTrusted =
+    sourceState === "trusted" &&
+    fromDomain !== null &&
+    AUTHENTICATED_SOURCE_DOMAINS.includes(fromDomain as never);
+
   // 4) Gmail forward confirmation (v5 §3, any language): diverted before any
   //    SMS logic. It always reaches the admin regardless of filter settings;
   //    since 0.2.29 the mail content (text + HTML) is stored with the
@@ -267,6 +280,13 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
   if (strictHide) await bumpDiagnostic(env.DB, address.id, "source_filtered", now);
   if (!keywordMatched) await bumpDiagnostic(env.DB, address.id, "keyword_filtered", now);
 
+  // A02 (audit 2026-12-12): automation — push notifications, OTP/AI
+  // recognition and AI translation — runs only for a trusted, bound
+  // forwarding identity with readable filter config. Fail-closed on a
+  // settings read failure: the mail is still stored and stays visible
+  // (receive-first untouched), only the automation pauses.
+  const automation = settings !== null && boundTrusted;
+
   // 6) Unified ingest (v5 §8). The device is the address's stable virtual
   //    source (adapter detail); the source triple carries the stable
   //    address id and the recipient snapshot keeps the address as received.
@@ -297,9 +317,9 @@ export async function handleEmail(event: EmailEvent, ctx: PluginContext): Promis
     clientId: transportId,
     clientIdPolicy: "best-effort",
     source: { source_type: "google-voice", source_ref: address.id, source_external_id: deliveryKey },
-    gv: { filterState: hidden ? "hidden" : null, filterReason, sourceState },
-    translate: hidden ? false : undefined,
-    recognize: hidden ? false : undefined,
+    gv: { filterState: hidden ? "hidden" : null, filterReason, sourceState, automation },
+    translate: hidden || !automation ? false : undefined,
+    recognize: hidden || !automation ? false : undefined,
   });
   if (!result.ok) {
     // A transient/DB failure must not look like success; throw so the SMTP
