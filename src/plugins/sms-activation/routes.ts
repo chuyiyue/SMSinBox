@@ -4,6 +4,7 @@ import { sha256Hex } from "../../auth";
 import type { PluginContext, RouteDefinition } from "../core/types";
 import { routeParams } from "../core/router";
 import {
+  circuitBreakAccount,
   confirmOrder,
   findOrder,
   findOrderByRequestKey,
@@ -15,7 +16,7 @@ import {
 } from "./store";
 import type { OrderRow } from "./store";
 import { signConfirmToken, validatePurchaseInput } from "./orders";
-import { commandOrder, openAccountKey, purchaseConfirmedOrder, reconcileUnknownOrder, syncOrder, providerRateAllows, PurchaseError } from "./purchase";
+import { accountCircuitOpen, commandOrder, openAccountKey, purchaseConfirmedOrder, reconcileUnknownOrder, syncOrder, providerRateAllows, PurchaseError } from "./purchase";
 import { createAccount, removeAccount, replaceAccountKey, toggleAccount } from "./accounts";
 import { classifyProviderError, heroSmsGet, parseBalance, providerCapabilities, type ProviderResponse } from "./herosms";
 import { toMinorUnits } from "./money";
@@ -58,15 +59,23 @@ async function providerRead(
 ): Promise<{ error: Response } | { response: ProviderResponse }> {
   const account = await plugin.env.DB.prepare("SELECT * FROM sa_accounts WHERE id = ?").bind(accountId).first();
   if (!account) return { error: json({ ok: false, error: "账号不存在" }, 404) } as const;
+  // Circuit breaker (A04): a bad key stops all outbound calls on the account
+  // until the key is replaced.
+  if (accountCircuitOpen(account as never)) {
+    return { error: json({ ok: false, error: "账号已因坏密钥熔断，请重新保存 API Key 后再试" }, 503) } as const;
+  }
   const apiKey = await openAccountKey(plugin, account as never);
   if (!apiKey) return { error: json({ ok: false, error: "凭证加密未启用或无法解密" }, 409) } as const;
   if (!(await providerRateAllows(plugin, accountId))) {
     return { error: json({ ok: false, error: "供应商请求过于频繁，请稍后再试" }, 429, { "retry-after": "5" }) } as const;
   }
   try {
-    const response = await heroSmsGet(apiKey, action, params);
+    const response = await heroSmsGet(apiKey, action, params, plugin.signal);
     const providerError = classifyProviderError(response);
-    if (providerError) return { error: json({ ok: false, error: `供应商错误: ${providerError.kind}` }, 502) } as const;
+    if (providerError) {
+      if (providerError.kind === "bad_key") await circuitBreakAccount(plugin.env.DB, accountId, plugin.now);
+      return { error: json({ ok: false, error: `供应商错误: ${providerError.kind}` }, 502) } as const;
+    }
     return { response } as const;
   } catch (error) {
     logError({ message: "sa_provider_read_failed", error: errorText(error) });

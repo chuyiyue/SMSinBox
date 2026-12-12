@@ -24,25 +24,34 @@ import {
   heroSmsGet,
   parseActivation,
   parseStatus,
+  type ProviderResponse,
   type StatusSnapshot,
 } from "./herosms";
 import { toMinorUnits } from "./money";
 import {
   appendEvent,
+  circuitBreakAccount,
   consumeProviderRate,
   PROVIDER_RPS_LIMIT,
   findAccount,
   findOrder,
+  markOrderManualReview,
+  markSmsSentConfirmed,
   orderStateForProviderError,
+  recordAccountPollFailure,
+  recordOrderPollFailure,
   recordPurchase,
   recordSync,
   releaseBudget,
+  resetAccountPollFailures,
+  resetOrderPollFailures,
   reserveBudget,
   scheduleNextPoll,
   scheduleSettle,
   settleOrder,
 } from "./store";
 import type { AccountRow, OrderRow } from "./store";
+import { HERO_RETRY_AFTER_CAP_MS } from "./herosms";
 
 /** Fallback reservation when no quote was pinned (integer minor units). */
 export const PRICE_GUESS_MINOR = 100; // 1.00 in a 2-decimal currency
@@ -52,6 +61,65 @@ export const SETTLE_AFTER_MS = 20 * 60 * 1000;
 export const POLL_INTERVAL_MS = 60_000;
 /** Backoff after a provider rate limit (respects the 50 RPS ceiling). */
 export const RATE_LIMIT_BACKOFF_MS = 30_000;
+
+// ── Stop-loss (A04): outbound discipline for the provider polling loop. ──
+/** Consecutive poll failures after which an order goes to manual review. */
+export const MAX_POLL_FAILURES = 8;
+/** Failure window: if failures span longer than this, the order goes manual. */
+export const MAX_POLL_FAILURE_WINDOW_MS = 30 * 60 * 1000;
+/** Exponential backoff base/cap for provider poll failures (ms). */
+export const POLL_BACKOFF_BASE_MS = 30_000;
+export const POLL_BACKOFF_CAP_MS = 30 * 60 * 1000;
+
+/**
+ * Next poll delay after `failures` consecutive failures. A bounded
+ * Retry-After hint from the provider is respected as-is (capped); otherwise a
+ * jittered exponential backoff applies, capped at POLL_BACKOFF_CAP_MS.
+ * There is never an immediate retry.
+ */
+export function pollBackoffMs(failures: number, retryAfterMs: number | null | undefined, rand: () => number = Math.random): number {
+  if (retryAfterMs !== null && retryAfterMs !== undefined && retryAfterMs > 0) return Math.min(retryAfterMs, HERO_RETRY_AFTER_CAP_MS);
+  const exp = Math.min(POLL_BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1), POLL_BACKOFF_CAP_MS);
+  return Math.round(exp * (0.75 + rand() * 0.5)); // jitter in [0.75x, 1.25x)
+}
+
+/** True while the account is circuit-broken (bad API key): no outbound calls. */
+export function accountCircuitOpen(account: AccountRow): boolean {
+  return account.circuit_broken_at !== null && account.circuit_broken_at !== undefined;
+}
+
+/**
+ * Persist one provider failure for the order AND the account: the account's
+ * shared poll_retry_after gate backs off (Retry-After aware), the order's
+ * failure streak grows, and at the count/window limit the order is flagged
+ * manual_review so the poller never touches it again automatically. A bad
+ * key additionally circuit-breaks the whole account.
+ */
+async function registerPollFailure(
+  ctx: PluginContext,
+  order: OrderRow,
+  account: AccountRow,
+  retryAfterMs: number | null | undefined,
+  error: unknown,
+  now: number,
+): Promise<void> {
+  const env = ctx.env;
+  if (error instanceof ProviderError && error.kind === "bad_key") {
+    await circuitBreakAccount(env.DB, account.id, now);
+    await appendEvent(env.DB, order.id, "account_circuit_broken", "bad_key", now);
+  }
+  const accountFailures = (account.poll_failures ?? 0) + 1;
+  const delay = pollBackoffMs(accountFailures, retryAfterMs);
+  await recordAccountPollFailure(env.DB, account.id, now, delay);
+  const orderFailure = await recordOrderPollFailure(env.DB, order.id, now, now + delay);
+  if (
+    orderFailure.failures >= MAX_POLL_FAILURES ||
+    now - orderFailure.firstFailureAt >= MAX_POLL_FAILURE_WINDOW_MS
+  ) {
+    await markOrderManualReview(env.DB, order.id, now);
+    await appendEvent(env.DB, order.id, "manual_review", `poll_failures=${orderFailure.failures}`, now);
+  }
+}
 
 export async function openAccountKey(ctx: PluginContext, account: AccountRow): Promise<string | null> {
   // The key is sealed with CONTENT_KEY. With encryption off it is refused for
@@ -81,6 +149,7 @@ export async function purchaseConfirmedOrder(ctx: PluginContext, order: OrderRow
   const now = ctx.now;
   const account = await findAccount(env.DB, order.account_id);
   if (!account || account.enabled !== 1) throw new PurchaseError(409, "供应商账号未启用");
+  if (accountCircuitOpen(account)) throw new PurchaseError(409, "账号已因坏密钥熔断，请重新保存 API Key 后再试");
   const apiKey = await openAccountKey(ctx, account);
   if (!apiKey) throw new PurchaseError(503, "凭证加密未启用，拒绝购买");
 
@@ -95,37 +164,44 @@ export async function purchaseConfirmedOrder(ctx: PluginContext, order: OrderRow
     throw new PurchaseError(429, "供应商请求过于频繁，请稍后再试");
   }
 
-  let activation;
+  let response: ProviderResponse;
   try {
-    const response = await heroSmsGet(apiKey, "getNumberV2", {
+    response = await heroSmsGet(apiKey, "getNumberV2", {
       service: order.service,
       country: order.country,
       operator: order.operator ?? undefined,
-    });
-    const providerError = classifyProviderError(response);
-    if (providerError) throw providerError;
-    // Some deployments answer getNumberV2 with a bare activation object.
-    activation = parseActivation(response.json);
-    if (!activation) {
-      // The request went out; we cannot prove no number was created.
-      await recordPurchase(env.DB, order.id, { state: "unknown", now });
-      await appendEvent(env.DB, order.id, "unknown_shape", response.text.slice(0, 120), now);
-      return (await findOrder(env.DB, order.id))!;
-    }
+    }, ctx.signal);
   } catch (error) {
-    if (error instanceof ProviderError) {
-      const state = orderStateForProviderError(error);
-      await recordPurchase(env.DB, order.id, { state, now });
-      await appendEvent(env.DB, order.id, "provider_error", error.kind, now);
-      if (state === "failed") await releaseBudget(env.DB, account.id, estimatedMinor, now);
-      else await scheduleNextPoll(env.DB, order.id, now + RATE_LIMIT_BACKOFF_MS, now);
-      return (await findOrder(env.DB, order.id))!;
-    }
-    // A throw that is not a classified provider error is ambiguous: record
-    // unknown and reconcile via getActiveActivations on the next poll.
+    // Network/timeout failure: persist with backoff, then record `unknown` so
+    // getActiveActivations reconciles on a later poll — never a blind retry.
+    await registerPollFailure(ctx, order, account, null, error, now);
     await recordPurchase(env.DB, order.id, { state: "unknown", now });
     await appendEvent(env.DB, order.id, "unknown_error", errorText(error), now);
-    await scheduleNextPoll(env.DB, order.id, now + RATE_LIMIT_BACKOFF_MS, now);
+    const fresh = await findOrder(env.DB, order.id);
+    await scheduleNextPoll(env.DB, order.id, Math.max(now + RATE_LIMIT_BACKOFF_MS, fresh?.next_poll_at ?? 0), now);
+    return (await findOrder(env.DB, order.id))!;
+  }
+  const providerError = classifyProviderError(response);
+  if (providerError) {
+    // Persist the failure with backoff first (bad key circuit-breaks the account).
+    await registerPollFailure(ctx, order, account, response.retryAfterMs, providerError, now);
+    const state = orderStateForProviderError(providerError);
+    await recordPurchase(env.DB, order.id, { state, now });
+    await appendEvent(env.DB, order.id, "provider_error", providerError.kind, now);
+    if (state === "failed") await releaseBudget(env.DB, account.id, estimatedMinor, now);
+    else {
+      const fresh = await findOrder(env.DB, order.id);
+      await scheduleNextPoll(env.DB, order.id, Math.max(now + RATE_LIMIT_BACKOFF_MS, fresh?.next_poll_at ?? 0), now);
+    }
+    return (await findOrder(env.DB, order.id))!;
+  }
+  await resetAccountPollFailures(env.DB, account.id, now);
+  // Some deployments answer getNumberV2 with a bare activation object.
+  const activation = parseActivation(response.json);
+  if (!activation) {
+    // The request went out; we cannot prove no number was created.
+    await recordPurchase(env.DB, order.id, { state: "unknown", now });
+    await appendEvent(env.DB, order.id, "unknown_shape", response.text.slice(0, 120), now);
     return (await findOrder(env.DB, order.id))!;
   }
 
@@ -155,9 +231,24 @@ export async function purchaseConfirmedOrder(ctx: PluginContext, order: OrderRow
 export async function syncOrder(ctx: PluginContext, order: OrderRow): Promise<OrderRow> {
   const env = ctx.env;
   const now = ctx.now;
+  // Propagated cancellation (A04): a stopped cron tick / expired lease / aborted
+  // HTTP request must not start a new provider request.
+  if (ctx.signal?.aborted) return order;
   if (!order.provider_activation_id) return order;
+  if (order.manual_review) return order; // stop-loss: manual handling only
   const account = await findAccount(env.DB, order.account_id);
   if (!account) return order;
+  // Circuit breaker (A04): a bad key stops every outbound call on the account.
+  if (accountCircuitOpen(account)) {
+    await appendEvent(env.DB, order.id, "account_circuit_open", null, now);
+    return order;
+  }
+  // Shared account backoff gate (A04): while poll_retry_after is in the future,
+  // no order of this account may start a provider request.
+  if (account.poll_retry_after !== null && account.poll_retry_after !== undefined && account.poll_retry_after > now) {
+    await scheduleNextPoll(env.DB, order.id, account.poll_retry_after, now);
+    return order;
+  }
   const apiKey = await openAccountKey(ctx, account);
   if (!apiKey) return order;
   if (!(await providerRateAllows(ctx, account.id))) {
@@ -166,21 +257,25 @@ export async function syncOrder(ctx: PluginContext, order: OrderRow): Promise<Or
     return order;
   }
 
-  let snapshot: StatusSnapshot;
+  let response: ProviderResponse;
   try {
     // getStatusV2 returns the code; fall back to the legacy text status.
-    const response = await heroSmsGet(apiKey, "getStatusV2", { id: order.provider_activation_id });
-    const providerError = classifyProviderError(response);
-    if (providerError) throw providerError;
-    snapshot = parseStatus(response.json, response.text);
+    response = await heroSmsGet(apiKey, "getStatusV2", { id: order.provider_activation_id }, ctx.signal);
   } catch (error) {
-    if (error instanceof ProviderError && error.kind === "rate_limited") {
-      await scheduleNextPoll(env.DB, order.id, now + RATE_LIMIT_BACKOFF_MS, now);
-    } else {
-      await scheduleNextPoll(env.DB, order.id, now + POLL_INTERVAL_MS, now);
-    }
+    // Persist the failure with jittered backoff (Retry-After aware) before
+    // rethrowing, so the settle loop's catch never masks the stop-loss state.
+    await registerPollFailure(ctx, order, account, null, error, now);
     throw error;
   }
+  const providerError = classifyProviderError(response);
+  if (providerError) {
+    await registerPollFailure(ctx, order, account, response.retryAfterMs, providerError, now);
+    throw providerError;
+  }
+  // The provider answered: reset both failure streaks.
+  await resetOrderPollFailures(env.DB, order.id, now);
+  await resetAccountPollFailures(env.DB, account.id, now);
+  const snapshot = parseStatus(response.json, response.text);
 
   const hadCode = Boolean(order.sms_code);
   if (snapshot.code) {
@@ -188,8 +283,22 @@ export async function syncOrder(ctx: PluginContext, order: OrderRow): Promise<Or
     const textSealed = snapshot.text ? await ctx.sealSecret(snapshot.text) : null;
     if (codeSealed) {
       await recordSync(env.DB, order.id, { smsCodeSealed: codeSealed, smsTextSealed: textSealed, now });
-      // Tell the provider we got it (idempotent per docs).
-      await safeSetStatus(apiKey, order.provider_activation_id, SET_STATUS.SMS_SENT);
+      // Tell the provider we got it (idempotent per docs) — exactly once:
+      // the success is recorded (sms_sent_confirmed) and the request draws
+      // from the same per-account budget as every other provider call.
+      if (!order.sms_sent_confirmed) {
+        const confirmed = await confirmSmsSent(ctx, account, apiKey, order.provider_activation_id);
+        if (confirmed) {
+          await markSmsSentConfirmed(env.DB, order.id, now);
+          await appendEvent(env.DB, order.id, "sms_sent_confirmed", null, now);
+        } else {
+          // The confirmation failed: count it in the same failure budget so a
+          // persistently failing setStatus converges to manual review, and do
+          // not resend within this poll.
+          await recordOrderPollFailure(env.DB, order.id, now, null);
+          await appendEvent(env.DB, order.id, "set_status_failed", null, now);
+        }
+      }
       // §7: the received SMS goes through the ONE core ingest path, tagged with
       // the source triple, so the unified inbox dedups and notifies once. A
       // repeated poll is a duplicate, never a second notification.
@@ -210,6 +319,29 @@ export async function syncOrder(ctx: PluginContext, order: OrderRow): Promise<Or
     await scheduleNextPoll(env.DB, order.id, now + POLL_INTERVAL_MS, now);
   }
   return (await findOrder(env.DB, order.id))!;
+}
+
+/**
+ * SET_STATUS.SMS_SENT confirmation. Draws from the same per-account request
+ * budget as every other provider call and honors the propagated cancel
+ * signal. Returns true only when the provider accepted it; the caller records
+ * the success so the confirmation is never sent twice.
+ */
+async function confirmSmsSent(
+  ctx: PluginContext,
+  account: AccountRow,
+  apiKey: string,
+  activationId: string,
+): Promise<boolean> {
+  if (ctx.signal?.aborted) return false;
+  if (!(await providerRateAllows(ctx, account.id))) return false;
+  try {
+    const response = await heroSmsGet(apiKey, "setStatus", { id: activationId, status: SET_STATUS.SMS_SENT }, ctx.signal);
+    return classifyProviderError(response) === null;
+  } catch (error) {
+    logError({ message: "sa_set_status_failed", error: errorText(error) });
+    return false;
+  }
 }
 
 /**
@@ -286,14 +418,6 @@ export async function ensureAccountDevice(ctx: PluginContext, account: AccountRo
     .first<DeviceRecord>();
 }
 
-async function safeSetStatus(apiKey: string, activationId: string, status: number): Promise<void> {
-  try {
-    await heroSmsGet(apiKey, "setStatus", { id: activationId, status });
-  } catch (error) {
-    logError({ message: "sa_set_status_failed", error: errorText(error) });
-  }
-}
-
 /**
  * Reconcile an order we recorded as `unknown`: ask the provider what actually
  * exists. We never re-issue a purchase here; a real number is adopted, and an
@@ -302,8 +426,18 @@ async function safeSetStatus(apiKey: string, activationId: string, status: numbe
 export async function reconcileUnknownOrder(ctx: PluginContext, order: OrderRow): Promise<OrderRow> {
   const env = ctx.env;
   const now = ctx.now;
+  if (ctx.signal?.aborted) return order;
+  if (order.manual_review) return order;
   const account = await findAccount(env.DB, order.account_id);
   if (!account) return order;
+  if (accountCircuitOpen(account)) {
+    await appendEvent(env.DB, order.id, "account_circuit_open", null, now);
+    return order;
+  }
+  if (account.poll_retry_after !== null && account.poll_retry_after !== undefined && account.poll_retry_after > now) {
+    await scheduleNextPoll(env.DB, order.id, account.poll_retry_after, now);
+    return order;
+  }
   const apiKey = await openAccountKey(ctx, account);
   if (!apiKey) return order;
   if (!(await providerRateAllows(ctx, account.id))) {
@@ -311,12 +445,20 @@ export async function reconcileUnknownOrder(ctx: PluginContext, order: OrderRow)
     return order;
   }
 
-  const response = await heroSmsGet(apiKey, "getActiveActivations", { start: 0, limit: 100 });
+  let response: ProviderResponse;
+  try {
+    response = await heroSmsGet(apiKey, "getActiveActivations", { start: 0, limit: 100 }, ctx.signal);
+  } catch (error) {
+    await registerPollFailure(ctx, order, account, null, error, now);
+    throw error;
+  }
   const providerError = classifyProviderError(response);
   if (providerError) {
-    await scheduleNextPoll(env.DB, order.id, now + RATE_LIMIT_BACKOFF_MS, now);
+    await registerPollFailure(ctx, order, account, response.retryAfterMs, providerError, now);
     return order;
   }
+  await resetOrderPollFailures(env.DB, order.id, now);
+  await resetAccountPollFailures(env.DB, account.id, now);
   const rows = extractActiveActivations(response.json);
   const match = rows.find((row) => matchesOrder(row, order));
   if (match) {
@@ -350,6 +492,7 @@ export async function commandOrder(
   const now = ctx.now;
   const account = await findAccount(env.DB, order.account_id);
   if (!account) throw new PurchaseError(404, "供应商账号不存在");
+  if (accountCircuitOpen(account)) throw new PurchaseError(409, "账号已因坏密钥熔断，请重新保存 API Key 后再试");
   const apiKey = await openAccountKey(ctx, account);
   if (!apiKey) throw new PurchaseError(503, "凭证加密未启用");
   if (!order.provider_activation_id) throw new PurchaseError(409, "订单尚无供应商激活 ID");
@@ -357,9 +500,13 @@ export async function commandOrder(
   if (!(await providerRateAllows(ctx, account.id))) throw new PurchaseError(429, "供应商请求过于频繁，请稍后再试");
 
   const status = action === "cancel" ? SET_STATUS.CANCEL : SET_STATUS.COMPLETE;
-  const response = await heroSmsGet(apiKey, "setStatus", { id: order.provider_activation_id, status });
+  const response = await heroSmsGet(apiKey, "setStatus", { id: order.provider_activation_id, status }, ctx.signal);
   const providerError = classifyProviderError(response);
-  if (providerError) throw providerError;
+  if (providerError) {
+    // A bad key seen on any provider call circuit-breaks the whole account.
+    if (providerError.kind === "bad_key") await circuitBreakAccount(env.DB, account.id, now);
+    throw providerError;
+  }
   const nextState = action === "cancel" ? "canceled" : "settled";
   await settleOrder(env.DB, order.id, nextState, now);
   await appendEvent(env.DB, order.id, action, order.provider_activation_id, now);

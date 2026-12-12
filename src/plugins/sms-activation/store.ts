@@ -18,6 +18,12 @@ export interface AccountRow {
   enabled: number;
   /** Virtual inbox device (platform 'sms-activation') that receives the codes. */
   device_id: string | null;
+  /** Stop-loss (A04): consecutive poll failures, first-failure time, next allowed call. */
+  poll_failures: number;
+  poll_first_failure_at: number | null;
+  poll_retry_after: number | null;
+  /** Set when the provider rejected the API key: the whole account is circuit-broken. */
+  circuit_broken_at: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -48,6 +54,12 @@ export interface OrderRow {
   sms_text: string | null;
   last_synced_at: number | null;
   settle_after: number | null;
+  /** Stop-loss (A04): consecutive poll failures, first-failure time, manual-review flag. */
+  poll_failures: number;
+  poll_first_failure_at: number | null;
+  manual_review: number;
+  /** Set once the provider accepted SET_STATUS.SMS_SENT (never send it twice). */
+  sms_sent_confirmed: number;
   created_at: number;
   updated_at: number;
 }
@@ -212,12 +224,15 @@ export async function findAccountScoped(
     .first<AccountRow>();
 }
 
-/** Open orders that the poller should still settle (next_poll_at due first). */
+/** Open orders that the poller should still settle (next_poll_at due first).
+ *  Orders flagged manual_review (A04 stop-loss) are excluded: no more
+ *  automatic polling, an admin handles them. */
 export async function listOpenOrders(db: D1Database, now: number, limit = 20): Promise<OrderRow[]> {
   const result = await db
     .prepare(
       `SELECT * FROM sa_orders
        WHERE state IN ('pending', 'purchased', 'unknown')
+         AND manual_review = 0
          AND (next_poll_at IS NULL OR next_poll_at <= ?)
          AND (settle_after IS NULL OR settle_after <= ?)
        ORDER BY COALESCE(next_poll_at, settle_after, created_at) ASC LIMIT ?`,
@@ -354,6 +369,111 @@ export async function scheduleSettle(db: D1Database, id: string, settleAfter: nu
 /** Schedule the next provider poll for an order (03 §6 shared next_poll_at). */
 export async function scheduleNextPoll(db: D1Database, id: string, nextPollAt: number, now: number): Promise<void> {
   await db.prepare("UPDATE sa_orders SET next_poll_at = ?, updated_at = ? WHERE id = ?").bind(nextPollAt, now, id).run();
+}
+
+// ── Stop-loss (security batch 3, audit A04): persisted poll-failure state,
+// shared backoff bookkeeping and the account circuit breaker. Additive columns
+// from migrations/0031; every helper is a single conditional UPDATE/SELECT. ──
+
+export interface PollFailureState {
+  failures: number;
+  firstFailureAt: number;
+}
+
+/** Record one failed provider poll for an order; returns the new counters. */
+export async function recordOrderPollFailure(
+  db: D1Database,
+  id: string,
+  now: number,
+  nextPollAt: number | null,
+): Promise<PollFailureState> {
+  const setNext = nextPollAt !== null ? ", next_poll_at = ?" : "";
+  const binds: Array<string | number | null> = [now, now];
+  if (nextPollAt !== null) binds.push(nextPollAt);
+  binds.push(id);
+  await db
+    .prepare(
+      `UPDATE sa_orders SET poll_failures = poll_failures + 1,
+         poll_first_failure_at = COALESCE(poll_first_failure_at, ?), updated_at = ?${setNext}
+       WHERE id = ?`,
+    )
+    .bind(...binds)
+    .run();
+  const row = await db
+    .prepare("SELECT poll_failures, poll_first_failure_at FROM sa_orders WHERE id = ?")
+    .bind(id)
+    .first<{ poll_failures: number; poll_first_failure_at: number | null }>();
+  return { failures: row?.poll_failures ?? 1, firstFailureAt: row?.poll_first_failure_at ?? now };
+}
+
+/** A successful provider answer resets the order's failure streak. */
+export async function resetOrderPollFailures(db: D1Database, id: string, now: number): Promise<void> {
+  await db
+    .prepare("UPDATE sa_orders SET poll_failures = 0, poll_first_failure_at = NULL, updated_at = ? WHERE id = ?")
+    .bind(now, id)
+    .run();
+}
+
+/** At the failure-count / failure-window limit: stop automatic polling. */
+export async function markOrderManualReview(db: D1Database, id: string, now: number): Promise<void> {
+  await db.prepare("UPDATE sa_orders SET manual_review = 1, updated_at = ? WHERE id = ?").bind(now, id).run();
+}
+
+/**
+ * Record one failed provider call for the account and set the shared
+ * poll_retry_after gate (next allowed provider-call time = now + delayMs).
+ */
+export async function recordAccountPollFailure(
+  db: D1Database,
+  accountId: string,
+  now: number,
+  delayMs: number,
+): Promise<PollFailureState> {
+  await db
+    .prepare(
+      `UPDATE sa_accounts SET poll_failures = poll_failures + 1,
+         poll_first_failure_at = COALESCE(poll_first_failure_at, ?),
+         poll_retry_after = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .bind(now, now + delayMs, now, accountId)
+    .run();
+  const row = await db
+    .prepare("SELECT poll_failures, poll_first_failure_at FROM sa_accounts WHERE id = ?")
+    .bind(accountId)
+    .first<{ poll_failures: number; poll_first_failure_at: number | null }>();
+  return { failures: row?.poll_failures ?? 1, firstFailureAt: row?.poll_first_failure_at ?? now };
+}
+
+/** A successful provider answer resets the account's failure streak. */
+export async function resetAccountPollFailures(db: D1Database, accountId: string, now: number): Promise<void> {
+  await db
+    .prepare("UPDATE sa_accounts SET poll_failures = 0, poll_first_failure_at = NULL, poll_retry_after = NULL, updated_at = ? WHERE id = ?")
+    .bind(now, accountId)
+    .run();
+}
+
+/** Bad API key: circuit-break the whole account (no outbound calls until the key is replaced). */
+export async function circuitBreakAccount(db: D1Database, accountId: string, now: number): Promise<void> {
+  await db
+    .prepare("UPDATE sa_accounts SET circuit_broken_at = ?, updated_at = ? WHERE id = ? AND circuit_broken_at IS NULL")
+    .bind(now, now, accountId)
+    .run();
+}
+
+/** Replacing the key clears the circuit and the failure streak. */
+export async function clearAccountCircuit(db: D1Database, accountId: string, now: number): Promise<void> {
+  await db
+    .prepare(
+      "UPDATE sa_accounts SET circuit_broken_at = NULL, poll_failures = 0, poll_first_failure_at = NULL, poll_retry_after = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(now, accountId)
+    .run();
+}
+
+/** Record that the provider accepted SET_STATUS.SMS_SENT (sent exactly once). */
+export async function markSmsSentConfirmed(db: D1Database, id: string, now: number): Promise<void> {
+  await db.prepare("UPDATE sa_orders SET sms_sent_confirmed = 1, updated_at = ? WHERE id = ?").bind(now, id).run();
 }
 
 // ── Quotes (03 §4): short-lived price snapshots; a purchase may pin one ────

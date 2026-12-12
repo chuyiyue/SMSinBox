@@ -15,6 +15,8 @@ export interface ContextOptions {
   status: PluginStatus;
   ctx: { waitUntil(promise: Promise<unknown>): void };
   now: number;
+  /** Optional propagated cancel signal (scheduler timeout / HTTP request). */
+  signal?: AbortSignal;
 }
 
 export async function buildPluginContext(options: ContextOptions): Promise<PluginContext> {
@@ -32,6 +34,7 @@ export async function buildPluginContext(options: ContextOptions): Promise<Plugi
     id,
     env,
     now: options.now,
+    signal: options.signal ?? new AbortController().signal,
     waitUntil: (promise) => options.ctx.waitUntil(promise),
     config,
     status: options.status,

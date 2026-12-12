@@ -4,7 +4,7 @@
 import { json } from "../../http";
 import { errorText, logError } from "../../log";
 import type { PluginContext } from "../core/types";
-import { insertAccount, updateAccount, findAccount } from "./store";
+import { clearAccountCircuit, insertAccount, updateAccount, findAccount } from "./store";
 import { parseMinor } from "./money";
 import { ensureAccountDevice } from "./purchase";
 
@@ -104,6 +104,8 @@ export async function replaceAccountKey(ctx: PluginContext, accountId: string, b
   }
   const updated = await updateAccount(ctx.env.DB, accountId, { keyStored: sealed }, ctx.now);
   if (!updated) return json({ ok: false, error: "账号不存在" }, 404);
+  // A fresh key clears the bad-key circuit breaker and the failure streak (A04).
+  await clearAccountCircuit(ctx.env.DB, accountId, ctx.now);
   return json({ ok: true });
 }
 
