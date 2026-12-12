@@ -1,6 +1,6 @@
 // Shared helpers for the plugin parameter panels (settings page plugin
 // section). Panel modules import these; nothing here renders on its own.
-import { api, toast, t, formatDateTime } from "./common.js";
+import { api, toast, t } from "./common.js";
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -105,4 +105,56 @@ function newUuid() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export { el, button, field, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows, moneyReference, newUuid };
+// ─── Generic schema config form (shared by plugins.js and plugin-page.js) ────
+
+/** One labeled config input for a schema field; secret fields are skipped by
+ *  the caller. The input carries name + data-type so collectConfigValues can
+ *  read it back. */
+function configField(key, field, values) {
+  const label = el("label", "filter-field");
+  label.append(el("span", "filter-label", key));
+  let input;
+  if (field.type === "boolean") {
+    input = el("input");
+    input.type = "checkbox";
+    input.checked = Boolean(values[key] ?? field.default);
+  } else if (field.type === "integer") {
+    input = el("input");
+    input.type = "number";
+    input.min = field.min ?? "";
+    input.max = field.max ?? "";
+    input.value = values[key] ?? field.default ?? "";
+  } else if (field.type === "enum") {
+    input = el("select");
+    for (const value of field.values ?? []) {
+      const option = el("option", null, value);
+      option.value = value;
+      if ((values[key] ?? field.default) === value) option.selected = true;
+      input.append(option);
+    }
+  } else {
+    input = el("input");
+    input.type = "text";
+    input.maxLength = field.maxLength ?? 200;
+    input.value = values[key] ?? field.default ?? "";
+  }
+  input.name = key;
+  input.dataset.type = field.type;
+  label.append(input);
+  return label;
+}
+
+/** Read the rendered config form back into a values object. */
+function collectConfigValues(form) {
+  const values = {};
+  for (const input of form.querySelectorAll("input, select")) {
+    const key = input.name;
+    if (!key) continue;
+    if (input.dataset.type === "boolean") values[key] = input.checked;
+    else if (input.dataset.type === "integer") values[key] = Number(input.value);
+    else values[key] = input.value;
+  }
+  return values;
+}
+
+export { el, button, field, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows, moneyReference, newUuid, configField, collectConfigValues };

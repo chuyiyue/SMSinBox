@@ -15,7 +15,7 @@ import {
   toast,
 } from "./common.js";
 import { deviceStateOf, getDevices, noteDeviceSeen, refreshDevices } from "./device-store.js";
-import { addFact, describeDevice, DEVICE_TYPES, deviceTypeOf, isStale, presenceDot, presenceLabel, pushConfirm, pushIdOf } from "./device-panel.js";
+import { addFact, describeDevice, DEVICE_TYPES, deviceTypeOf, presenceDot, presenceLabel, pushConfirm, pushIdOf } from "./device-panel.js";
 import { t } from "./i18n.js";
 
 function emitDevicesChanged() {

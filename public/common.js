@@ -103,6 +103,12 @@ export async function copyText(value) {
   if (!copied) throw new Error("copy failed");
 }
 
+export function showFormError(element, message) {
+  if (!element) return;
+  element.hidden = !message;
+  element.textContent = message || "";
+}
+
 export function renderContent(element, content, code) {
   element.replaceChildren();
   appendRich(element, String(content ?? ""), code);
@@ -116,7 +122,7 @@ export function closeSidebar() {
   document.body.classList.remove("nav-open");
 }
 
-export function openSidebar() {
+function openSidebar() {
   document.querySelector("#sidebar")?.classList.add("is-open");
   const backdrop = document.querySelector("#sidebar-backdrop");
   if (backdrop) backdrop.hidden = false;
@@ -134,7 +140,7 @@ export function setNavigator(navigate) {
   navigateTo = navigate;
 }
 
-export function followAppLink(href) {
+function followAppLink(href) {
   navigateTo(href);
 }
 

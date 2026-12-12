@@ -35,7 +35,7 @@ export function deviceStateOf(device, now = Date.now()) {
 
 // Inbox device filter lives in the URL. `device` is the current name;
 // `device_id` is still read so old bookmarks and links keep working.
-export function readInboxDeviceParam(search = "") {
+function readInboxDeviceParam(search = "") {
   const params = new URLSearchParams(search);
   return String(params.get("device") || params.get("device_id") || "");
 }

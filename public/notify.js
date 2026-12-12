@@ -1,5 +1,5 @@
 import { t } from "./i18n.js";
-import { api, emptyState, errorState, formatDateTime, initShell, isUnauthorized, loadNav, logout, openModal, showNotice, statusDot, toast } from "./common.js";
+import { api, emptyState, errorState, formatDateTime, initShell, isUnauthorized, loadNav, logout, openModal, showFormError, showNotice, statusDot, toast } from "./common.js";
 import { registerView } from "./shell.js";
 
 const MAX_CHANNELS = 10;
@@ -347,7 +347,7 @@ function openCreate() {
   if (addButton.disabled) return;
   editingChannel = null;
   showKindStep();
-  showFormError("");
+  showFormError(formError, "");
   if (!dialog.open) dialog.showModal();
   document.body.classList.add("modal-open");
 }
@@ -363,7 +363,7 @@ function showKindStep() {
 function chooseKind(kind) {
   selectedKind = kind;
   emailMode = "webhook";
-  showFormError("");
+  showFormError(formError, "");
   renderFields();
   kindStep.hidden = true;
   form.hidden = false;
@@ -385,7 +385,7 @@ function openEdit(channel) {
     const config = channel.config || {};
     emailMode = config.resend_api_key ? "resend" : config.webhook_url ? "webhook" : "smtp";
   }
-  showFormError("");
+  showFormError(formError, "");
   renderFields();
   fillEditForm(channel);
   kindStep.hidden = true;
@@ -614,10 +614,10 @@ function renderFields() {
 async function submitChannel(event) {
   event.preventDefault();
   const token = viewToken;
-  showFormError("");
+  showFormError(formError, "");
   const body = readForm();
   if (body.error) {
-    showFormError(body.error);
+    showFormError(formError, body.error);
     return;
   }
   const button = form.querySelector("button[type=submit]");
@@ -632,7 +632,7 @@ async function submitChannel(event) {
     if (token !== viewToken) return;
     if (!result.response.ok) {
       const message = result.data.error || (editing ? t("notify.saveFailed") : t("notify.addFailed"));
-      showFormError(message);
+      showFormError(formError, message);
       toast(message, { tone: "danger" });
       return;
     }
@@ -649,7 +649,7 @@ async function submitChannel(event) {
     await loadChannels();
   } catch (error) {
     if (isUnauthorized(error)) return;
-    showFormError(editing ? t("notify.saveFailed") : t("notify.addFailed"));
+    showFormError(formError, editing ? t("notify.saveFailed") : t("notify.addFailed"));
     toast(editing ? t("notify.saveFailed") : t("notify.addFailed"), { tone: "danger" });
   } finally {
     button.disabled = false;
@@ -1281,11 +1281,6 @@ function hint(text) {
   const node = document.createElement("span");
   node.textContent = text;
   return node;
-}
-
-function showFormError(message) {
-  formError.hidden = !message;
-  formError.textContent = message || "";
 }
 
 function setError(message) {
