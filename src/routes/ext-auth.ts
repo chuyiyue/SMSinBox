@@ -49,6 +49,14 @@ export interface AuthedToken {
 /** Rate limit for external API tokens: 120 requests per minute per token. */
 export const EXT_RATE_LIMIT = 120;
 
+/**
+ * A13: every MCP request now passes a rate limit. Ping and id-less
+ * notifications share this wider but still finite per-token bucket, so a
+ * keep-alive ping storm cannot run unbounded; id-carrying calls (tool
+ * execution, initialize, ...) keep the regular EXT_RATE_LIMIT bucket.
+ */
+export const EXT_LIGHT_RATE_LIMIT = 600;
+
 /** Minimum interval between last_used_at writes for an external API token. */
 export const EXT_LAST_USED_UPDATE_INTERVAL_MS = API_TOKEN_LAST_USED_UPDATE_INTERVAL_MS;
 
@@ -70,12 +78,14 @@ export function deriveDeviceStatus(lastSeenAt: number | null, now = Date.now()):
 /**
  * Authenticate an incoming request using Bearer token.
  * Returns AuthedToken on success, or a Response (error) on failure.
- * Rate-limits by default (120/min per token) and updates last_used_at on success.
+ * Rate-limits by default (120/min per token) and updates last_used_at on
+ * success. A13: `light` selects the wider ping/notification bucket
+ * (EXT_LIGHT_RATE_LIMIT/min); there is no longer a way to skip limiting.
  */
 export async function requireExtToken(
   request: Request,
   env: Env,
-  { skipRateLimit = false }: { skipRateLimit?: boolean } = {},
+  { light = false }: { light?: boolean } = {},
 ): Promise<AuthedToken | Response> {
   const authHeader = request.headers.get("Authorization");
   const plaintext = readBearer(authHeader);
@@ -120,13 +130,14 @@ export async function requireExtToken(
     (EXT_PERMISSIONS as readonly string[]).includes(p),
   );
 
-  if (!skipRateLimit) {
-    // Rate limit by token hash, prefixed with "ext:" to avoid collisions with device tokens
-    const rateLimitKey = `ext:${tokenHash}`;
-    const count = await consumeRateLimit(env.DB, rateLimitKey, Date.now());
-    if (count > EXT_RATE_LIMIT) {
-      return extError(429, "RATE_LIMITED", "Too many requests, please slow down");
-    }
+  // Rate limit by token hash, prefixed with "ext:" to avoid collisions with
+  // device tokens. A13: every request is limited; light traffic (MCP ping and
+  // notifications) draws from a separate, wider bucket instead of none.
+  const rateLimitKey = light ? `ext-light:${tokenHash}` : `ext:${tokenHash}`;
+  const limit = light ? EXT_LIGHT_RATE_LIMIT : EXT_RATE_LIMIT;
+  const count = await consumeRateLimit(env.DB, rateLimitKey, Date.now());
+  if (count > limit) {
+    return extError(429, "RATE_LIMITED", "Too many requests, please slow down");
   }
 
   // Refresh last_used_at at most once per interval to avoid a DB write on

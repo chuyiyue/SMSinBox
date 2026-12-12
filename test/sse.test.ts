@@ -330,6 +330,52 @@ describe("inbox stream", () => {
     expect(text).not.toContain("event: bye");
   });
 
+  it("A12: closes the stream without bye or further polls once the guard fails", async () => {
+    let polls = 0;
+    let guardCalls = 0;
+    const stream = createInboxStream({
+      cursor: { createdAt: 0, id: "" },
+      signal: new AbortController().signal,
+      holdMs: 60_000,
+      pollMs: 1_000,
+      now: () => 0,
+      sleep: async () => {},
+      guard: () => {
+        guardCalls += 1;
+        return guardCalls < 3; // revoked before the third batch
+      },
+      poll: async () => {
+        polls += 1;
+        return [sample()];
+      },
+    });
+    const text = await readStream(stream);
+    expect(text).toContain(": connected");
+    expect(text).toContain("event: message");
+    expect(text).not.toContain("event: bye");
+    expect(text).not.toContain(": poll-error");
+    expect(polls).toBe(2);
+    expect(guardCalls).toBe(3);
+  });
+
+  it("A12: an always-true guard keeps the normal hold/bye behavior", async () => {
+    let now = 0;
+    const stream = createInboxStream({
+      cursor: { createdAt: 0, id: "" },
+      signal: new AbortController().signal,
+      holdMs: 5_000,
+      pollMs: 1_000,
+      now: () => now,
+      sleep: async () => {
+        now += 2_000;
+      },
+      guard: () => true,
+      poll: async () => [],
+    });
+    const text = await readStream(stream);
+    expect(text).toContain("event: bye");
+  });
+
   describe("with the real abortableSleep", () => {
     beforeEach(() => {
       vi.useFakeTimers();
@@ -456,5 +502,76 @@ describe("GET /api/v1/events", () => {
       new Promise((resolve) => setTimeout(() => resolve("timeout"), 1_000)),
     ]);
     expect(finished).toBe("done");
+  });
+
+  it("A12: caps the stream hold at the session expiry instead of the full SSE_HOLD_MS", async () => {
+    const session = {
+      id: "user-1",
+      username: "admin",
+      role: "admin",
+      expires_at: Date.now() + 1_200, // expires long before SSE_HOLD_MS (25s)
+    };
+    const started = Date.now();
+    const response = await handleApi(
+      new Request("https://sms.example/api/v1/events?cursor=10:", {
+        headers: { cookie: "smsinbox_session=sms_session_token_value" },
+      }),
+      envWith(fakeDb(session)),
+    );
+    expect(response.status).toBe(200);
+    const text = await readStream(response.body!);
+    const elapsed = Date.now() - started;
+    expect(text).toContain(": connected");
+    expect(text).toContain("event: bye"); // hold ended at the session expiry cap
+    expect(elapsed).toBeLessThan(10_000); // nowhere near the 25s default hold
+  });
+
+  it("A12: closes the stream when the session disappears mid-stream", async () => {
+    let alive = true;
+    const db = {
+      prepare() {
+        const statement = {
+          bind() {
+            return statement;
+          },
+          async first() {
+            if (!alive) return null; // session revoked
+            return {
+              id: "user-1",
+              username: "admin",
+              role: "admin",
+              expires_at: Date.now() + 60_000,
+            };
+          },
+          async all() {
+            return { results: [] };
+          },
+          async run() {
+            return { meta: { changes: 0 } };
+          },
+        };
+        return statement;
+      },
+    } as unknown as D1Database;
+    const response = await handleApi(
+      new Request("https://sms.example/api/v1/events?cursor=10:", {
+        headers: { cookie: "smsinbox_session=sms_session_token_value" },
+      }),
+      envWith(db),
+    );
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    const first = await reader.read();
+    expect(decoder.decode(first.value)).toContain(": connected");
+    alive = false; // revoke the session while the stream is open
+    let text = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) text += decoder.decode(value, { stream: true });
+    }
+    expect(text).not.toContain("event: bye");
+    expect(text).not.toContain(": poll-error");
   });
 });

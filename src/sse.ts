@@ -77,6 +77,12 @@ export function createInboxStream(options: {
   cursor: SseCursor;
   signal: AbortSignal;
   poll: (cursor: SseCursor) => Promise<MessageView[]>;
+  /**
+   * A12: optional guard re-checked before every poll batch. Returning false
+   * closes the stream immediately (no further polls, no bye event), e.g.
+   * when the underlying session was revoked or expired mid-stream.
+   */
+  guard?: () => Promise<boolean> | boolean;
   holdMs?: number;
   pollMs?: number;
   now?: () => number;
@@ -109,8 +115,13 @@ export function createInboxStream(options: {
         const started = now();
         let cursor = options.cursor;
         let failed = false;
+        let stopped = false;
         while (now() - started < holdMs) {
           if (local.signal.aborted) break;
+          if (options.guard && !(await options.guard())) {
+            stopped = true;
+            break;
+          }
           let rows: MessageView[] = [];
           try {
             rows = await options.poll(cursor);
@@ -130,7 +141,7 @@ export function createInboxStream(options: {
           if (rows.length === 0) controller.enqueue(encoder.encode(formatSseComment("ping")));
           await sleep(pollMs, local.signal);
         }
-        if (!local.signal.aborted && !failed) {
+        if (!local.signal.aborted && !failed && !stopped) {
           controller.enqueue(encoder.encode(formatSseEvent("bye", { ok: true })));
         }
       } finally {

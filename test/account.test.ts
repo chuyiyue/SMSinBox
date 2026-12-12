@@ -599,9 +599,12 @@ describe("login rate limit", () => {
     expect(await limited.json()).toMatchObject({ error: "登录尝试过多，请稍后再试" });
     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
     expect(script.rates.find((row) => row.token_hash === pairKey)?.count).toBe(LOGIN_FAILURE_LIMIT);
-    expect(script.calls.filter((call) => call.sql.includes("INSERT INTO rate_limits"))).toHaveLength(LOGIN_FAILURE_LIMIT);
+    // A07: the 8 failures drew one pair-bucket write each; the limited attempt
+    // consumed only the bounded IP/route entry budgets, never the pair bucket.
+    const pairInserts = script.calls.filter((call) => call.sql.includes("INSERT INTO rate_limits") && call.args[0] === pairKey);
+    expect(pairInserts).toHaveLength(LOGIN_FAILURE_LIMIT);
 
-    script.rates[0]!.count = 3;
+    script.rates.find((row) => row.token_hash === pairKey)!.count = 3;
     const ok = await handleApi(loginRequest("root", PASSWORD), envFor(script.db));
     expect(ok.status).toBe(200);
     expect(script.rates.some((row) => row.token_hash === pairKey)).toBe(false);
@@ -622,9 +625,12 @@ describe("login rate limit", () => {
       envFor(script.db),
     );
     expect(limited.status).toBe(429);
-    expect(script.rates).toEqual([
+    // The pre-locked pair row is untouched (check-then-record), while the A07
+    // entry budgets still consumed one atomic hit each before the gate.
+    expect(script.rates.find((row) => row.token_hash === pairKey)).toEqual(
       expect.objectContaining({ token_hash: pairKey, count: LOGIN_FAILURE_LIMIT }),
-    ]);
+    );
+    expect(script.rates.filter((row) => row.token_hash !== pairKey).map((row) => row.count)).toEqual([1, 1]);
 
     // The same IP with another username is a different pair and is not locked.
     const otherName = await handleApi(

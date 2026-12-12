@@ -76,9 +76,12 @@ import {
   listNotifyChannels,
   listUserRecords,
   listUserSessions,
+  LOGIN_ENTRY_IP_LIMIT,
+  LOGIN_ENTRY_ROUTE_LIMIT,
   LOGIN_FAILURE_LIMIT,
   loginAttemptCount,
   loginPairKey,
+  loginRateKey,
   loginRetryAfterSeconds,
   MAX_DEVICES,
   MAX_PINNED_DEVICES,
@@ -144,7 +147,7 @@ import { buildRawPayload } from "../parse";
 import { compileLikeQuery } from "../search";
 import { buildShortcut, shortcutFilename, type ShortcutVariant } from "../shortcut";
 import { buildTestSms } from "./sms";
-import { createInboxStream, resolveCursor, SSE_BATCH } from "../sse";
+import { createInboxStream, resolveCursor, SSE_BATCH, SSE_HOLD_MS } from "../sse";
 import type { UserRecord } from "../types";
 import type { ApiTokenView } from "../types";
 import { EXT_PERMISSIONS, type ExtPermission, tokenRecordToView } from "./ext-auth";
@@ -393,10 +396,18 @@ async function login(request: Request, env: Env): Promise<Response> {
   if (password === null) return json({ ok: false, error: "请填写密码" }, 400);
 
   const now = Date.now();
+  const ip = clientAddress(request);
+  // A07: bounded entry budgets are consumed first, each by a single atomic
+  // INSERT ... ON CONFLICT ... RETURNING, so (a) username spraying cannot
+  // multiply the password-derivation work or D1 writes beyond the caps, and
+  // (b) concurrent requests cannot jointly pass the gate before the counter
+  // write lands — the atomic increment is the budget check.
+  const ipCount = await recordLoginFailure(env.DB, await loginRateKey("ip", ip ?? "unknown"), now);
+  const routeCount = await recordLoginFailure(env.DB, await loginRateKey("route", "auth/login"), now);
+  if (ipCount > LOGIN_ENTRY_IP_LIMIT || routeCount > LOGIN_ENTRY_ROUTE_LIMIT) return loginLimited(now);
   // The budget is keyed by the (username, client IP) pair: one pair's
   // failures never lock another pair out, and the key is fixed before the
   // user row is resolved, so attempts cannot dodge it by changing fields.
-  const ip = clientAddress(request);
   const pairKey = await loginPairKey(username, ip);
   if (await loginIsLimited(env, pairKey, now)) return loginLimited(now);
 
@@ -676,9 +687,19 @@ async function events(request: Request, env: Env, url: URL): Promise<Response> {
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
   const cursor = resolveCursor(request.headers.get("last-event-id"), url.searchParams.get("cursor"), Date.now());
+  // A12: the stream never outlives the session — the hold window is capped at
+  // the session expiry, and every poll batch re-validates the session (hash,
+  // state, admin role) so a revoked or expired session closes the stream
+  // immediately instead of reading until the hold window ends.
+  const holdMs = Math.max(0, Math.min(SSE_HOLD_MS, user.expires_at - Date.now()));
   const stream = createInboxStream({
     cursor,
     signal: request.signal,
+    holdMs,
+    guard: async () => {
+      const fresh = await findRequestSession(request, env);
+      return fresh !== null && fresh.id === user.id;
+    },
     poll: async (current) => {
       try {
         return await listMessagesSince(env.DB, {
