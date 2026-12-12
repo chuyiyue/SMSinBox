@@ -13,6 +13,7 @@
 // outright, and raw ingest codes are never shown — they map to labels.
 import { toast, t, formatDateTime } from "./common.js";
 import { openModal } from "./ui.js";
+import { isGmailVerifyForwardUrl } from "./link-host.js";
 import { el, button, field, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows } from "./plugin-panels-shared.js";
 
 const GV = "google-voice";
@@ -326,11 +327,17 @@ function gvGuideCard(domains) {
   return card;
 }
 
-// The stored confirmation mail itself (0.2.29), admin-only. The plain-text
-// body shows with clickable URLs; the HTML part is shown as SOURCE text only
-// and never rendered (no script, no remote image can ever load), with the
-// URLs found inside it listed as plain clickable anchors so the admin can
-// open a confirmation link the server-side extraction missed.
+// The stored confirmation mail itself (0.2.29), admin-only. A08 (audit
+// 2026-12-12): every URL in the raw mail — plain-text body and URLs extracted
+// from the HTML part — stays PLAIN TEXT, never a clickable link. The HTML part
+// is shown as SOURCE text only and never rendered (no script, no remote image
+// can ever load). The single exception is a URL that passes the strict unified
+// validator for Gmail's own verify-forwarding route
+// (https://mail-settings.google.com/mail/vf-... or
+// https://mail.google.com/mail/vf-...; the /mail/uf-... cancel form and any
+// port/userinfo/path-boundary trick are refused): only those become a
+// confirm button. The main confirm button on the card above is unchanged —
+// it uses the server-side validated link.
 const MAIL_URL_RE = /https?:\/\/[^\s"'<>]+/g;
 
 function gvMailAnchor(href) {
@@ -341,15 +348,9 @@ function gvMailAnchor(href) {
   return anchor;
 }
 
-function gvLinkifiedText(text) {
+function gvMailPlainText(text) {
   const pre = el("pre", "plugin-mono gv-confirm-mail");
-  let last = 0;
-  for (const match of text.matchAll(MAIL_URL_RE)) {
-    if (match.index > last) pre.append(text.slice(last, match.index));
-    pre.append(gvMailAnchor(match[0]));
-    last = match.index + match[0].length;
-  }
-  pre.append(text.slice(last));
+  pre.textContent = text;
   return pre;
 }
 
@@ -358,7 +359,7 @@ function gvConfirmMailFold(item) {
   const body = el("div", "stack");
   if (item.text) {
     body.append(el("p", "subtle", t("gv.guide.confirmationMailPlain")));
-    body.append(gvLinkifiedText(item.text));
+    body.append(gvMailPlainText(item.text));
   }
   if (item.html) {
     body.append(el("p", "subtle", t("gv.guide.confirmationMailHtml")));
@@ -371,9 +372,14 @@ function gvConfirmMailFold(item) {
     if (links.length > 0) {
       body.append(el("p", "subtle", t("gv.guide.confirmationMailLinks")));
       for (const href of links) {
-        const anchor = gvMailAnchor(href);
-        anchor.className = "plugin-mono gv-confirm-mail-link";
-        body.append(anchor);
+        if (isGmailVerifyForwardUrl(href)) {
+          const anchor = gvMailAnchor(href);
+          anchor.className = "plugin-mono gv-confirm-mail-link";
+          body.append(anchor);
+        } else {
+          // Any other URL from the mail stays non-clickable plain text.
+          body.append(el("div", "plugin-mono gv-confirm-mail-plain", href));
+        }
       }
     }
   }

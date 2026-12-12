@@ -51,6 +51,13 @@ export interface IngestStoreInput {
     filterState: "hidden" | null;
     filterReason: string | null;
     sourceState: string;
+    /**
+     * A02 (audit 2026-12-12): false pauses push/OTP-AI/translation for this
+     * message while the mail itself is still stored and visible
+     * (receive-first). Set by the GV email plugin when the source is not a
+     * trusted bound forwarder or the filter config could not be read.
+     */
+    automation?: boolean;
   };
   /**
    * False restricts code recognition to the local regex (no Workers AI call);
@@ -62,6 +69,21 @@ export interface IngestStoreInput {
 export type IngestStoreResult =
   | { ok: true; id: string; code: string | null; duplicate?: true; conflict?: true }
   | { ok: false; status: number; error: string };
+
+/**
+ * A02 (audit 2026-12-12): whether a stored message may enter the automation
+ * pipeline (notification outbox, Workers-AI recognition/translation).
+ * Non-GV sources (device ingest passes no gv metadata) are always allowed; a
+ * GV message is automated only when it is not display-hidden, the email
+ * plugin did not pause automation (fail-closed on config read failure), and
+ * its source verdict is "trusted".
+ */
+function gvAutomationAllowed(gv: IngestStoreInput["gv"] | undefined): boolean {
+  if (!gv) return true;
+  if (gv.filterState === "hidden") return false;
+  if (gv.automation === false) return false;
+  return gv.sourceState === "trusted";
+}
 
 export async function storeIngestMessage(
   env: Env,
@@ -96,14 +118,22 @@ export async function storeIngestMessage(
   const guard = await guardContentWrite(env.DB, contentKey, env.CONTENT_ENCRYPTION_REQUIRED);
   if (!guard.ok) return { ok: false, status: guard.status, error: guard.error };
 
+  // A02 (audit 2026-12-12): a stored GV message enters the automation
+  // pipeline (push outbox, AI recognition/translation) only when its source
+  // verdict is a trusted, bound forwarding identity. Display-hidden and
+  // automation-paused messages are still stored; device ingest (no gv
+  // metadata) is unaffected.
+  const automation = gvAutomationAllowed(input.gv);
+
   // A provider-supplied code is authoritative for its message; recognition
   // only runs when the source did not provide one (never overwrite it). A
-  // display-filtered message gets the regex path only (no AI call).
+  // display-filtered or automation-paused message gets the regex path only
+  // (no AI call).
   const recognized = input.providerCode
     ? { code: input.providerCode, source: "provider" as const }
-    : await recognizeCode(env, sms.content, input.recognize !== false);
+    : await recognizeCode(env, sms.content, input.recognize !== false && automation);
   const code = recognized.code;
-  const { translation, locale } = input.translate === false
+  const { translation, locale } = input.translate === false || !automation
     ? { translation: null as null, locale: "zh-CN" as const }
     : await loadTranslation(env, sms.content);
   const sealed = await sealMessage(contentKey, {
@@ -134,8 +164,10 @@ export async function storeIngestMessage(
       sourceType: input.source?.source_type ?? "device",
       sourceRef: input.source?.source_ref ?? null,
       sourceExternalId: input.source?.source_external_id ?? null,
-      gv: input.gv ?? null,
-    }, plan.write, input.gv?.filterState === "hidden" ? undefined : locale);
+      gv: input.gv
+        ? { filterState: input.gv.filterState, filterReason: input.gv.filterReason, sourceState: input.gv.sourceState }
+        : null,
+    }, plan.write, automation ? locale : undefined);
   } catch (error) {
     if (!isDedupConstraint(error, plan)) throw error;
     const raced = await duplicateResult(env, device.id, await findDedupMatch(env.DB, plan, device.id, contentKey, keys), now, contentKey);
@@ -161,10 +193,10 @@ export async function storeIngestMessage(
     return { ok: false, status: 503, error: currentGuard.ok ? DEDUP_UNAVAILABLE : currentGuard.error };
   }
 
-  // A display-filtered (hidden) message never enters the notification
-  // outbox: the filter applies to notifications too. Releasing it later is a
-  // display action and does not retroactively notify.
-  if (input.gv?.filterState !== "hidden") scheduleSmsNotifications(ctx, env, id);
+  // A display-filtered (hidden) or automation-paused (A02: untrusted source,
+  // fail-closed config) message never enters the notification outbox:
+  // releasing it later is a display action and does not retroactively notify.
+  if (automation) scheduleSmsNotifications(ctx, env, id);
   await touchSmsDevice(env, device.id, now);
   logInfo({
     message: "sms_stored",

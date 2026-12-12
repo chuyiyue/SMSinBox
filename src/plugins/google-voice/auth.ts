@@ -126,6 +126,20 @@ export function domainOf(address: string): string | null {
   return address.slice(at + 1).trim().toLowerCase() || null;
 }
 
+/**
+ * Extract the addr-spec from a decoded From header value, tolerating the
+ * display-name form (`Google Voice <voice-noreply@google.com>`). Returns the
+ * lowercased addr-spec, or null when the header carries no address. Used to
+ * bind the visible sender to the DMARC-authenticated domain (A02): a
+ * domain-level pass alone never proves the specific forwarding account.
+ */
+export function addressOfHeader(value: string): string | null {
+  const bracket = /<([^<>@\s]+@[^<>@\s]+)>/.exec(value);
+  if (bracket) return bracket[1].toLowerCase();
+  const bare = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+/.exec(value);
+  return bare ? bare[0].toLowerCase() : null;
+}
+
 /** Read the raw text of the top-level header block from raw MIME bytes. */
 export function headerBlockOf(raw: Uint8Array): string {
   const text = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(raw);

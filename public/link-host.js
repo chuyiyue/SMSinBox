@@ -18,6 +18,29 @@ export function linkDestinationHost(href) {
   }
 }
 
+// Strict validator for Gmail's own verify-forwarding route (A08, audit
+// 2026-12-12): ONLY https://mail-settings.google.com/mail/vf-<token> and
+// https://mail.google.com/mail/vf-<token> qualify. Port, userinfo and path
+// boundaries are all checked: any explicit port, any userinfo, an empty
+// token, extra path segments, and the /mail/uf-... cancel form are refused.
+// Everything else stays plain text — never a clickable confirm button.
+const GMAIL_VERIFY_FORWARD_HOSTS = new Set(["mail-settings.google.com", "mail.google.com"]);
+const GMAIL_VERIFY_FORWARD_PATH = /^\/mail\/vf-[^/]+$/;
+
+export function isGmailVerifyForwardUrl(href) {
+  try {
+    const url = new URL(String(href));
+    if (url.protocol !== "https:") return false;
+    if (!GMAIL_VERIFY_FORWARD_HOSTS.has(url.hostname)) return false;
+    // url.port is "" for the default 443; any explicit port is refused.
+    if (url.port !== "") return false;
+    if (url.username !== "" || url.password !== "") return false;
+    return GMAIL_VERIFY_FORWARD_PATH.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 // Split message text into plain runs and link runs. Trailing punctuation
 // stays outside the link, matching the previous appendLinked behavior.
 export function linkifySegments(text) {
