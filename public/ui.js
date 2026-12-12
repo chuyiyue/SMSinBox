@@ -451,13 +451,6 @@ export function passwordScore(password) {
   return Math.min(4, score);
 }
 
-export function generatePassword() {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%";
-  const bytes = new Uint8Array(20);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join("");
-}
-
 // Select a node's contents (used by the credential code blocks so a click
 // readies the value for copying). Moved here from devices.js so the shared
 // device detail drawer can use it on any page.

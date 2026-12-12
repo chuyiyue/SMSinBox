@@ -92,14 +92,19 @@ const SECRET_FIELDS = {
 let viewToken = 0;
 let historyOffset = 0;
 let historyTotal = 0;
-let historyLoading = false;
 let channelRows = null;
 let listErrorKey = "";
 let listErrorText = "";
 let bannerErrorKey = "";
 let historyItems = [];
+// Explicit history state machine: idle → loading → ready/error, plus
+// loadingMore for pager appends. Busy means loading | loadingMore.
 let historyState = "idle";
 let historyErrorWasReset = true;
+
+function historyBusy() {
+  return historyState === "loading" || historyState === "loadingMore";
+}
 
 function startView() {
   viewToken += 1;
@@ -120,7 +125,6 @@ function startView() {
   historyEnd = document.querySelector("#notify-history-end");
   historyOffset = 0;
   historyTotal = 0;
-  historyLoading = false;
   channelRows = null;
   listErrorKey = "";
   listErrorText = "";
@@ -144,7 +148,7 @@ function startView() {
         historyList.replaceChildren();
         for (const item of historyItems) historyList.append(renderPushLog(item));
       }
-    } else if (historyState === "ready") {
+    } else if (historyState === "ready" || historyState === "loadingMore") {
       repaintHistory();
     }
     if (dialog?.open) dialog.close();
@@ -211,9 +215,9 @@ function wirePageTabs() {
 }
 
 async function loadHistory(reset = true) {
-  if (historyLoading) return;
-  historyLoading = true;
+  if (historyBusy()) return;
   const token = viewToken;
+  historyState = reset ? "loading" : "loadingMore";
   if (reset) {
     historyOffset = 0;
     historyTotal = 0;
@@ -222,7 +226,6 @@ async function loadHistory(reset = true) {
     historyList.textContent = t("notify.historyLoading");
     historyMore.hidden = true;
     historyEnd.hidden = true;
-    historyState = "loading";
   }
   historyError.hidden = true;
   try {
@@ -242,8 +245,6 @@ async function loadHistory(reset = true) {
   } catch (error) {
     if (isUnauthorized(error)) return;
     showHistoryError(reset);
-  } finally {
-    if (token === viewToken) historyLoading = false;
   }
 }
 

@@ -24,7 +24,7 @@ import { linkifySegments } from "./link-host.js";
 
 export { api, isUnauthorized, openEventStream } from "./api-client.js";
 export { applyI18n, currentLocale, setLocale, t };
-export { mountSelect, openHelp, openMenu, openModal, passwordScore, generatePassword, selectContents, toast } from "./ui.js";
+export { mountSelect, openHelp, openMenu, openModal, passwordScore, selectContents, toast } from "./ui.js";
 
 export function safeNext(value) {
   if (typeof value !== "string" || value.length === 0) return "/";

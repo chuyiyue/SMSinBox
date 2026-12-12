@@ -87,7 +87,7 @@ describe("plugin config panels (plugins page)", () => {
       expect(sw, file).toContain(`"${file.slice("public".length)}"`);
     }
     // The precache list changed, so the cache version must have moved too.
-    expect(sw).toContain("smsinbox-shell-v5");
+    expect(sw).toContain("smsinbox-shell-v6");
   });
 });
 
@@ -277,7 +277,8 @@ describe("site consistency", () => {
     expect(users).toContain("if (!result.response.ok)");
     expect(apimcp).toContain("if (!result.response.ok)");
     expect(devices).toContain("flashLabel");
-    expect(readFileSync("public/inbox.js", "utf8")).toContain("flashLabel");
+    // The inbox code chip / copy buttons live in inbox-detail.js (0.2.51 split).
+    expect(readFileSync("public/inbox-detail.js", "utf8")).toContain("flashLabel");
     expectCopy(readFileSync("public/common.js", "utf8"), "devices.sidebarEmpty", "还没有设备");
     const shell = readFileSync("public/shell.js", "utf8");
     const store = readFileSync("public/device-store.js", "utf8");
@@ -316,8 +317,9 @@ describe("site consistency", () => {
     expect(inbox).not.toContain("function emptyState(");
 
     // Rows and the drawer share CodeChip's monospace value; the recognition
-    // source is never labelled on a message.
-    expect(inbox).toContain("CodeChip(message.code");
+    // source is never labelled on a message. The drawer card now lives in
+    // inbox-detail.js (0.2.51 split).
+    expect(readFileSync("public/inbox-detail.js", "utf8")).toContain("CodeChip(message.code");
     expect(inbox).not.toContain("ui-codechip-source");
     expect(inbox).not.toContain('"正则识别"');
     expect(inbox).not.toContain('"AI 识别"');
@@ -343,7 +345,7 @@ describe("site consistency", () => {
     expect(timeNode).toContain("time.textContent = formatDateTime(at)");
     expect(timeNode).not.toContain("formatTime(");
     expect(timeNode).not.toContain("created_at");
-    expect(inbox).toContain("receivedStamp(message.received_at)");
+    expect(readFileSync("public/inbox-detail.js", "utf8")).toContain("receivedStamp(message.received_at)");
   });
 
   it("links sidebar devices to their device-page card and scrolls long device lists", () => {
@@ -429,6 +431,20 @@ describe("site consistency", () => {
     // The button belongs to the tokens tab only.
     const js = readFileSync("public/api-mcp.js", "utf8");
     expect(js).toContain('addToken.hidden = name !== "tokens"');
+  });
+
+  it("keeps the notify history list on one explicit state machine", () => {
+    // 0.2.51: the overlapping historyLoading boolean was folded into
+    // historyState, which now names every phase: idle → loading → ready /
+    // error, with loadingMore for pager appends. The busy guard reads only
+    // the state machine.
+    const js = readFileSync("public/notify.js", "utf8");
+    // (?<![.\w]) keeps the i18n key t("notify.historyLoading") out of the match.
+    expect(js).not.toMatch(/(?<![.\\w])historyLoading\\b/);
+    expect(js).toContain('let historyState = "idle";');
+    expect(js).toContain('historyState === "loading" || historyState === "loadingMore"');
+    expect(js).toContain('historyState = reset ? "loading" : "loadingMore";');
+    expect(js).toContain('if (historyBusy()) return;');
   });
 
   it("keeps every notify kind label and hint a locale function", () => {
@@ -588,6 +604,10 @@ describe("site consistency", () => {
     }
     const pages = [
       "public/inbox.js",
+      "public/inbox-avatars.js",
+      "public/inbox-core.js",
+      "public/inbox-detail.js",
+      "public/inbox-sources.js",
       "public/devices.js",
       "public/device-detail.js",
       "public/notify.js",
@@ -727,7 +747,7 @@ describe("site consistency", () => {
     // its circle-alert hint icons, so its references must be counted too.
     // device-panel.js joins in 0.2.33: DEVICE_TYPES carries the icon keys
     // (including the bespoke Google Voice glyph) without inline geometry.
-    const sources = [...pages, "public/login.html", "public/registry.js", "public/sidebar-boot.js", "public/common.js", "public/ui.js", "public/inbox.js", "public/devices.js", "public/device-detail.js", "public/device-panel.js", "public/notify.js", "public/plugin-config-panels-gv.js"];
+    const sources = [...pages, "public/login.html", "public/registry.js", "public/sidebar-boot.js", "public/common.js", "public/ui.js", "public/inbox.js", "public/inbox-avatars.js", "public/inbox-core.js", "public/inbox-detail.js", "public/inbox-sources.js", "public/devices.js", "public/device-detail.js", "public/device-panel.js", "public/notify.js", "public/plugin-config-panels-gv.js"];
     for (const file of sources) {
       const text = readFileSync(file, "utf8");
       for (const m of text.matchAll(/icons\.svg#(icon-[a-z-]+)/g)) referenced.add(m[1]);
@@ -917,14 +937,18 @@ describe("site consistency", () => {
     expect(usersJs).toContain("paintTranslate");
 
     const inbox = readFileSync("public/inbox.js", "utf8");
-    expect(inbox).toContain("translated_content");
-    expect(inbox).toContain("source_lang");
-    expectCopy(inbox, "inbox.translatedFrom", "已翻译 · 来自");
-    expectCopy(inbox, "inbox.translationHeading", "短信翻译");
-    expect(inbox).toContain('"zh-Hant": "lang.zh-Hant"');
+    // The message-text helpers moved to inbox-core.js, the detail cards to
+    // inbox-detail.js (0.2.51 split); the row renderer stays in inbox.js.
+    const core = readFileSync("public/inbox-core.js", "utf8");
+    const detail = readFileSync("public/inbox-detail.js", "utf8");
+    expect(core).toContain("translated_content");
+    expect(core).toContain("source_lang");
+    expectCopy(core, "inbox.translatedFrom", "已翻译 · 来自");
+    expectCopy(detail, "inbox.translationHeading", "短信翻译");
+    expect(core).toContain('"zh-Hant": "lang.zh-Hant"');
     expect(MESSAGES["zh-CN"]["lang.zh-Hant"]).toBe("繁体中文");
     expect(inbox).toContain("message-translated");
-    expect(inbox).toContain("message-card");
+    expect(detail).toContain("message-card");
 
     const css = readFileSync("public/css/pages.css", "utf8");
     expect(css).toContain(".message-card {");
@@ -933,15 +957,19 @@ describe("site consistency", () => {
   });
 
   it("shows country flags or device platform icons as inbox row avatars", () => {
+    // The avatar tables and renderer moved to inbox-avatars.js (0.2.51 split);
+    // inbox.js still passes the device list in at the call site.
     const inbox = readFileSync("public/inbox.js", "utf8");
-    expect(inbox).toContain("flagCountryForNumber");
-    expect(inbox).toContain("/flags/");
-    expect(inbox).toContain("sidebarDeviceIcon");
-    expect(inbox).toContain("state.devices.find");
+    const avatars = readFileSync("public/inbox-avatars.js", "utf8");
+    expect(avatars).toContain("flagCountryForNumber");
+    expect(avatars).toContain("/flags/");
+    expect(avatars).toContain("sidebarDeviceIcon");
+    expect(avatars).toContain("devices.find");
+    expect(inbox).toContain("avatarNode(message, state.devices)");
 
     // Every country the dial table can produce ships its flag file.
-    const tableStart = inbox.indexOf("DIAL_CODE_COUNTRIES");
-    const table = inbox.slice(tableStart, inbox.indexOf("];", tableStart));
+    const tableStart = avatars.indexOf("DIAL_CODE_COUNTRIES");
+    const table = avatars.slice(tableStart, avatars.indexOf("];", tableStart));
     const pairs = [...table.matchAll(/\["(\d+)", "([a-z]{2})"\]/g)];
     expect(pairs.length).toBe(39);
     for (const [, code, iso] of pairs) {
@@ -961,6 +989,9 @@ describe("site consistency", () => {
   it("ships the 04 unified-inbox source picker with keyboard and mobile affordances", () => {
     const html = readFileSync("public/index.html", "utf8");
     const inbox = readFileSync("public/inbox.js", "utf8");
+    // The picker panel and preference persistence moved to inbox-sources.js
+    // (0.2.51 split); the empty-selection state and live filter stay in inbox.js.
+    const sources = readFileSync("public/inbox-sources.js", "utf8");
     const css = readFileSync("public/css/pages.css", "utf8");
 
     // Toolbar multi-select button (04 §4): default "全部来源", aria-expanded,
@@ -968,21 +999,22 @@ describe("site consistency", () => {
     expect(html).toMatch(/id="source-picker"[^>]*aria-haspopup="true"/);
     expect(html).toContain('data-i18n="inbox.sourcePicker"');
     // Checkbox rows with readable labels, plus select-all/clear/restore.
-    expect(inbox).toContain("openSourcePanel");
-    expect(inbox).toContain('input[type=checkbox][data-source]');
-    expect(inbox).toContain('"inbox.sourceSelectAll"');
-    expect(inbox).toContain('"inbox.sourceClear"');
-    expect(inbox).toContain('"inbox.sourceRestore"');
+    expect(sources).toContain("openSourcePanel");
+    expect(sources).toContain('input[type=checkbox][data-source]');
+    expect(sources).toContain('"inbox.sourceSelectAll"');
+    expect(sources).toContain('"inbox.sourceClear"');
+    expect(sources).toContain('"inbox.sourceRestore"');
     // Desktop dropdown panel + mobile bottom sheet share one body builder.
-    expect(inbox).toContain("buildSourcePanelBody");
+    expect(sources).toContain("buildSourcePanelBody");
     expect(css).toContain(".source-panel {");
     expect(css).toContain(".source-sheet");
     // Keyboard: Escape closes the panel and returns focus to the trigger.
-    expect(inbox).toMatch(/closeSourcePanel\(\);\s*sourcePicker\.focus\(\)/);
+    expect(sources).toMatch(/closeSourcePanel\(\);\s*sourcePicker\.focus\(\)/);
     // Preference semantics: all/custom over PATCH /api/v1/me/preferences, and
     // the server is the only source of truth (no localStorage cache).
-    expect(inbox).toContain('"/api/v1/me/preferences"');
-    expect(inbox).toContain("inbox_sources");
+    expect(sources).toContain('"/api/v1/me/preferences"');
+    expect(sources).toContain("inbox_sources");
+    expect(sources).not.toContain("localStorage.setItem(\"inbox_sources\"");
     expect(inbox).not.toContain("localStorage.setItem(\"inbox_sources\"");
     // The empty-selection state is distinct from no-match and load failure.
     expect(inbox).toContain('"inbox.sourceEmptyTitle"');
@@ -994,14 +1026,14 @@ describe("site consistency", () => {
   });
 
   it("prefers brand logos, then the system logo, as inbox row avatars", () => {
-    const inbox = readFileSync("public/inbox.js", "utf8");
-    expect(inbox).toContain("senderLogoSlug");
-    expect(inbox).toContain("/logos/");
-    expect(inbox).toContain('"/logo-full.png"');
+    const avatars = readFileSync("public/inbox-avatars.js", "utf8");
+    expect(avatars).toContain("senderLogoSlug");
+    expect(avatars).toContain("/logos/");
+    expect(avatars).toContain('"/logo-full.png"');
 
     // Every brand the sender table can produce ships its logo file.
-    const tableStart = inbox.indexOf("SENDER_LOGOS");
-    const table = inbox.slice(tableStart, inbox.indexOf("];", tableStart));
+    const tableStart = avatars.indexOf("SENDER_LOGOS");
+    const table = avatars.slice(tableStart, avatars.indexOf("];", tableStart));
     const slugs = [...table.matchAll(/\["([a-z0-9]+)", \[/g)].map((match) => match[1]);
     expect(slugs.length).toBe(39);
     for (const slug of slugs) {
@@ -1015,8 +1047,8 @@ describe("site consistency", () => {
 
     // Priority inside the row renderer: brand logo first, the SMSinBox
     // system logo second, the country flag only after both.
-    const avatarStart = inbox.indexOf("function avatarNode");
-    const avatar = inbox.slice(avatarStart, inbox.indexOf("\n}", avatarStart));
+    const avatarStart = avatars.indexOf("function avatarNode");
+    const avatar = avatars.slice(avatarStart, avatars.indexOf("\n}", avatarStart));
     const brandAt = avatar.indexOf("senderLogoSlug");
     const systemAt = avatar.indexOf('"/logo-full.png"');
     const flagAt = avatar.indexOf("flagCountryForNumber");
@@ -1033,6 +1065,9 @@ describe("site consistency", () => {
   it("wires manual message deletion into the inbox manage mode and detail drawer", () => {
     const html = readFileSync("public/index.html", "utf8");
     const inbox = readFileSync("public/inbox.js", "utf8");
+    // The detail drawer (copy buttons, single delete) lives in inbox-detail.js
+    // since the 0.2.51 split; manage mode stays in inbox.js.
+    const detail = readFileSync("public/inbox-detail.js", "utf8");
     const css = readFileSync("public/css/pages.css", "utf8");
 
     // The manage toggle sits in the range group, right outside the
@@ -1046,7 +1081,7 @@ describe("site consistency", () => {
     expect(inbox).toContain("rowSelectNode(message)");
     expect(inbox).toContain('input.className = "message-check"');
     expect(inbox).toContain("toggleRowSelection(article, message)");
-    expect(inbox).toContain("state.manageMode ? rowSelectNode(message) : avatarNode(message)");
+    expect(inbox).toContain("state.manageMode ? rowSelectNode(message) : avatarNode(message, state.devices)");
     expect(inbox).toContain("paintManageButton()");
     expect(inbox).toContain('manageButton.classList.toggle("danger", deleting)');
     expectCopy(inbox, "inbox.deleteCount", "删除（{count}）");
@@ -1055,22 +1090,23 @@ describe("site consistency", () => {
     // Both delete flows share the confirm dialog and the delete endpoint.
     expect(inbox).toContain('"/api/v1/messages/delete"');
     expect(inbox).toContain("requestDeleteMessages(ids)");
-    expect(inbox).toContain("requestDeleteMessages([message.id])");
+    expect(detail).toContain("requestDeleteMessages([message.id])");
     expectCopy(inbox, "inbox.deleteManyConfirm", "删除后不可恢复");
-    expectCopy(inbox, "inbox.deleteOneConfirm", "删除后不可恢复");
+    expectCopy(detail, "inbox.deleteOneConfirm", "删除后不可恢复");
 
     // Detail cards carry their own copy buttons; the old standalone
     // copy-full action is gone and a full-width danger delete sits in
     // its place.
-    expect(inbox).toContain('cardCopyButton(t("inbox.copyCode")');
-    expectCopy(inbox, "inbox.copyCode", "复制验证码");
-    expect(inbox).toContain('cardCopyButton(t("inbox.copyTranslation")');
-    expectCopy(inbox, "inbox.copyTranslation", "复制译文");
-    expect(inbox).toContain('cardCopyButton(t("inbox.copyOriginal")');
-    expectCopy(inbox, "inbox.copyOriginal", "复制原文");
+    expect(detail).toContain('cardCopyButton(t("inbox.copyCode")');
+    expectCopy(detail, "inbox.copyCode", "复制验证码");
+    expect(detail).toContain('cardCopyButton(t("inbox.copyTranslation")');
+    expectCopy(detail, "inbox.copyTranslation", "复制译文");
+    expect(detail).toContain('cardCopyButton(t("inbox.copyOriginal")');
+    expectCopy(detail, "inbox.copyOriginal", "复制原文");
     expect(inbox).not.toContain("复制全文");
-    expect(inbox).toContain('"danger message-detail-delete"');
-    expectCopy(inbox, "inbox.deleteMessage", "删除这条短信");
+    expect(detail).not.toContain("复制全文");
+    expect(detail).toContain('"danger message-detail-delete"');
+    expectCopy(detail, "inbox.deleteMessage", "删除这条短信");
     expect(css).toContain(".message-card-head");
     expect(css).toContain(".message-detail-delete");
 
@@ -1104,7 +1140,8 @@ describe("site consistency", () => {
     expect(css).toContain(".pager-info");
 
     // One page of 20, replace-loaded through the paged endpoint params.
-    expect(inbox).toContain("const PAGE_SIZE = 20;");
+    // PAGE_SIZE itself lives in inbox-core.js since the 0.2.51 split.
+    expect(readFileSync("public/inbox-core.js", "utf8")).toContain("export const PAGE_SIZE = 20;");
     expect(inbox).toContain('params.set("page", String(page))');
     expect(inbox).toContain('params.set("page_size", String(PAGE_SIZE))');
 

@@ -1,10 +1,8 @@
 import {
   api,
   closeDrawer,
-  CodeChip,
   emptyState,
   errorBanner,
-  flashLabel,
   formatDateTime,
   initShell,
   isUnauthorized,
@@ -15,46 +13,44 @@ import {
   openDrawer,
   openEventStream,
   openModal,
-  receivedStamp,
   renderContent,
   toast,
 } from "./common.js";
 import { ensureDevices, getDevices, noteDeviceSeen, setActiveId } from "./device-store.js";
-import { sidebarDeviceIcon } from "./device-panel.js";
 import { registerView, syncShellHistory } from "./shell.js";
-import { isTyping, positionAnchoredPanel } from "./ui.js";
+import { isTyping } from "./ui.js";
 import { t } from "./i18n.js";
-
-const PAGE_SIZE = 20;
-const FALLBACK_MS = 30_000;
-const UNREADABLE = "无法解密这条短信。请确认 CONTENT_KEY 与写入时一致。";
-const READ_KEY = "smsinbox-inbox-read";
-const READ_LIMIT = 500;
-const state = {
-  page: 1,
-  total: 0,
-  loading: false,
-  live: null,
-  fallback: 0,
-  cursor: "",
-  liveMode: "connecting",
-  failures: 0,
-  expectReconnect: false,
-  paused: false,
-  devices: [],
-  pending: [],
-  seen: new Set(),
-  dismissedQuery: null,
-  listGen: 0,
-  selectedId: "",
-  range: "all",
-  read: loadReadSet(),
-  manageMode: false,
-  checked: new Set(),
-  sourceCatalog: [],
-  sourcePref: { mode: "all", sourceIds: [] },
-  sourceCatalogFailed: false,
-};
+import {
+  debounce,
+  FALLBACK_MS,
+  hasTranslation,
+  likePatternBytes,
+  maxCursor,
+  cursorIsNewer,
+  messages,
+  PAGE_SIZE,
+  previewText,
+  rangeSince,
+  saveReadSet,
+  shownContent,
+  state,
+  translatedTag,
+  unreadable,
+  visibleSources,
+} from "./inbox-core.js";
+import { avatarNode } from "./inbox-avatars.js";
+import {
+  applySourcePref,
+  closeSourcePanel,
+  dismissSourceNote,
+  initInboxSources,
+  loadSourceCatalog,
+  openSourcePanel,
+  paintSourcePicker,
+  retrySourceNote,
+  sourceBadge,
+} from "./inbox-sources.js";
+import { buildDetail, codeChip, initInboxDetail } from "./inbox-detail.js";
 
 let filters;
 let rangeButtons;
@@ -70,7 +66,6 @@ let queryError;
 let searchNote;
 let sourcePicker;
 let sourceNote;
-let sourcePanel = null;
 let pager;
 let pagerInfo;
 let pagerPrev;
@@ -79,7 +74,6 @@ let announcer;
 let filterToggle;
 let chips;
 let media = null;
-const messages = new Map();
 let viewToken = 0;
 
 function startView() {
@@ -109,14 +103,16 @@ function startView() {
   searchNote = document.querySelector("#search-note");
   sourcePicker = document.querySelector("#source-picker");
   sourceNote = document.querySelector("#source-note");
+  initInboxSources({
+    sourcePicker,
+    sourceNote,
+    isMobile: () => media?.matches ?? false,
+    reload: () => loadMessages().catch(showError),
+  });
+  initInboxDetail({ requestDeleteMessages, reloadCurrentPage, paintManageButton });
   sourcePicker?.addEventListener("click", openSourcePanel);
-  sourceNote?.querySelector("#source-note-retry")?.addEventListener("click", () => {
-    if (sourceNoteKind === "save") persistSourcePref().catch(() => {});
-    else loadSourceCatalog().catch(() => {});
-  });
-  sourceNote?.querySelector("#source-note-close")?.addEventListener("click", () => {
-    sourceNote.hidden = true;
-  });
+  sourceNote?.querySelector("#source-note-retry")?.addEventListener("click", retrySourceNote);
+  sourceNote?.querySelector("#source-note-close")?.addEventListener("click", dismissSourceNote);
   pager = document.querySelector("#pager");
   pagerInfo = document.querySelector("#pager-info");
   pagerPrev = document.querySelector("#pager-prev");
@@ -598,7 +594,7 @@ function renderMessage(message) {
   const slot = document.createElement("div");
   slot.className = "chip-slot";
   if (message.code && !unreadable(message)) slot.append(codeChip(message.code));
-  line.append(state.manageMode ? rowSelectNode(message) : avatarNode(message), senderLine, timeNode(message, "time-end"), preview, slot);
+  line.append(state.manageMode ? rowSelectNode(message) : avatarNode(message, state.devices), senderLine, timeNode(message, "time-end"), preview, slot);
   article.append(line);
   article.addEventListener("click", (event) => {
     if (state.manageMode) {
@@ -661,7 +657,7 @@ function repaintRowSlots() {
     const line = row.querySelector(".message-row-line");
     const current = line?.querySelector(".avatar");
     if (!line || !current) continue;
-    current.replaceWith(state.manageMode ? rowSelectNode(message) : avatarNode(message));
+    current.replaceWith(state.manageMode ? rowSelectNode(message) : avatarNode(message, state.devices));
   }
 }
 
@@ -733,170 +729,6 @@ function showDrawer(message) {
     title: t("inbox.detailTitle"),
     bodyHTML: buildDetail(message),
   });
-}
-
-function buildDetail(message) {
-  const wrap = document.createElement("div");
-  wrap.className = "message-detail-inner";
-
-  const meta = document.createElement("div");
-  meta.className = "ui-drawer-meta message-detail-meta";
-  meta.append(
-    detailRow(t("inbox.fromLabel"), message.from_number || t("inbox.unknownSender")),
-    detailRow(t("inbox.device"), message.device_name || message.device_id || t("inbox.unknownDevice")),
-    detailRow(t("inbox.source"), messageSourceLabel(message.source_type || "device")),
-  );
-  // Temp-number messages link to their order via source_ref (04 §2/§4); the
-  // console reader is the admin, so the reference is shown as-is.
-  if (message.source_type === "sms-activation" && message.source_ref) {
-    meta.append(detailRow(t("inbox.linkedOrder"), `#${message.source_ref}`));
-  }
-  const stamp = receivedStamp(message.received_at);
-  if (stamp) meta.append(detailRow(t("inbox.receivedLabel"), formatDateTime(message.received_at) || stamp));
-  wrap.append(meta);
-
-  if (unreadable(message)) {
-    const warn = document.createElement("div");
-    warn.className = "callout warn";
-    warn.textContent = t("inbox.unreadableDetail");
-    wrap.append(warn);
-  } else {
-    if (message.code) {
-      const codeBlock = document.createElement("section");
-      codeBlock.className = "message-card";
-      codeBlock.append(
-        cardHead(t("inbox.codeHeading"), cardCopyButton(t("inbox.copyCode"), message.code, t("common.copiedCode", { code: message.code }))),
-        CodeChip(message.code),
-      );
-      wrap.append(codeBlock);
-    }
-    if (hasTranslation(message)) {
-      const translatedCard = document.createElement("section");
-      translatedCard.className = "message-card";
-      const translatedBody = document.createElement("p");
-      translatedBody.className = "content";
-      translatedBody.dir = "auto";
-      translatedBody.textContent = message.translated_content;
-      const translatedNote = document.createElement("p");
-      translatedNote.className = "message-card-note";
-      translatedNote.textContent = translatedTag(message);
-      translatedCard.append(
-        cardHead(t("inbox.translationHeading"), cardCopyButton(t("inbox.copyTranslation"), message.translated_content, t("inbox.translationCopied"))),
-        translatedBody,
-        translatedNote,
-      );
-      wrap.append(translatedCard);
-    }
-    const contentCard = document.createElement("section");
-    contentCard.className = "message-card";
-    const content = document.createElement("p");
-    content.className = "content";
-    content.dir = "auto";
-    renderContent(content, shownContent(message.content), message.code);
-    contentCard.append(
-      cardHead(t("inbox.bodyHeading"), cardCopyButton(t("inbox.copyOriginal"), message.content, t("inbox.originalCopied"))),
-      content,
-    );
-    wrap.append(contentCard);
-  }
-
-  const del = document.createElement("button");
-  del.type = "button";
-  del.className = "danger message-detail-delete";
-  del.textContent = t("inbox.deleteMessage");
-  del.addEventListener("click", async (event) => {
-    event.stopPropagation();
-    const confirmed = await openModal({
-      title: t("inbox.deleteTitle"),
-      body: t("inbox.deleteOneConfirm"),
-      confirmLabel: t("common.delete"),
-      danger: true,
-    });
-    if (!confirmed) return;
-    const outcome = await requestDeleteMessages([message.id]);
-    if (!outcome.ok) {
-      toast(outcome.error, { tone: "danger" });
-      return;
-    }
-    state.checked.delete(message.id);
-    paintManageButton();
-    closeDrawer();
-    await reloadCurrentPage();
-    toast(t("inbox.deletedCount", { count: outcome.deleted }));
-  });
-  wrap.append(del);
-
-  wrap.append(rawJsonFold(message));
-  return wrap;
-}
-
-function cardHead(title, copyButton) {
-  const head = document.createElement("div");
-  head.className = "message-card-head";
-  const label = document.createElement("h3");
-  label.className = "message-card-title";
-  label.textContent = title;
-  head.append(label);
-  if (copyButton) head.append(copyButton);
-  return head;
-}
-
-function cardCopyButton(label, value, doneText) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "ghost message-card-copy";
-  button.textContent = label;
-  button.addEventListener("click", async (event) => {
-    event.stopPropagation();
-    const copied = await flashLabel(button, value || "", label);
-    if (copied) toast(doneText);
-    else toast(t("common.copyFailed"), { tone: "danger" });
-  });
-  return button;
-}
-
-function detailRow(label, value) {
-  const row = document.createElement("div");
-  row.className = "ui-drawer-meta-row";
-  const dt = document.createElement("span");
-  dt.className = "ui-drawer-meta-label";
-  dt.textContent = label;
-  const dd = document.createElement("span");
-  dd.className = "ui-drawer-meta-value";
-  dd.textContent = value;
-  row.append(dt, dd);
-  return row;
-}
-
-function rawJsonFold(message) {
-  const details = document.createElement("details");
-  details.className = "fold message-raw";
-  const summary = document.createElement("summary");
-  summary.textContent = t("inbox.rawJson");
-  const pre = document.createElement("pre");
-  pre.className = "code-block";
-  pre.textContent = JSON.stringify(message, null, 2);
-  details.append(summary, pre);
-  return details;
-}
-
-function codeChip(code) {
-  const chip = document.createElement("button");
-  chip.type = "button";
-  chip.className = "message-codechip";
-  chip.title = t("inbox.copyCode");
-  chip.setAttribute("aria-label", t("inbox.copyCodeValue", { code }));
-  const value = document.createElement("span");
-  value.className = "ui-codechip-code";
-  value.textContent = code;
-  chip.append(value);
-  chip.addEventListener("click", async (event) => {
-    event.stopPropagation();
-    const copied = await flashLabel(value, code, code);
-    if (copied) toast(t("common.copiedCode", { code }));
-    else toast(t("common.copyFailed"), { tone: "danger" });
-  });
-  return chip;
 }
 
 function openFilterSheet() {
@@ -976,139 +808,6 @@ function showSkeleton() {
   list.append(loadingState({ count: 6 }));
 }
 
-// Calling-code prefix → ISO country for the row avatar flag. Matching is
-// longest-prefix first, so +852 resolves to hk before any shorter rule
-// and +1 stays us. Only these countries ship a flag file in /flags.
-const DIAL_CODE_COUNTRIES = [
-  ["852", "hk"], ["886", "tw"], ["358", "fi"], ["353", "ie"], ["351", "pt"],
-  ["971", "ae"], ["972", "il"],
-  ["86", "cn"], ["44", "gb"], ["81", "jp"], ["82", "kr"], ["65", "sg"],
-  ["61", "au"], ["49", "de"], ["33", "fr"], ["39", "it"], ["34", "es"],
-  ["91", "in"], ["66", "th"], ["84", "vn"], ["62", "id"], ["60", "my"],
-  ["63", "ph"], ["31", "nl"], ["41", "ch"], ["46", "se"], ["47", "no"],
-  ["45", "dk"], ["48", "pl"], ["90", "tr"], ["55", "br"], ["52", "mx"],
-  ["27", "za"], ["64", "nz"], ["30", "gr"], ["43", "at"], ["32", "be"],
-  ["7", "ru"], ["1", "us"],
-];
-const DIAL_CODE_MAP = new Map(DIAL_CODE_COUNTRIES);
-
-function flagCountryForNumber(from) {
-  const text = String(from ?? "").trim();
-  if (!text.startsWith("+")) return null;
-  const digits = text.slice(1).replace(/\D/g, "");
-  for (const length of [3, 2, 1]) {
-    const hit = DIAL_CODE_MAP.get(digits.slice(0, length));
-    if (hit) return hit;
-  }
-  return null;
-}
-
-// Sender-id → brand logo. The sender is normalized (lowercased, stripped
-// of everything but letters and digits) and must equal an alias exactly,
-// so ordinary phone numbers never match. Only brands with a file in
-// /logos are listed; aliases are written already normalized.
-const SENDER_LOGOS = [
-  ["whatsapp", ["whatsapp"]],
-  ["telegram", ["telegram"]],
-  ["signal", ["signal"]],
-  ["facebook", ["facebook", "meta"]],
-  ["instagram", ["instagram"]],
-  ["x", ["x", "twitter"]],
-  ["google", ["google"]],
-  ["apple", ["apple"]],
-  ["github", ["github"]],
-  ["discord", ["discord"]],
-  ["steam", ["steam"]],
-  ["tiktok", ["tiktok"]],
-  ["netflix", ["netflix"]],
-  ["spotify", ["spotify"]],
-  ["ebay", ["ebay"]],
-  ["uber", ["uber", "ubereats"]],
-  ["paypal", ["paypal"]],
-  ["visa", ["visa"]],
-  ["mastercard", ["mastercard"]],
-  ["americanexpress", ["americanexpress", "amex"]],
-  ["hsbc", ["hsbc", "hsbcuk"]],
-  ["barclays", ["barclays", "barclaysuk"]],
-  ["chase", ["chase"]],
-  ["bankofamerica", ["bankofamerica", "bofa"]],
-  ["revolut", ["revolut"]],
-  ["wise", ["wise", "transferwise"]],
-  ["binance", ["binance"]],
-  ["coinbase", ["coinbase"]],
-  ["alipay", ["alipay"]],
-  ["wechat", ["wechat", "weixin"]],
-  ["vodafone", ["vodafone", "vodafoneuk"]],
-  ["orange", ["orange"]],
-  ["dhl", ["dhl"]],
-  ["fedex", ["fedex"]],
-  // These five were removed from newer simple-icons releases; the SVGs
-  // are vendored from simple-icons 9.21.0 instead.
-  ["microsoft", ["microsoft"]],
-  ["amazon", ["amazon"]],
-  ["tmobile", ["tmobile"]],
-  ["linkedin", ["linkedin"]],
-  ["openai", ["openai", "chatgpt"]],
-];
-const SENDER_LOGO_MAP = new Map();
-for (const [slug, aliases] of SENDER_LOGOS) {
-  for (const alias of aliases) SENDER_LOGO_MAP.set(alias, slug);
-}
-
-function senderLogoSlug(from) {
-  const normalized = String(from ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (!normalized) return null;
-  return SENDER_LOGO_MAP.get(normalized) ?? null;
-}
-
-function logoImg(src) {
-  const img = document.createElement("img");
-  img.className = "avatar-logo";
-  img.src = src;
-  img.alt = "";
-  return img;
-}
-
-function avatarNode(message) {
-  const node = document.createElement("div");
-  node.className = "avatar";
-  node.setAttribute("aria-hidden", "true");
-  const from = message?.from_number;
-  // A known brand sender id wins over every other avatar treatment.
-  const slug = senderLogoSlug(from);
-  if (slug) {
-    node.classList.add("has-logo");
-    node.append(logoImg(`/logos/${slug}.svg`));
-    return node;
-  }
-  // Internal test messages come from the system itself: use its logo.
-  // The full-bleed variant fills the avatar circle exactly like a flag
-  // does; the plain app icon is a squircle with transparent corners and
-  // would show the disc behind it at the diagonals.
-  if (String(from ?? "").trim().toLowerCase() === "smsinbox") {
-    node.classList.add("has-logo-fill");
-    const img = logoImg("/logo-full.png");
-    img.className = "avatar-logo-fill";
-    node.append(img);
-    return node;
-  }
-  const iso = flagCountryForNumber(from);
-  if (iso) {
-    const img = document.createElement("img");
-    img.className = "avatar-flag";
-    img.src = `/flags/${iso}.svg`;
-    img.alt = "";
-    node.append(img);
-    return node;
-  }
-  // No country to infer (no + prefix, or an alphanumeric sender id):
-  // fall back to the platform icon of the device that received it.
-  const device = state.devices.find((item) => item.id === message?.device_id);
-  const icon = sidebarDeviceIcon(device);
-  node.innerHTML = `<svg class="avatar-type-icon" viewBox="0 0 24 24"><use href="/icons.svg#${icon}"/></svg>`;
-  return node;
-}
-
 function timeNode(message, extra) {
   const time = document.createElement("time");
   time.className = `time ${extra}`;
@@ -1118,357 +817,6 @@ function timeNode(message, extra) {
     time.textContent = formatDateTime(at);
   }
   return time;
-}
-
-function previewText(content) {
-  return String(content || "").replace(/\s+/g, " ").trim();
-}
-
-// Source-language code → display name for the translation tag; codes the
-// map does not know fall back to the raw code.
-const LANG_NAMES = {
-  en: "lang.en",
-  ja: "lang.ja",
-  ko: "lang.ko",
-  ru: "lang.ru",
-  uk: "lang.uk",
-  th: "lang.th",
-  ar: "lang.ar",
-  hi: "lang.hi",
-  el: "lang.el",
-  he: "lang.he",
-  fr: "lang.fr",
-  de: "lang.de",
-  es: "lang.es",
-  it: "lang.it",
-  pt: "lang.pt",
-  nl: "lang.nl",
-  vi: "lang.vi",
-  id: "lang.id",
-  "zh-Hant": "lang.zh-Hant",
-};
-
-function langName(code) {
-  if (typeof code !== "string" || !code) return "";
-  const key = LANG_NAMES[code];
-  if (!key) return code;
-  const name = t(key);
-  return name === key ? code : name;
-}
-
-function hasTranslation(message) {
-  return typeof message?.translated_content === "string" && message.translated_content.trim() !== "";
-}
-
-function translatedTag(message) {
-  const lang = langName(message?.source_lang);
-  return lang ? t("inbox.translatedFrom", { lang }) : t("inbox.translated");
-}
-
-function unreadable(message) {
-  return message?.content === UNREADABLE;
-}
-
-function shownContent(content) {
-  return content === UNREADABLE ? t("inbox.unreadable") : content;
-}
-
-function rangeSince() {
-  if (state.range === "all") return null;
-  if (state.range === "today") return new Date().setHours(0, 0, 0, 0);
-  if (state.range === "7d") return Date.now() - 7 * 864e5;
-  return null;
-}
-
-// ─── Message source multi-select (04 §4/§5) ─────────────────────────────────
-//
-// Preference semantics: {mode:'all'} includes every source, including future
-// ones; {mode:'custom', sourceIds} is an exact match, and custom with an empty
-// list shows no messages at all (never a silent fallback to all). Checking or
-// unchecking a single item switches to custom; the select-all and
-// restore-default buttons switch back to all. The server stores the
-// preference per user; a read failure falls back to all sources with a hint,
-// and a save failure keeps the local selection with a retry (04 §5).
-
-let sourceNoteKind = "save";
-
-function visibleSources() {
-  if (state.sourcePref.mode !== "custom") return null; // all sources = default
-  return [...state.sourcePref.sourceIds];
-}
-
-function sourceLabel(entry) {
-  const label = t(entry.labelKey);
-  return label === entry.labelKey ? entry.type : label;
-}
-
-function messageSourceLabel(type) {
-  const entry = state.sourceCatalog.find((item) => item.type === type);
-  if (entry) return sourceLabel(entry);
-  const raw = t(`source.${type}`);
-  return raw === `source.${type}` ? t("source.unknown") : raw;
-}
-
-function messageSourceIcon(type) {
-  const entry = state.sourceCatalog.find((item) => item.type === type);
-  return entry?.iconKey || (type === "device" ? "icon-smartphone" : null);
-}
-
-function sourceBadge(message) {
-  const type = message.source_type || "device";
-  const badge = document.createElement("span");
-  badge.className = `message-source${type === "device" ? " is-device" : ""}`;
-  const iconKey = messageSourceIcon(type);
-  if (iconKey) {
-    const icon = document.createElement("span");
-    icon.className = "message-source-icon";
-    icon.setAttribute("aria-hidden", "true");
-    icon.innerHTML = `<svg class="icon" viewBox="0 0 24 24"><use href="/icons.svg#${iconKey}"/></svg>`;
-    badge.append(icon);
-  }
-  badge.append(messageSourceLabel(type));
-  return badge;
-}
-
-function sourceStatusLabel(entry) {
-  if (entry.status === "disabled") return t("inbox.sourceStatusDisabled");
-  if (entry.status === "not-built") return t("inbox.sourceStatusNotBuilt");
-  return "";
-}
-
-function isCheckedSource(type) {
-  if (state.sourcePref.mode !== "custom") return true;
-  return state.sourcePref.sourceIds.includes(type);
-}
-
-function paintSourcePicker() {
-  if (!sourcePicker) return;
-  let label;
-  if (state.sourcePref.mode !== "custom") {
-    label = t("inbox.sourceAll");
-  } else {
-    const ids = state.sourcePref.sourceIds;
-    if (ids.length === 1) {
-      const entry = state.sourceCatalog.find((item) => item.type === ids[0]);
-      label = entry ? sourceLabel(entry) : ids[0];
-    } else {
-      label = t("inbox.sourceSelected", { n: ids.length });
-    }
-  }
-  sourcePicker.textContent = label;
-  sourcePicker.title = state.sourceCatalogFailed ? t("inbox.sourceLoadFailed") : t("inbox.sourcePicker");
-}
-
-function paintSourceNote(kind) {
-  if (!sourceNote) return;
-  sourceNoteKind = kind;
-  const span = sourceNote.querySelector("span");
-  const retry = sourceNote.querySelector("#source-note-retry");
-  if (span) span.textContent = kind === "save" ? t("inbox.sourceSaveFailed") : t("inbox.sourceLoadFailed");
-  if (retry) retry.textContent = t("inbox.sourceRetry");
-  sourceNote.hidden = false;
-}
-
-async function loadSourceCatalog() {
-  try {
-    const result = await api("/api/v1/inbox/sources");
-    if (!result.response.ok) throw new Error("sources");
-    state.sourceCatalog = result.data.sources || [];
-    const pref = result.data.preference;
-    if (pref && (pref.mode === "all" || pref.mode === "custom") && Array.isArray(pref.sourceIds)) {
-      state.sourcePref = { mode: pref.mode, sourceIds: [...pref.sourceIds] };
-    }
-    state.sourceCatalogFailed = false;
-    if (sourceNote && sourceNoteKind === "load") sourceNote.hidden = true;
-  } catch {
-    // Catalog/preference read failure: use the default (all sources) and
-    // hint at it; the inbox itself keeps working (04 §5).
-    state.sourceCatalog = [];
-    state.sourcePref = { mode: "all", sourceIds: [] };
-    state.sourceCatalogFailed = true;
-    paintSourceNote("load");
-  }
-  paintSourcePicker();
-}
-
-async function persistSourcePref() {
-  try {
-    const result = await api("/api/v1/me/preferences", {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ inbox_sources: state.sourcePref }),
-    });
-    if (!result.response.ok) throw new Error("save");
-    if (sourceNote && sourceNoteKind === "save") sourceNote.hidden = true;
-  } catch {
-    // Save failed: the selection stays applied on this page; offer a retry so
-    // the preference is not silently lost (04 §5).
-    paintSourceNote("save");
-  }
-}
-
-function applySourcePref(pref) {
-  state.sourcePref = pref;
-  paintSourcePicker();
-  syncSourcePanelChecks();
-  persistSourcePref().catch(() => {});
-  // Switching the filter resets pagination; the stale-response guard in
-  // loadMessages (listGen) cancels the previous page's effect (04 §4/§8).
-  state.page = 1;
-  loadMessages().catch(showError);
-}
-
-// Desktop: an anchored dropdown panel. Mobile: the bottom sheet (the same
-// drawer the mobile filters use). Both are plain checkboxes with readable
-// labels, so they are fully keyboard operable (04 §4).
-function openSourcePanel() {
-  if (media?.matches) {
-    const body = document.createElement("div");
-    body.className = "inbox-filter-sheet source-sheet";
-    body.append(buildSourcePanelBody());
-    openDrawer({ title: t("inbox.sourcePicker"), bodyHTML: body });
-    return;
-  }
-  closeSourcePanel();
-  const panel = buildSourcePanelBody();
-  panel.classList.add("source-panel");
-  panel.setAttribute("role", "group");
-  panel.setAttribute("aria-label", t("inbox.sourcePicker"));
-  document.body.append(panel);
-  positionAnchoredPanel(sourcePicker, panel);
-  const onPointer = (event) => {
-    if (!panel.contains(event.target) && event.target !== sourcePicker) closeSourcePanel();
-  };
-  const onKey = (event) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    closeSourcePanel();
-    sourcePicker.focus();
-  };
-  document.addEventListener("pointerdown", onPointer);
-  document.addEventListener("keydown", onKey, true);
-  panel.cleanup = () => {
-    document.removeEventListener("pointerdown", onPointer);
-    document.removeEventListener("keydown", onKey, true);
-  };
-  sourcePanel = panel;
-  sourcePicker.setAttribute("aria-expanded", "true");
-  panel.querySelector("input[type=checkbox]")?.focus();
-}
-
-function closeSourcePanel() {
-  if (!sourcePanel) return;
-  sourcePanel.cleanup?.();
-  sourcePanel.remove();
-  sourcePanel = null;
-  sourcePicker?.setAttribute("aria-expanded", "false");
-}
-
-function buildSourcePanelBody() {
-  const body = document.createElement("div");
-  body.className = "source-panel-body";
-  if (state.sourceCatalogFailed) {
-    body.append(buildSourcePanelFailed());
-    return body;
-  }
-  const listEl = document.createElement("div");
-  listEl.className = "source-panel-list";
-  for (const entry of state.sourceCatalog) {
-    listEl.append(buildSourceOption(entry));
-  }
-  body.append(listEl);
-  const footer = document.createElement("div");
-  footer.className = "source-panel-actions";
-  footer.append(
-    sourcePanelButton("inbox.sourceSelectAll", () => applySourcePref({ mode: "all", sourceIds: [] })),
-    sourcePanelButton("inbox.sourceClear", () => applySourcePref({ mode: "custom", sourceIds: [] })),
-    sourcePanelButton("inbox.sourceRestore", () => applySourcePref({ mode: "all", sourceIds: [] })),
-  );
-  body.append(footer);
-  const note = document.createElement("p");
-  note.className = "source-panel-note";
-  note.textContent = t("inbox.sourceSemantics");
-  body.append(note);
-  return body;
-}
-
-function buildSourcePanelFailed() {
-  const box = document.createElement("div");
-  box.className = "source-panel-failed";
-  const text = document.createElement("p");
-  text.textContent = t("inbox.sourceLoadFailed");
-  const retry = sourcePanelButton("inbox.sourceRetry", () => {
-    loadSourceCatalog()
-      .then(() => {
-        closeDrawer();
-        closeSourcePanel();
-        openSourcePanel();
-      })
-      .catch(() => {});
-  });
-  box.append(text, retry);
-  return box;
-}
-
-function sourcePanelButton(key, onClick) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "secondary";
-  button.textContent = t(key);
-  button.addEventListener("click", onClick);
-  return button;
-}
-
-function buildSourceOption(entry) {
-  const label = document.createElement("label");
-  label.className = "source-option";
-  const box = document.createElement("input");
-  box.type = "checkbox";
-  box.checked = isCheckedSource(entry.type);
-  box.dataset.source = entry.type;
-  const status = sourceStatusLabel(entry);
-  box.setAttribute("aria-label", `${sourceLabel(entry)}${status ? `（${status}）` : ""}，${entry.count ?? 0}`);
-  box.addEventListener("change", () => {
-    // Manual toggles always land in custom mode — even selecting every
-    // listed item stays custom, so future sources are not auto-included
-    // (04 §5).
-    const next = new Set(state.sourcePref.mode === "custom" ? state.sourcePref.sourceIds : state.sourceCatalog.map((item) => item.type));
-    if (box.checked) next.add(entry.type);
-    else next.delete(entry.type);
-    applySourcePref({ mode: "custom", sourceIds: [...next] });
-  });
-  label.append(box);
-  if (entry.iconKey) {
-    const icon = document.createElement("span");
-    icon.className = "source-option-icon";
-    icon.setAttribute("aria-hidden", "true");
-    icon.innerHTML = `<svg class="icon" viewBox="0 0 24 24"><use href="/icons.svg#${entry.iconKey}"/></svg>`;
-    label.append(icon);
-  }
-  const name = document.createElement("span");
-  name.className = "source-option-name";
-  name.textContent = sourceLabel(entry);
-  label.append(name);
-  if (status) {
-    const stateTag = document.createElement("span");
-    stateTag.className = "source-option-status";
-    stateTag.textContent = status;
-    label.append(stateTag);
-  }
-  const count = document.createElement("span");
-  count.className = "source-option-count";
-  count.textContent = `${entry.count ?? 0}`;
-  label.append(count);
-  return label;
-}
-
-function syncSourcePanelChecks() {
-  const root = sourcePanel || document.querySelector(".ui-drawer .source-panel-body");
-  if (!root) return;
-  for (const box of root.querySelectorAll("input[type=checkbox][data-source]")) {
-    box.checked = isCheckedSource(box.dataset.source);
-  }
 }
 
 function queryParams(page) {
@@ -1579,13 +927,6 @@ function queryTooLong() {
   return likePatternBytes(qInput.value) > 50;
 }
 
-function likePatternBytes(query) {
-  const trimmed = String(query || "").trim();
-  if (!trimmed) return 0;
-  const escaped = trimmed.replace(/[\\%_]/g, (char) => `\\${char}`);
-  return new TextEncoder().encode(`%${escaped}%`).length;
-}
-
 function paintSearchNote(truncated) {
   const query = qInput.value.trim();
   if (!truncated || !query) {
@@ -1636,26 +977,6 @@ function unreadDot() {
   dot.setAttribute("role", "img");
   dot.setAttribute("aria-label", t("inbox.unread"));
   return dot;
-}
-
-// Read state is a local convenience only: the API has no read flag, so we
-// remember which messages were opened in this browser. Never send it upstream.
-function loadReadSet() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(READ_KEY) || "[]");
-    if (!Array.isArray(raw)) return new Set();
-    return new Set(raw.filter((id) => typeof id === "string").slice(-READ_LIMIT));
-  } catch {
-    return new Set();
-  }
-}
-
-function saveReadSet() {
-  try {
-    localStorage.setItem(READ_KEY, JSON.stringify([...state.read].slice(-READ_LIMIT)));
-  } catch {
-    // Storage may be unavailable; the mark still holds for this view.
-  }
 }
 
 function markRead(id, article) {
@@ -1754,45 +1075,6 @@ function onInboxKey(event) {
     event.preventDefault();
     document.querySelector(`#msg-${CSS.escape(state.selectedId)} .message-codechip`)?.click();
   }
-}
-
-function maxCursor(rows) {
-  let createdAt = -1;
-  let id = "";
-  for (const message of rows) {
-    if (message.created_at > createdAt || (message.created_at === createdAt && message.id > id)) {
-      createdAt = message.created_at;
-      id = message.id;
-    }
-  }
-  if (createdAt < 0) return "";
-  return `${createdAt}:${id}`;
-}
-
-function cursorIsNewer(next, current) {
-  const left = cursorTuple(next);
-  if (!left) return false;
-  const right = cursorTuple(current);
-  if (!right) return true;
-  if (left.createdAt !== right.createdAt) return left.createdAt > right.createdAt;
-  return left.id > right.id;
-}
-
-function cursorTuple(value) {
-  if (!value) return null;
-  const separator = value.indexOf(":");
-  if (separator <= 0) return null;
-  const createdAt = Number(value.slice(0, separator));
-  if (!Number.isSafeInteger(createdAt)) return null;
-  return { createdAt, id: value.slice(separator + 1) };
-}
-
-function debounce(fn, wait) {
-  let timer = 0;
-  return () => {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(fn, wait);
-  };
 }
 
 registerView("/", startView);
