@@ -24,6 +24,7 @@ import {
   heroSmsGet,
   parseActivation,
   parseStatus,
+  settlementEventDetail,
   type ProviderResponse,
   type StatusSnapshot,
 } from "./herosms";
@@ -201,7 +202,8 @@ export async function purchaseConfirmedOrder(ctx: PluginContext, order: OrderRow
   if (!activation) {
     // The request went out; we cannot prove no number was created.
     await recordPurchase(env.DB, order.id, { state: "unknown", now });
-    await appendEvent(env.DB, order.id, "unknown_shape", response.text.slice(0, 120), now);
+    // A09: fixed token, never the provider's raw response body.
+    await appendEvent(env.DB, order.id, "unknown_shape", "unparsed_body", now);
     return (await findOrder(env.DB, order.id))!;
   }
 
@@ -314,7 +316,10 @@ export async function syncOrder(ctx: PluginContext, order: OrderRow): Promise<Or
   if (snapshot.isFinal || (order.settle_after !== null && now >= order.settle_after)) {
     const nextState = snapshot.isCanceled ? "canceled" : "settled";
     await settleOrder(env.DB, order.id, nextState, now);
-    await appendEvent(env.DB, order.id, "settled", snapshot.raw.slice(0, 40), now);
+    // A09: enum-only detail — snapshot.raw may be `STATUS_OK:<code>` and must
+    // never reach D1.
+    const deadlineReached = order.settle_after !== null && now >= order.settle_after;
+    await appendEvent(env.DB, order.id, "settled", settlementEventDetail(snapshot, deadlineReached), now);
   } else {
     await scheduleNextPoll(env.DB, order.id, now + POLL_INTERVAL_MS, now);
   }

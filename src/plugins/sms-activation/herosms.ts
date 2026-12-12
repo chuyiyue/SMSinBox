@@ -278,6 +278,18 @@ export function parseStatus(json: unknown, text: string): StatusSnapshot {
   return { raw: trimmed.slice(0, 40), code: null, text: null, isFinal: false, isCanceled: false };
 }
 
+/**
+ * A09: settlement event details are internal enum tokens only. The provider's
+ * raw status (e.g. `STATUS_OK:<code>`) can carry the one-time password and
+ * must never be persisted in sa_order_events.detail.
+ */
+export function settlementEventDetail(snapshot: StatusSnapshot, deadlineReached: boolean): string {
+  if (snapshot.isCanceled) return "status_cancel";
+  if (snapshot.code) return "status_ok";
+  if (deadlineReached) return "settle_deadline";
+  return "status_other";
+}
+
 /** setStatus is the only completion/cancel writer; values are fixed by API. */
 export const SET_STATUS = { SMS_SENT: 1, REQUEST_CODE: 3, COMPLETE: 6, CANCEL: 8 } as const;
 

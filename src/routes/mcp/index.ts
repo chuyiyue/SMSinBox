@@ -50,9 +50,12 @@ export async function handleMcp(request: Request, env: Env, ctx: WaitCtx = { wai
   }
 
   const rpcMethod = body?.method;
-  // Notifications and ping still require a valid token.
-  const skipRateLimit = typeof rpcMethod === "string" && (body?.id === undefined || rpcMethod === "ping");
-  const auth = await requireExtToken(request, env, { skipRateLimit });
+  // A13: notifications and ping still require a valid token and now draw from a
+  // wider but finite shared bucket; id-carrying calls keep the regular
+  // per-token budget. Normal clients (including ping keep-alive) stay well
+  // below both limits.
+  const light = typeof rpcMethod === "string" && (body?.id === undefined || rpcMethod === "ping");
+  const auth = await requireExtToken(request, env, { light });
   if (auth instanceof Response) return auth;
   const token = auth;
 

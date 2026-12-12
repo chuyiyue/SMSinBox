@@ -35,16 +35,22 @@ export type DeviceTokenResult =
   | { ok: true; claims: DeviceTokenClaims }
   | { ok: false; error: string };
 
-// Persisted only when DEVICE_JWT_SECRET is absent. Production sets the secret,
-// so this row is a local/dev fallback and is never derived from CONTENT_KEY
-// or the admin password.
+// A14: the D1 fallback row is only ever written when the developer explicitly
+// opts in via DEVICE_JWT_DEV_FALLBACK (local dev without a Worker secret). It
+// is never derived from CONTENT_KEY or the admin password.
 export const DEVICE_JWT_META_KEY = "device_jwt_secret";
 
-// DEVICE_JWT_SECRET (>= 16 characters) wins. Otherwise reuse the value stored
-// in schema_meta, or generate 32 random bytes, store them, and return that.
-export async function resolveDeviceJwtSecret(env: Env): Promise<string> {
+/**
+ * A14 fail-closed: an explicit DEVICE_JWT_SECRET of at least 16 characters is
+ * the only production source. When it is missing or too short, resolution
+ * returns null and callers refuse to sign or verify — there is no silent
+ * fallback to a D1-stored key. The D1 fallback exists only for local
+ * development and only when DEVICE_JWT_DEV_FALLBACK is explicitly set.
+ */
+export async function resolveDeviceJwtSecret(env: Env): Promise<string | null> {
   const explicit = env.DEVICE_JWT_SECRET?.trim() ?? "";
   if (explicit.length >= 16) return explicit;
+  if (!deviceJwtDevFallbackEnabled(env)) return null;
   const stored = (await readSchemaMeta(env.DB, DEVICE_JWT_META_KEY))?.trim() ?? "";
   if (stored.length >= 16) return stored;
   const bytes = new Uint8Array(32);
@@ -52,6 +58,12 @@ export async function resolveDeviceJwtSecret(env: Env): Promise<string> {
   const generated = bytesToBase64Url(bytes);
   await writeSchemaMeta(env.DB, DEVICE_JWT_META_KEY, generated);
   return generated;
+}
+
+/** Dev-only escape hatch; anything but an explicit truthy value keeps fail-closed. */
+export function deviceJwtDevFallbackEnabled(env: Env): boolean {
+  const flag = env.DEVICE_JWT_DEV_FALLBACK?.trim().toLowerCase() ?? "";
+  return flag === "1" || flag === "true" || flag === "yes";
 }
 
 export function looksLikeDeviceJwt(token: string): boolean {

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { consumeRateLimit, findApiTokenByHash, getExtMessage } from "../src/db";
 import worker from "../src/index";
 import { handleMcp } from "../src/routes/mcp";
+import { EXT_LIGHT_RATE_LIMIT } from "../src/routes/ext-auth";
 
 vi.mock("../src/db", { spy: true });
 
@@ -136,8 +137,10 @@ it("labels SMS text as untrusted while preserving the structured content", async
   });
 });
 
-it("exempts authenticated notifications and ping from a full token rate limit", async () => {
-  vi.mocked(consumeRateLimit).mockResolvedValue(121);
+it("A13: ping and notifications draw from a wider finite bucket, tool calls keep the regular one", async () => {
+  // The regular per-token bucket is exhausted (121 > 120): tool execution is
+  // refused, but ping/notification keep-alive still passes via the light bucket.
+  vi.mocked(consumeRateLimit).mockImplementation(async (_db, key) => (key.startsWith("ext-light:") ? 1 : 121));
 
   const post = (message: Record<string, unknown>, headers?: HeadersInit) => handleMcp(new Request(URL, {
     method: "POST",
@@ -157,12 +160,31 @@ it("exempts authenticated notifications and ping from a full token rate limit", 
   const pong = await post(ping, { authorization });
   expect(pong.status).toBe(200);
   expect(await pong.json()).toEqual({ jsonrpc: "2.0", id: 0, result: {} });
-  expect(consumeRateLimit).not.toHaveBeenCalled();
+  // Both light calls consumed the shared ext-light bucket, not the ext bucket.
+  expect(consumeRateLimit).toHaveBeenCalledTimes(2);
+  for (const call of vi.mocked(consumeRateLimit).mock.calls) {
+    expect(call[1]).toMatch(/^ext-light:/);
+  }
 
+  // A tool call with an id keeps the independent, stricter budget.
   const tool = { method: "tools/call", id: 1, params: { name: "get_message", arguments: {} } };
   const limited = await post(tool, { authorization });
   expect(limited.status).toBe(429);
-  expect(consumeRateLimit).toHaveBeenCalledExactlyOnceWith(env.DB, expect.stringMatching(/^ext:/), expect.any(Number));
+  expect(vi.mocked(consumeRateLimit).mock.calls.at(-1)).toEqual([env.DB, expect.stringMatching(/^ext:/), expect.any(Number)]);
+});
+
+it("A13: the ping/notification bucket is finite — beyond the light limit it 429s", async () => {
+  vi.mocked(consumeRateLimit).mockImplementation(async (_db, key) =>
+    key.startsWith("ext-light:") ? EXT_LIGHT_RATE_LIMIT + 1 : 1,
+  );
+  const pong = await handleMcp(new Request(URL, {
+    method: "POST",
+    headers: { authorization },
+    body: JSON.stringify({ jsonrpc: "2.0", method: "ping", id: 0 }),
+  }), env);
+  expect(pong.status).toBe(429);
+  const body = (await pong.json()) as { error: { code: string } };
+  expect(body.error.code).toBe("RATE_LIMITED");
 });
 
 it("serves the scoped tool registry through the Worker MCP entry point", async () => {

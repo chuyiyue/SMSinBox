@@ -15,6 +15,9 @@ interface __BaseEnv_Env {
 	ADMIN_USERNAME: string;
 	ADMIN_PASSWORD: string;
 	DEVICE_JWT_SECRET: string;
+	// Optional dev-only switch (default off) that allows the D1 fallback device
+	// JWT key when DEVICE_JWT_SECRET is missing or shorter than 16 chars.
+	DEVICE_JWT_DEV_FALLBACK?: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
@@ -27,7 +30,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "RETENTION_DAYS" | "CONTENT_KEY" | "GV_MAX_RAW_BYTES" | "ADMIN_USERNAME" | "ADMIN_PASSWORD" | "DEVICE_JWT_SECRET">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "RETENTION_DAYS" | "CONTENT_KEY" | "GV_MAX_RAW_BYTES" | "ADMIN_USERNAME" | "ADMIN_PASSWORD" | "DEVICE_JWT_SECRET" | "DEVICE_JWT_DEV_FALLBACK">> {}
 }
 declare module "*.txt" {
 	const value: string;

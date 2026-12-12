@@ -514,6 +514,16 @@ export async function consumeRateLimitWindow(
 export const LOGIN_FAILURE_LIMIT = 8;
 export const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 
+// A07: bounded entry budgets for the login route, consumed atomically BEFORE
+// the password derivation. The per-IP budget caps how much PBKDF2 work one
+// source can buy in a window no matter how many usernames it sprays; the
+// per-route budget is the backstop when no client IP is available. Both are
+// soft (window-bounded) backoffs, not a global account lock: the per-pair
+// budget below still governs the correct account, so a single admin can
+// always sign in from a pair that has not exhausted its own budget.
+export const LOGIN_ENTRY_IP_LIMIT = 60;
+export const LOGIN_ENTRY_ROUTE_LIMIT = 240;
+
 export function rateLimitWindowStart(now: number, windowMs: number): number {
   return Math.floor(now / windowMs) * windowMs;
 }
@@ -531,7 +541,7 @@ export function loginRetryAfterSeconds(now: number): number {
   return rateLimitRetryAfterSeconds(now, LOGIN_WINDOW_MS);
 }
 
-export async function loginRateKey(kind: "pair" | "account", value: string): Promise<string> {
+export async function loginRateKey(kind: "pair" | "account" | "ip" | "route", value: string): Promise<string> {
   return `login:${kind}:${await sha256Hex(value)}`;
 }
 
