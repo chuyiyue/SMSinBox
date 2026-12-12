@@ -3,8 +3,7 @@
 // the module evaluates. Static copy stays in the HTML as Chinese and is
 // rewritten by applyI18n. Dynamic copy calls t().
 
-export const LOCALE_STORAGE_KEY = "smsinbox.locale";
-export const LOCALES = ["zh-CN", "en"];
+const LOCALE_STORAGE_KEY = "smsinbox.locale";
 
 const ZH = {
   "common.save": "保存",
@@ -710,7 +709,6 @@ const ZH = {
   "notify.historyMore": "加载更多",
   "notify.kindBark": "Bark",
   "notify.kindBarkHint": "iOS 通知",
-  "notify.kindConfig": "{name}配置",
   "notify.kindDingtalk": "钉钉",
   "notify.kindEmail": "邮件",
   "notify.kindEmailHint": "Webhook / SMTP / Resend",
@@ -730,19 +728,15 @@ const ZH = {
   "notify.maxChannels": "最多 {n} 个推送渠道",
   "notify.meowpushHelp": "在 MeowPush 控制台的设备或应用详情里复制推送密钥（以 mp 开头），粘贴到这里即可接收推送",
   "notify.meowpushKey": "推送密钥",
-  "notify.notSet": "未设置",
   "notify.note": "备注",
   "notify.noteOptional": "备注（可选）",
   "notify.notePlaceholder": "给这个渠道起个备注名",
-  "notify.noteSaveFailed": "保存备注失败",
-  "notify.noteSaved": "备注已保存",
   "notify.openDocs": "打开说明",
   "notify.pageTabs": "推送页面视图",
   "notify.port": "端口",
   "notify.privacy": "渠道配置保存在你自己的 D1 数据库中；日志不会记录正文、token 或密码",
   "notify.resendHelp": "到 resend.com 的 API Keys 页面创建密钥；发件邮箱必须是已验证域名下的地址",
   "notify.resendKeyRequired": "Resend API Key 不能为空",
-  "notify.saveNote": "保存备注",
   "notify.sending": "发送中…",
   "notify.server": "服务器",
   "notify.signSecretOptional": "签名密钥（可选）",
@@ -1834,7 +1828,6 @@ const EN = {
   "notify.historyMore": "Load more",
   "notify.kindBark": "Bark",
   "notify.kindBarkHint": "iOS notifications",
-  "notify.kindConfig": "{name} settings",
   "notify.kindDingtalk": "DingTalk",
   "notify.kindEmail": "Email",
   "notify.kindEmailHint": "Webhook / SMTP / Resend",
@@ -1854,19 +1847,15 @@ const EN = {
   "notify.maxChannels": "Up to {n} channels",
   "notify.meowpushHelp": "Copy the push key (starts with mp) from a device or app in the MeowPush console and paste it here",
   "notify.meowpushKey": "Push key",
-  "notify.notSet": "Not set",
   "notify.note": "Note",
   "notify.noteOptional": "Note (optional)",
   "notify.notePlaceholder": "A note for this channel",
-  "notify.noteSaveFailed": "Couldn't save the note",
-  "notify.noteSaved": "Note saved",
   "notify.openDocs": "Open the docs",
   "notify.pageTabs": "Notification views",
   "notify.port": "Port",
   "notify.privacy": "Channel settings stay in your own D1 database. Logs never store message text, tokens, or passwords",
   "notify.resendHelp": "Create a key on the resend.com API Keys page. The From address must belong to a verified domain",
   "notify.resendKeyRequired": "Resend API key is required",
-  "notify.saveNote": "Save note",
   "notify.sending": "Sending…",
   "notify.server": "Server",
   "notify.signSecretOptional": "Signing secret (optional)",
@@ -2257,7 +2246,7 @@ export const MESSAGES = { "zh-CN": ZH, en: EN };
 
 let locale = readStoredLocale();
 
-export function normalizeLocale(value) {
+function normalizeLocale(value) {
   return value === "en" || value === "zh-CN" ? value : null;
 }
 

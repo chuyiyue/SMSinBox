@@ -183,7 +183,7 @@ function startView() {
   pagerNext.addEventListener("click", () => turnPage(1));
   paintSummary();
   paintPager();
-  setLive(t("inbox.liveConnecting"), "connecting");
+  setLive("connecting");
   document.addEventListener("smsinbox:locale", onInboxLocale);
   showSkeleton();
   boot(token).catch((error) => {
@@ -224,16 +224,18 @@ function paintNotes() {
 }
 
 function paintLive() {
-  setLive(liveLabel(state.liveMode), state.liveMode);
+  setLive(state.liveMode);
 }
 
-function liveLabel(mode) {
-  if (mode === "ok") return t("inbox.liveOk");
-  if (mode === "paused") return t("inbox.livePaused");
-  if (mode === "danger") return t("inbox.liveInterrupted");
-  if (mode === "warn") return t("inbox.liveReconnecting");
-  return t("inbox.liveConnecting");
-}
+// Explicit live-connection state machine: each mode names its label key and
+// status class, so call sites only pass the mode.
+const LIVE_MODES = {
+  connecting: { labelKey: "inbox.liveConnecting", className: "" },
+  ok: { labelKey: "inbox.liveOk", className: "is-ok" },
+  warn: { labelKey: "inbox.liveReconnecting", className: "is-warn" },
+  danger: { labelKey: "inbox.liveInterrupted", className: "is-danger" },
+  paused: { labelKey: "inbox.livePaused", className: "is-paused" },
+};
 
 function deviceOptions() {
   return [{ value: "", label: t("inbox.allDevices") }, ...state.devices.map((device) => ({ value: device.id, label: device.name }))];
@@ -313,7 +315,7 @@ function onVisibility() {
   if (document.hidden) {
     state.paused = true;
     stopRealtime();
-    setLive(t("inbox.livePaused"), "paused");
+    setLive("paused");
     return;
   }
   state.paused = false;
@@ -347,7 +349,7 @@ function startRealtime() {
       const wasReconnect = state.expectReconnect;
       state.expectReconnect = false;
       state.failures = 0;
-      setLive(t("inbox.liveOk"), "ok");
+      setLive("ok");
       // After a reconnect the list and counts are refetched; mergeHead and
       // the seen-set deduplicate anything the events already delivered (04 §8).
       if (wasReconnect) loadMessages({ silent: true }).catch(() => {});
@@ -357,17 +359,17 @@ function startRealtime() {
     },
     onBye() {
       state.expectReconnect = true;
-      setLive(t("inbox.liveReconnecting"), "warn");
+      setLive("warn");
     },
     onError() {
       if (state.expectReconnect) {
         state.expectReconnect = false;
-        setLive(t("inbox.liveReconnecting"), "warn");
+        setLive("warn");
         return;
       }
       state.failures += 1;
-      if (state.failures > 3) setLive(t("inbox.liveInterrupted"), "danger");
-      else setLive(t("inbox.liveReconnecting"), "warn");
+      if (state.failures > 3) setLive("danger");
+      else setLive("warn");
     },
   });
   state.fallback = window.setInterval(() => {
@@ -1687,16 +1689,14 @@ function nearTop() {
   return window.scrollY < 80;
 }
 
-function setLive(text, mode) {
+function setLive(mode) {
   state.liveMode = mode;
+  const live = LIVE_MODES[mode] || LIVE_MODES.connecting;
   const node = document.querySelector("#live-status");
   const label = document.querySelector("#live-status-text");
-  if (label) label.textContent = text;
+  if (label) label.textContent = t(live.labelKey);
   node?.classList.remove("is-ok", "is-warn", "is-danger", "is-paused");
-  if (mode === "ok") node?.classList.add("is-ok");
-  if (mode === "warn") node?.classList.add("is-warn");
-  if (mode === "danger") node?.classList.add("is-danger");
-  if (mode === "paused") node?.classList.add("is-paused");
+  if (live.className) node?.classList.add(live.className);
 }
 
 function showError(reason) {

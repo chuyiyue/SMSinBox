@@ -133,7 +133,7 @@ a { color: var(--accent-text); }
   stroke-linejoin: round;
 }
 
-code, .mono, .chip, .code-chip, pre {
+code, .mono, .chip, pre {
   font-family: var(--font-mono);
 }
 

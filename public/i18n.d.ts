@@ -1,12 +1,8 @@
-export const LOCALE_STORAGE_KEY: string;
-export const LOCALES: readonly ["zh-CN", "en"];
-
 export const MESSAGES: {
   "zh-CN": Record<string, string>;
   en: Record<string, string>;
 };
 
-export function normalizeLocale(value: unknown): "zh-CN" | "en" | null;
 export function currentLocale(): "zh-CN" | "en";
 export function setLocale(next: unknown): boolean;
 export function adoptLocale(value: unknown): boolean;

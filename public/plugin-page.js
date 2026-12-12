@@ -4,7 +4,7 @@
 import { api, initShell, loadNav, showNotice, toast } from "./common.js";
 import { applyI18n, t } from "./i18n.js";
 import { registerView } from "./shell.js";
-import { el } from "./plugin-panels-shared.js";
+import { collectConfigValues, configField, el } from "./plugin-panels-shared.js";
 
 const PLUGIN_ID = document.body.dataset.pluginId || "";
 
@@ -39,37 +39,7 @@ function renderConfig(root, schema, values) {
   }
   for (const [key, field] of Object.entries(schema)) {
     if (field.secret) continue;
-    const label = el("label", "filter-field");
-    label.append(el("span", "filter-label", key));
-    let input;
-    if (field.type === "boolean") {
-      input = el("input");
-      input.type = "checkbox";
-      input.checked = Boolean(values[key] ?? field.default);
-    } else if (field.type === "integer") {
-      input = el("input");
-      input.type = "number";
-      input.min = field.min ?? "";
-      input.max = field.max ?? "";
-      input.value = values[key] ?? field.default ?? "";
-    } else if (field.type === "enum") {
-      input = el("select");
-      for (const value of field.values ?? []) {
-        const option = el("option", null, value);
-        option.value = value;
-        if ((values[key] ?? field.default) === value) option.selected = true;
-        input.append(option);
-      }
-    } else {
-      input = el("input");
-      input.type = "text";
-      input.maxLength = field.maxLength ?? 200;
-      input.value = values[key] ?? field.default ?? "";
-    }
-    input.name = key;
-    input.dataset.type = field.type;
-    label.append(input);
-    form.append(label);
+    form.append(configField(key, field, values));
   }
   const save = el("button", "primary", t("common.save"));
   save.type = "button";
@@ -78,14 +48,8 @@ function renderConfig(root, schema, values) {
 }
 
 async function saveConfig(root, version) {
-  const values = {};
-  for (const input of root.querySelectorAll("[data-plugin-config] input, [data-plugin-config] select")) {
-    const key = input.name;
-    if (!key) continue;
-    if (input.dataset.type === "boolean") values[key] = input.checked;
-    else if (input.dataset.type === "integer") values[key] = Number(input.value);
-    else values[key] = input.value;
-  }
+  const form = root.querySelector("[data-plugin-config]");
+  const values = form ? collectConfigValues(form) : {};
   const { response, data } = await api(`/api/plugins/${encodeURIComponent(PLUGIN_ID)}/config`, {
     method: "POST",
     body: JSON.stringify({ config_version: version, values }),

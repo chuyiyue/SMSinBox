@@ -1,11 +1,8 @@
 import {
-  CodeChip,
-  absoluteTime,
   api,
   closeDrawer,
   errorState,
   flashLabel,
-  formatTime,
   initShell,
   isUnauthorized,
   loadNav,
@@ -16,12 +13,13 @@ import {
   openMenu,
   openModal,
   selectContents,
+  showFormError,
   showNotice,
   toast,
 } from "./common.js";
 import { deviceStateOf, ensureDevices, getDevices, noteDeviceSeen, refreshDevices } from "./device-store.js";
 import { registerView } from "./shell.js";
-import { addFact, credentialBoxes, describeDevice, DEVICE_TYPES, presenceDot, presenceLabel, pushConfirm, pushIdOf } from "./device-panel.js";
+import { addFact, credentialBoxes, describeDevice, DEVICE_TYPES, presenceDot, pushIdOf } from "./device-panel.js";
 import { closeDeviceDetail, openDeviceDetail, removeDevice, runPush } from "./device-detail.js";
 import { applyI18n, t } from "./i18n.js";
 
@@ -301,11 +299,11 @@ async function submitDevice(event) {
   event.preventDefault();
   const token = viewToken;
   setError("");
-  showFormError("");
+  showFormError(formError, "");
   const payload = new FormData(form);
   const name = String(payload.get("name") || "").trim();
   if (!name || name.length > 64) {
-    showFormError(t("devices.nameLength"));
+    showFormError(formError, t("devices.nameLength"));
     return;
   }
   const body = { name, platform: String(payload.get("platform") || "other") };
@@ -318,7 +316,7 @@ async function submitDevice(event) {
     if (token !== viewToken) return;
     if (!result.response.ok) {
       const message = result.data.error || t("devices.createFailed");
-      showFormError(message);
+      showFormError(formError, message);
       toast(message, { tone: "danger" });
       return;
     }
@@ -334,7 +332,7 @@ async function submitDevice(event) {
     await loadDevices({ refresh: true });
   } catch (error) {
     if (token !== viewToken || isUnauthorized(error)) return;
-    showFormError(t("devices.createFailed"));
+    showFormError(formError, t("devices.createFailed"));
     toast(t("devices.createFailed"), { tone: "danger" });
   } finally {
     if (button.isConnected) {
@@ -346,7 +344,7 @@ async function submitDevice(event) {
 
 function openCreate() {
   clearSecrets();
-  showFormError("");
+  showFormError(formError, "");
   openDrawer({ title: t("devices.addDevice"), bodyHTML: addBody });
   const input = addBody.querySelector("input[name=name]");
   input?.focus({ preventScroll: true });
@@ -909,11 +907,6 @@ async function mapLimit(items, limit, fn) {
   const count = Math.min(limit, items.length);
   if (count === 0) return;
   await Promise.all(Array.from({ length: count }, () => worker()));
-}
-
-function showFormError(message) {
-  formError.hidden = !message;
-  formError.textContent = message || "";
 }
 
 function setError(message) {
