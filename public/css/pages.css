@@ -1371,9 +1371,25 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
    or nested boxes. Between cards there is only the single grid gap. */
 .plugin-grid {
   display: grid;
-  gap: var(--space-6);
+  /* minmax(0, …): a bare 1fr sizes the column to the widest min-content (a
+     long summary line), the same guard the channel grid needs on phones. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: stretch;
 }
+/* Two cards per row on wide screens (0.2.45, Roye's screenshot): the same
+   2-up breakpoint as the other card grids on the site, and one column below
+   it. Row-mates carry the same height because the cards stretch to the row,
+   with the action row pushed to the bottom so both cards line up. */
+@media (min-width: 1024px) {
+  .plugin-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* The empty state spans the whole grid, not just its first column. */
+.plugin-grid > .empty { grid-column: 1 / -1; }
 .plugin-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
@@ -1393,7 +1409,10 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
    height from first paint instead of jumping when the text arrives. */
 .plugin-card-summary.has-summary { min-height: 1.5em; }
 .plugin-card-summary p { margin: 0; }
-.plugin-card-foot { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+/* margin-top: auto pins the action row to the card's bottom edge, so the
+   two cards of a row line up even when only one has a summary line; the
+   padding keeps the 12px breathing room when the card is content-height. */
+.plugin-card-foot { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 12px; }
 
 /* The plugin drawer reuses the shared ui-drawer; only the panel is wider so
    the parameter panels keep their tab layout. */
