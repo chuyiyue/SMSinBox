@@ -1071,11 +1071,74 @@ export async function updateNotifyChannelConfig(
   channelId: string,
   config: string,
 ): Promise<boolean> {
+  // B05: new credentials clear a credential pause (401/403) so the channel
+  // gets its probe deliveries after the config update; pending tasks pushed
+  // out by the pause become due again immediately.
   const result = await db
-    .prepare("UPDATE notify_channels SET config = ? WHERE id = ? AND user_id = ?")
+    .prepare("UPDATE notify_channels SET config = ?, paused_until = NULL, guard_failures = 0 WHERE id = ? AND user_id = ?")
     .bind(config, channelId, userId)
     .run();
+  await db
+    .prepare(
+      `UPDATE notify_outbox SET next_attempt_at = MIN(next_attempt_at, ?), updated_at = ?
+       WHERE status = 'pending' AND channel_id = ?`,
+    )
+    .bind(Date.now(), Date.now(), channelId)
+    .run();
   return (result.meta.changes ?? 0) > 0;
+}
+
+// ── B05: channel-level delivery guard, shared across all outbox tasks ──────
+// next_allowed_at: channel-wide cooldown after 429/transient failures (a
+// bounded Retry-After is shared by every destination on the channel).
+// paused_until: credential-class failures (401/403) pause the channel until
+// the config is updated. guard_failures drives the backoff and lowers the
+// in-flight cap to one probe until a success resets it.
+
+/** Per-channel in-flight cap while the channel is healthy. */
+export const CHANNEL_GUARD_MAX_INFLIGHT = 2;
+/** Upper bound for any channel cooldown (Retry-After included). */
+export const CHANNEL_GUARD_COOLDOWN_CAP_MS = 30 * 60 * 1000;
+/** Credential pause length; a config update clears it earlier. */
+export const CHANNEL_GUARD_CREDENTIAL_PAUSE_MS = 24 * 60 * 60 * 1000;
+
+export interface ChannelGuardState {
+  next_allowed_at: number | null;
+  paused_until: number | null;
+  guard_failures: number;
+}
+
+export async function channelGuardState(db: D1Database, channelId: string): Promise<ChannelGuardState | null> {
+  return db
+    .prepare("SELECT next_allowed_at, paused_until, guard_failures FROM notify_channels WHERE id = ?")
+    .bind(channelId)
+    .first<ChannelGuardState>();
+}
+
+/** Channel-wide cooldown: never shortens an existing longer cooldown. */
+export async function setChannelCooldown(db: D1Database, channelId: string, until: number): Promise<void> {
+  await db
+    .prepare(
+      "UPDATE notify_channels SET guard_failures = guard_failures + 1, next_allowed_at = MAX(COALESCE(next_allowed_at, 0), ?) WHERE id = ?",
+    )
+    .bind(until, channelId)
+    .run();
+}
+
+/** Credential pause: blocks the channel until the config is updated. */
+export async function pauseChannel(db: D1Database, channelId: string, until: number): Promise<void> {
+  await db
+    .prepare("UPDATE notify_channels SET paused_until = ?, guard_failures = guard_failures + 1 WHERE id = ?")
+    .bind(until, channelId)
+    .run();
+}
+
+/** A successful delivery clears cooldown and pause (probe succeeded). */
+export async function clearChannelGuard(db: D1Database, channelId: string): Promise<void> {
+  await db
+    .prepare("UPDATE notify_channels SET next_allowed_at = NULL, paused_until = NULL, guard_failures = 0 WHERE id = ?")
+    .bind(channelId)
+    .run();
 }
 
 export async function deleteNotifyChannel(db: D1Database, userId: string, channelId: string): Promise<boolean> {
@@ -1092,9 +1155,17 @@ export async function setNotifyChannelEnabled(
   channelId: string,
   enabled: boolean,
 ): Promise<boolean> {
-  const update = db.prepare("UPDATE notify_channels SET enabled = ? WHERE id = ? AND user_id = ?")
+  // B05: re-enabling clears a credential pause as well.
+  const update = db.prepare("UPDATE notify_channels SET enabled = ?, paused_until = NULL WHERE id = ? AND user_id = ?")
     .bind(enabled ? 1 : 0, channelId, userId);
-  if (enabled) return (await update.run()).meta.changes > 0;
+  if (enabled) {
+    // B05: re-enabling also makes paused-channel tasks due again.
+    await db
+      .prepare("UPDATE notify_outbox SET next_attempt_at = MIN(next_attempt_at, ?), updated_at = ? WHERE status = 'pending' AND channel_id = ?")
+      .bind(Date.now(), Date.now(), channelId)
+      .run();
+    return (await update.run()).meta.changes > 0;
+  }
   const [result] = await db.batch([
     update,
     db.prepare(`UPDATE notify_outbox SET status = 'canceled', lease_id = NULL, lease_until = NULL,
@@ -1368,8 +1439,10 @@ export async function insertMessage(
                 SELECT lower(hex(randomblob(16))), m.id, c.id, ?, ?, ?, ?
                 FROM messages m JOIN devices d ON d.id = m.device_id
                 JOIN notify_channels c ON c.user_id = d.user_id AND c.enabled != 0
-                WHERE m.id = ?`)
-      .bind(notificationLocale, message.createdAt, message.createdAt, message.createdAt, message.id),
+                WHERE m.id = ?
+                  -- B05: never enqueue work for a credential-paused channel.
+                  AND COALESCE(c.paused_until, 0) <= ?`)
+      .bind(notificationLocale, message.createdAt, message.createdAt, message.createdAt, message.id, message.createdAt),
   ]);
   return (result?.meta.changes ?? 0) > 0;
 }

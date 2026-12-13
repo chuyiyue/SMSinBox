@@ -5,7 +5,7 @@
 import { hasPermission, type AuthedToken } from "../../routes/ext-auth";
 import type { McpToolDefinition, McpToolResult, PluginContext } from "../core/types";
 import { findAccountScoped, findOrderScoped, listOrdersScoped } from "./store";
-import { classifyProviderError, heroSmsGet, parseBalance, providerCapabilities } from "./herosms";
+import { assertProviderContract, classifyProviderError, heroSmsGet, parseBalance, providerCapabilities } from "./herosms";
 import { accountCircuitOpen } from "./purchase";
 import { circuitBreakAccount } from "./store";
 import { openAccountKey, providerRateAllows } from "./purchase";
@@ -88,6 +88,9 @@ export const tools: readonly McpToolDefinition[] = [
           if (providerError.kind === "bad_key") await circuitBreakAccount(plugin.env.DB, account.id, plugin.now);
           return text(`供应商错误: ${providerError.kind}`, { account_id: account.id, balance_minor: null, currency: account.currency });
         }
+        // B01: balance success contract before the value is trusted.
+        const balanceContract = assertProviderContract("getBalance", response);
+        if (balanceContract) return text(`供应商响应异常: ${balanceContract.kind}`, { account_id: account.id, balance_minor: null, currency: account.currency });
         const balanceMinor = parseBalance(response.text);
         return text(
           `余额: ${balanceMinor === null ? "未知" : `${balanceMinor} ${account.currency} (最小单位)`}`,
@@ -142,6 +145,9 @@ export const tools: readonly McpToolDefinition[] = [
           if (providerError.kind === "bad_key") await circuitBreakAccount(plugin.env.DB, account.id, plugin.now);
           return text(`供应商错误: ${providerError.kind}`, { kind, raw: "" });
         }
+        // B01: catalog success contract before the payload is surfaced.
+        const catalogContract = assertProviderContract(action, response);
+        if (catalogContract) return text(`供应商响应异常: ${catalogContract.kind}`, { kind, raw: "" });
         return text(response.text.slice(0, 2000), { kind, raw: response.text.slice(0, 4000) });
       } catch {
         return text("供应商请求失败", { kind, raw: "" });

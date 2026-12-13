@@ -563,6 +563,8 @@ export function defaultDeps(): NotifyDeps {
 }
 
 export const NOTIFY_TIMEOUT_MS = 8_000;
+/** B05: Retry-After hints are honored only up to this bound (outbound discipline). */
+export const NOTIFY_RETRY_AFTER_CAP_MS = 5 * 60 * 1000;
 
 export class NotifyDeliveryError extends Error {
   constructor(readonly code: string, readonly retryable: boolean, readonly retryAfterMs = 0) {
@@ -600,7 +602,8 @@ export async function deliverOutboxChannel(
           throw new NotifyDeliveryError(
             `http_${status}`,
             [408, 429, 500, 502, 503, 504].includes(status),
-            Number.isFinite(delay) ? Math.max(0, delay) : 0,
+            // B05: a capped Retry-After, shared per destination by the caller.
+            Number.isFinite(delay) ? Math.min(Math.max(0, delay), NOTIFY_RETRY_AFTER_CAP_MS) : 0,
           );
         }
         return response;

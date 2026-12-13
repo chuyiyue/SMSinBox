@@ -20,22 +20,28 @@ import type { DeviceRecord } from "../../types";
 import {
   ProviderError,
   SET_STATUS,
+  assertProviderContract,
   classifyProviderError,
   heroSmsGet,
   parseActivation,
   parseStatus,
   settlementEventDetail,
+  NUMERIC_ID_RE,
   type ProviderResponse,
   type StatusSnapshot,
 } from "./herosms";
 import { toMinorUnits } from "./money";
 import {
+  adjustBudgetSpent,
   appendEvent,
   circuitBreakAccount,
+  claimProviderActivation,
+  claimedActivationIds,
   consumeProviderRate,
   PROVIDER_RPS_LIMIT,
   findAccount,
   findOrder,
+  findQuote,
   markOrderManualReview,
   markSmsSentConfirmed,
   orderStateForProviderError,
@@ -134,6 +140,59 @@ export class PurchaseError extends Error {
   }
 }
 
+/**
+ * B04: settle the reservation against the ACTUAL provider charge. The delta
+ * between reserved and actual cost is applied to the account's spent budget in
+ * one atomic UPDATE and written to the order's event log, so the ledger always
+ * reconciles (reserved -> actual -> delta). A null actual cost is funds
+ * ambiguity: the reservation is kept (never guessed, never released).
+ */
+async function settleActualCost(
+  env: Env,
+  order: OrderRow,
+  account: AccountRow,
+  reservedMinor: number,
+  actualMinor: number | null,
+  now: number,
+): Promise<void> {
+  if (actualMinor === null || actualMinor === undefined) {
+    await appendEvent(env.DB, order.id, "cost_unknown", `reserved=${reservedMinor}`, now);
+    return;
+  }
+  const delta = actualMinor - reservedMinor;
+  if (delta !== 0) await adjustBudgetSpent(env.DB, account.id, delta, now);
+  await appendEvent(
+    env.DB,
+    order.id,
+    "cost_settled",
+    `reserved=${reservedMinor};actual=${actualMinor};delta=${delta}`,
+    now,
+  );
+}
+
+/**
+ * B04: re-validate a pinned quote at confirm time. The order stores the quote
+ * id; if the quote is gone, expired, or no longer matches the order's selection
+ * and price, the purchase is refused so the admin re-quotes instead of paying a
+ * stale estimate.
+ */
+async function revalidatePinnedQuote(env: Env, order: OrderRow, now: number): Promise<void> {
+  if (!order.quote_id) return;
+  const quote = await findQuote(env.DB, order.quote_id);
+  const expectedHash = await sha256Hex(`${order.account_id}|${order.service}|${order.country}|${order.operator ?? ""}|${quote?.price_minor ?? "x"}`);
+  if (
+    !quote ||
+    quote.account_id !== order.account_id ||
+    quote.expires_at <= now ||
+    quote.selection_hash !== expectedHash ||
+    quote.service !== order.service ||
+    quote.country !== order.country ||
+    quote.price_minor !== order.cost_minor
+  ) {
+    throw new PurchaseError(409, "报价已过期或与订单不一致，请重新获取报价");
+  }
+}
+
 /** Per-account conservative rate limit; false = skip the provider call now. */
 export async function providerRateAllows(ctx: PluginContext, accountId: string): Promise<boolean> {
   const hits = await consumeProviderRate(ctx.env.DB, accountId, ctx.now);
@@ -153,6 +212,9 @@ export async function purchaseConfirmedOrder(ctx: PluginContext, order: OrderRow
   if (accountCircuitOpen(account)) throw new PurchaseError(409, "账号已因坏密钥熔断，请重新保存 API Key 后再试");
   const apiKey = await openAccountKey(ctx, account);
   if (!apiKey) throw new PurchaseError(503, "凭证加密未启用，拒绝购买");
+  // B04: a pinned quote is re-validated now, at confirm time, not only at order
+  // creation; the reservation below is re-checked against the live budget.
+  await revalidatePinnedQuote(env, order, now);
 
   // Reserve budget BEFORE any provider call. No configured budget (NULL) or an
   // over-limit reservation both refuse without touching the provider.
@@ -196,16 +258,18 @@ export async function purchaseConfirmedOrder(ctx: PluginContext, order: OrderRow
     }
     return (await findOrder(env.DB, order.id))!;
   }
-  await resetAccountPollFailures(env.DB, account.id, now);
-  // Some deployments answer getNumberV2 with a bare activation object.
+  // B01: the success contract is validated BEFORE any failure streak is
+  // cleared or the order is updated. An unparsable 2xx body stays `unknown`
+  // (the request went out; we cannot prove no number was created) and does
+  // NOT reset the stop-loss counters.
   const activation = parseActivation(response.json);
   if (!activation) {
-    // The request went out; we cannot prove no number was created.
     await recordPurchase(env.DB, order.id, { state: "unknown", now });
     // A09: fixed token, never the provider's raw response body.
     await appendEvent(env.DB, order.id, "unknown_shape", "unparsed_body", now);
     return (await findOrder(env.DB, order.id))!;
   }
+  await resetAccountPollFailures(env.DB, account.id, now);
 
   // Seal the phone number before it touches the DB; without a key we cannot
   // store it safely, so the order degrades to unknown for manual review.
@@ -223,6 +287,8 @@ export async function purchaseConfirmedOrder(ctx: PluginContext, order: OrderRow
     currency: activation.currency,
     now,
   });
+  // B04: true up the account's spent budget with the actual provider charge.
+  await settleActualCost(env, order, account, estimatedMinor, activation.costMinor, now);
   await scheduleSettle(env.DB, order.id, now + SETTLE_AFTER_MS, now);
   await scheduleNextPoll(env.DB, order.id, now + POLL_INTERVAL_MS, now);
   await appendEvent(env.DB, order.id, "purchased", activation.activationId, now);
@@ -274,7 +340,14 @@ export async function syncOrder(ctx: PluginContext, order: OrderRow): Promise<Or
     await registerPollFailure(ctx, order, account, response.retryAfterMs, providerError, now);
     throw providerError;
   }
-  // The provider answered: reset both failure streaks.
+  // B01: validate the getStatus success contract before resetting any failure
+  // streak; a 2xx with an unusable body counts as a failed poll, not a success.
+  const contractError = assertProviderContract("getStatusV2", response);
+  if (contractError) {
+    await registerPollFailure(ctx, order, account, response.retryAfterMs, contractError, now);
+    throw contractError;
+  }
+  // The provider answered with a well-formed status: reset both failure streaks.
   await resetOrderPollFailures(env.DB, order.id, now);
   await resetAccountPollFailures(env.DB, account.id, now);
   const snapshot = parseStatus(response.json, response.text);
@@ -462,29 +535,82 @@ export async function reconcileUnknownOrder(ctx: PluginContext, order: OrderRow)
     await registerPollFailure(ctx, order, account, response.retryAfterMs, providerError, now);
     return order;
   }
-  await resetOrderPollFailures(env.DB, order.id, now);
-  await resetAccountPollFailures(env.DB, account.id, now);
-  const rows = extractActiveActivations(response.json);
-  const match = rows.find((row) => matchesOrder(row, order));
-  if (match) {
+  // B01: the list response must satisfy the action's contract before any state
+  // is reset or claimed; a malformed body is no evidence either way.
+  const contractError = assertProviderContract("getActiveActivations", response);
+  const rows = contractError ? [] : extractActiveActivations(response.json);
+  // The provider page size we requested; a full page means the list may be
+  // incomplete, so it is NOT proof that no activation exists.
+  const RECONCILE_PAGE_LIMIT = 100;
+  const listComplete = !contractError && rows.length < RECONCILE_PAGE_LIMIT;
+  // B03: only activations that are (a) shaped like an activation, (b) inside
+  // our service/country request scope, and (c) not already claimed by another
+  // local order on this account can be candidates; exactly one candidate is
+  // the only case we auto-claim.
+  const claimed = await claimedActivationIds(env.DB, account.id);
+  const candidates = rows.filter((row) => {
+    if (!isProvableActivation(row)) return false;
+    if (claimed.has(String(row.activationId ?? row.id))) return false;
+    return matchesOrder(row, order);
+  });
+  if (candidates.length === 1) {
+    const match = candidates[0]!;
+    const activationId = String(match.activationId ?? match.id);
     const phone = typeof match.phoneNumber === "string" ? match.phoneNumber : null;
     const phoneSealed = phone ? await ctx.sealSecret(phone) : null;
-    await recordPurchase(env.DB, order.id, {
-      state: "purchased",
-      providerActivationId: String(match.activationId),
+    const costMinor = toMinorUnits(match.cost);
+    // Atomic claim: the (account_id, provider_activation_id) unique index plus
+    // the NOT EXISTS guard make a concurrent double-claim impossible; a lost
+    // race lands in the catch below and goes to manual review.
+    const claimedOk = await claimProviderActivation(env.DB, order.id, account.id, activationId, {
       phoneSealed,
-      costMinor: toMinorUnits(match.cost),
+      costMinor,
+      currency: typeof match.currency === "string" ? match.currency : null,
       now,
     });
-    await scheduleSettle(env.DB, order.id, now + SETTLE_AFTER_MS, now);
-    await scheduleNextPoll(env.DB, order.id, now + POLL_INTERVAL_MS, now);
-    await appendEvent(env.DB, order.id, "reconciled", String(match.activationId), now);
-  } else {
+    if (claimedOk) {
+      await resetOrderPollFailures(env.DB, order.id, now);
+      await resetAccountPollFailures(env.DB, account.id, now);
+      await scheduleSettle(env.DB, order.id, now + SETTLE_AFTER_MS, now);
+      await scheduleNextPoll(env.DB, order.id, now + POLL_INTERVAL_MS, now);
+      await appendEvent(env.DB, order.id, "reconciled", activationId, now);
+      // B04: settle the reservation against the activation's actual cost.
+      const fresh = (await findOrder(env.DB, order.id))!;
+      await settleActualCost(env, fresh, account, order.cost_minor ?? PRICE_GUESS_MINOR, costMinor, now);
+      return fresh;
+    }
+    await markOrderManualReview(env.DB, order.id, now);
+    await appendEvent(env.DB, order.id, "reconcile_claim_conflict", activationId, now);
+    return (await findOrder(env.DB, order.id))!;
+  }
+  if (candidates.length === 0 && listComplete) {
+    // Only a complete, well-formed list with zero candidates is positive
+    // evidence of absence: settle failed and release the reservation.
+    await resetOrderPollFailures(env.DB, order.id, now);
+    await resetAccountPollFailures(env.DB, account.id, now);
     await settleOrder(env.DB, order.id, "failed", now);
     await releaseBudget(env.DB, account.id, order.cost_minor ?? PRICE_GUESS_MINOR, now);
     await appendEvent(env.DB, order.id, "reconciled_absent", null, now);
+    return (await findOrder(env.DB, order.id))!;
   }
+  // B03: ambiguous candidates, an incomplete page, or an abnormal response —
+  // keep the funds reservation and hand the order to a human. Never guess by
+  // service/country, never release the budget without absence evidence.
+  await markOrderManualReview(env.DB, order.id, now);
+  await appendEvent(
+    env.DB,
+    order.id,
+    contractError ? "reconcile_bad_response" : candidates.length > 1 ? "reconcile_ambiguous" : "reconcile_incomplete",
+    contractError ? contractError.kind : `candidates=${candidates.length}`,
+    now,
+  );
   return (await findOrder(env.DB, order.id))!;
+}
+
+/** A provider row is only claimable when it carries a numeric activation id. */
+function isProvableActivation(row: Record<string, unknown>): boolean {
+  const id = row.activationId ?? row.id;
+  return id !== undefined && id !== null && NUMERIC_ID_RE.test(String(id));
 }
 
 /** Cancel (setStatus 8) or complete (setStatus 6); idempotent per order state. */
@@ -512,6 +638,9 @@ export async function commandOrder(
     if (providerError.kind === "bad_key") await circuitBreakAccount(env.DB, account.id, now);
     throw providerError;
   }
+  // B01: only a contract-conforming success settles the order.
+  const contractError = assertProviderContract("setStatus", response);
+  if (contractError) throw contractError;
   const nextState = action === "cancel" ? "canceled" : "settled";
   await settleOrder(env.DB, order.id, nextState, now);
   await appendEvent(env.DB, order.id, action, order.provider_activation_id, now);

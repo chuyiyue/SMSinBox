@@ -59,6 +59,7 @@ import {
   listPushLogs,
   updateNotifyChannelConfig,
   updateNotifyChannelNote,
+  consumeRateLimitWindow,
   countPinnedDevices,
   createDeviceGroup,
   deleteDeviceGroup,
@@ -402,9 +403,16 @@ async function login(request: Request, env: Env): Promise<Response> {
   // multiply the password-derivation work or D1 writes beyond the caps, and
   // (b) concurrent requests cannot jointly pass the gate before the counter
   // write lands — the atomic increment is the budget check.
+  // B02: the per-source bucket is checked first and a rejection returns
+  // immediately, so requests from an already-limited source never consume the
+  // shared route budget. The route bucket stays the backstop for distributed /
+  // no-IP traffic, and the per-pair budget below remains the independent,
+  // success-resetting budget that keeps a legitimate login available — the
+  // admin can never be locked out by anonymous traffic alone.
   const ipCount = await recordLoginFailure(env.DB, await loginRateKey("ip", ip ?? "unknown"), now);
+  if (ipCount > LOGIN_ENTRY_IP_LIMIT) return loginLimited(now);
   const routeCount = await recordLoginFailure(env.DB, await loginRateKey("route", "auth/login"), now);
-  if (ipCount > LOGIN_ENTRY_IP_LIMIT || routeCount > LOGIN_ENTRY_ROUTE_LIMIT) return loginLimited(now);
+  if (routeCount > LOGIN_ENTRY_ROUTE_LIMIT) return loginLimited(now);
   // The budget is keyed by the (username, client IP) pair: one pair's
   // failures never lock another pair out, and the key is fixed before the
   // user row is resolved, so attempts cannot dodge it by changing fields.
@@ -1297,6 +1305,11 @@ async function testNotification(request: Request, env: Env, rawId: string): Prom
   if (!channel) return json({ ok: false, error: "渠道不存在" }, 404);
   const payload = { title: "SMSinBox 测试", text: "这是一条测试通知，不包含短信内容" };
   const channels = [channel];
+  // B05: the test button has its own light budget (per channel per 5 min);
+  // it never touches the channel's delivery guard state, so a cooling or
+  // paused channel can still be probed manually by the owner.
+  const testHits = await consumeRateLimitWindow(env.DB, `notify:test:${id}`, Date.now(), 5 * 60 * 1000);
+  if (testHits > 3) return json({ ok: false, error: "测试发送过于频繁，请稍后再试" }, 429);
   // Test sends go out even when the channel is disabled; real SMS
   // notifications still only reach enabled channels.
   const results = await deliverChannels(channels, payload, defaultDeps(), { includeDisabled: true });

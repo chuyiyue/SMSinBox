@@ -831,7 +831,7 @@ describe("sms-activation detail alignment (03 §2/§4/§7/§9)", () => {
     mockProvider((action) => {
       if (action === "getNumberV2") return { activationId: 88, phoneNumber: "15550006666", activationCost: 1, currency: "USD" };
       if (action === "getStatusV2") return { sms: null };
-      return "OK";
+      return "ACCESS_OK";
     });
     const { orderId, token } = await buyOne(accountId, "req-cmd-01");
     await call(`/api/plugins/sms-activation/orders/${orderId}/confirm`, post({ token }));
