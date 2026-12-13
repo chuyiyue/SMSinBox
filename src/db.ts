@@ -2221,9 +2221,15 @@ export async function getExtDevicePush(
   return { id: row.id, name: row.name, push, pushUrl };
 }
 
+// External (push-link/API/MCP) view only: the latest-message aggregate must
+// ignore GV-hidden messages exactly like the external message detail and list
+// queries, so a `devices:status`/`devices:read` token cannot infer hidden
+// message arrival times. Admin views do not use this function. Device
+// online/last-seen semantics (devices.last_seen_at) are independent and
+// unchanged.
 export async function getLastMessageTimeForDevice(db: D1Database, deviceId: string): Promise<number | null> {
   const row = await db
-    .prepare("SELECT MAX(received_at) AS last_at FROM messages WHERE device_id = ?")
+    .prepare(`SELECT MAX(m.received_at) AS last_at FROM messages m WHERE m.device_id = ? AND ${GV_NOT_HIDDEN_SQL}`)
     .bind(deviceId)
     .first<{ last_at: number | null }>();
   return row?.last_at ?? null;

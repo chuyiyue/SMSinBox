@@ -186,6 +186,11 @@ function startView() {
   avatarRemove.addEventListener("click", () => {
     void removeAvatar();
   });
+  githubBind.addEventListener("click", () => {
+    // First bind is a credential change too: it goes through the same
+    // current-password confirmation as a re-bind before the OAuth start.
+    void rebindGithub();
+  });
   githubRebind.addEventListener("click", () => {
     void rebindGithub();
   });
@@ -700,7 +705,10 @@ function paintGithub() {
   }
 }
 
-async function rebindGithub() {
+// Every change to the GitHub login credential (first bind, re-bind, unbind)
+// requires the current password: the modal collects it and the server verifies
+// it before any change is allowed.
+function currentPasswordModal({ title, text, confirmLabel, danger }) {
   const input = document.createElement("input");
   input.type = "password";
   input.autocomplete = "current-password";
@@ -712,14 +720,23 @@ async function rebindGithub() {
     event.preventDefault();
     input.closest(".modal")?.querySelector(".modal-actions .primary")?.click();
   });
-  const confirmed = await openModal({
+  return openModal({
+    title,
+    text,
+    confirmLabel,
+    danger,
+    body: label,
+    beforeClose: () => (input.value ? "" : t("auth.passwordRequired")),
+  }).then((confirmed) => (confirmed ? input.value : null));
+}
+
+async function rebindGithub() {
+  const password = await currentPasswordModal({
     title: t("users.githubRebindTitle"),
     text: t("users.githubRebindText"),
     confirmLabel: t("users.githubRebind"),
-    body: label,
-    beforeClose: () => (input.value ? "" : t("auth.passwordRequired")),
   });
-  if (!confirmed) return;
+  if (password === null) return;
   setGithubError("");
   setGithubStatus("");
   githubRebind.disabled = true;
@@ -727,7 +744,7 @@ async function rebindGithub() {
   try {
     const result = await api("/api/v1/auth/github/rebind", {
       method: "POST",
-      body: JSON.stringify({ current_password: input.value }),
+      body: JSON.stringify({ current_password: password }),
       allowUnauthorized: true,
     });
     if (!result.response.ok) {
@@ -750,18 +767,22 @@ async function rebindGithub() {
 async function unbindGithub() {
   const login =
     me && me.github && typeof me.github.login === "string" ? me.github.login : "GitHub";
-  const confirmed = await openModal({
+  const password = await currentPasswordModal({
     title: t("users.githubUnbindTitle"),
     text: t("users.githubUnbindText", { name: login }),
     confirmLabel: t("users.githubUnbind"),
     danger: true,
   });
-  if (!confirmed) return;
+  if (password === null) return;
   setGithubError("");
   setGithubStatus("");
   githubUnbind.disabled = true;
   try {
-    const result = await api("/api/v1/auth/github/unbind", { method: "POST", body: "{}" });
+    const result = await api("/api/v1/auth/github/unbind", {
+      method: "POST",
+      body: JSON.stringify({ current_password: password }),
+      allowUnauthorized: true,
+    });
     if (!result.response.ok) {
       const message = result.data.error || t("users.unbindFailed");
       if (result.data.error) setGithubError(result.data.error);

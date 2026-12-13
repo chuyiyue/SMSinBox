@@ -5,6 +5,7 @@ import {
   accountPasswordLimited,
   AVATAR_DATA_KEY,
   clearAccountPasswordFailures,
+  consumeRateLimitWindow,
   deleteSchemaMeta,
   findUserRecordById,
   GITHUB_AVATAR_URL_KEY,
@@ -13,22 +14,32 @@ import {
   listUserRecords,
   loginRetryAfterSeconds,
   mergeIntoAdmin,
+  rateLimitRetryAfterSeconds,
   readSchemaMeta,
   recordAccountPasswordFailure,
   writeSchemaMeta,
 } from "../db";
-import { json, readCookie, readJsonBody, readLimitedBytes } from "../http";
+import { clientAddress, json, readCookie, readJsonBody, readLimitedBytes } from "../http";
 import { logInfo } from "../log";
 import {
   clearGithubOAuthCookies,
+  consumeGithubOauthState,
+  consumeGithubRebindGrant,
   decideGithubAccess,
   fetchGithubIdentity,
+  GH_CALLBACK_ROUTE_LIMIT,
+  GH_CALLBACK_SOURCE_LIMIT,
+  GH_CALLBACK_TIMEOUT_MS,
+  GH_CALLBACK_WINDOW_MS,
   GH_INTENT_COOKIE,
   GH_STATE_COOKIE,
   githubOAuthCookie,
   githubSettings,
+  issueGithubRebindGrant,
   newOauthState,
+  recordGithubOauthState,
   type GithubIdentity,
+  type GithubOauthPending,
 } from "../github-oauth";
 import { findRequestSession, issueSessionCookie, requireSensitiveUser, requireUser } from "../session";
 
@@ -37,10 +48,10 @@ const LOGIN_EXCHANGE = "/login?error=github_exchange";
 const LOGIN_FORBIDDEN = "/login?error=github_forbidden";
 const USERS_BOUND = "/users?github=bound";
 const USERS_ERROR = "/users?github=error";
-// Proof that the signed-in admin re-entered the current password before a
-// bind may replace an existing GitHub id. Ten minutes covers the OAuth round trip.
-const GITHUB_REBIND_UNTIL_KEY = "github_rebind_until";
-const GITHUB_REBIND_TTL_MS = 10 * 60 * 1000;
+// Proof that the signed-in admin re-entered the current password is a
+// one-time, session-bound grant (see issueGithubRebindGrant): every change to
+// the GitHub login credential — first bind, replace, or unbind — requires
+// it, so an unbind cannot be used to skip the password step on a re-bind.
 
 // The login page shows its GitHub button only when signing in could actually
 // succeed: OAuth configured AND an account bound in settings. The settings
@@ -61,11 +72,25 @@ export async function githubStart(request: Request, env: Env): Promise<Response>
   if (!settings) return json({ ok: false, error: "GitHub 登录未启用" }, 404);
   const intent = readIntent(new URL(request.url).searchParams.get("intent"));
   if (!intent) return json({ ok: false, error: "intent 无效" }, 400);
+  let sessionId: string | null = null;
+  let authorized = false;
   if (intent === "bind") {
     const user = await requireUser(request, env);
     if (user instanceof Response) return user;
+    // B10: first bind and re-bind both require the one-time grant from a
+    // recent password confirmation; consuming it here ties the grant to the
+    // OAuth state created below, so it cannot be spent twice or by another
+    // session.
+    if (!(await consumeGithubRebindGrant(env.DB, user.session_id, Date.now()))) {
+      return json({ ok: false, error: "请先确认当前密码" }, 403);
+    }
+    sessionId = user.session_id;
+    authorized = true;
   }
   const state = newOauthState();
+  // B06: record the state server-side before it ever leaves in a cookie;
+  // the callback consumes it exactly once before any outbound request.
+  await recordGithubOauthState(env.DB, state, { intent, sessionId, authorized }, Date.now());
   const secure = requestIsSecure(request);
   const authorize = new URL("https://github.com/login/oauth/authorize");
   authorize.searchParams.set("client_id", settings.clientId);
@@ -82,32 +107,61 @@ export async function githubCallback(request: Request, env: Env): Promise<Respon
   const url = new URL(request.url);
   const secure = requestIsSecure(request);
   const clears = clearGithubOAuthCookies(secure);
+  // B06: budget the callback source (and the route as a whole) before any
+  // state validation or outbound request, so unauthenticated callers cannot
+  // drive token-exchange traffic at the fixed GitHub endpoints.
+  const now = Date.now();
+  const source = clientAddress(request);
+  if (source) {
+    const sourceHits = await consumeRateLimitWindow(env.DB, `github:callback:ip:${source}`, now, GH_CALLBACK_WINDOW_MS);
+    if (sourceHits > GH_CALLBACK_SOURCE_LIMIT) return githubCallbackBudgetExceeded(now);
+  }
+  const routeHits = await consumeRateLimitWindow(env.DB, "github:callback", now, GH_CALLBACK_WINDOW_MS);
+  if (routeHits > GH_CALLBACK_ROUTE_LIMIT) return githubCallbackBudgetExceeded(now);
+
   const provided = url.searchParams.get("state") ?? "";
   const saved = readCookie(request.headers.get("cookie"), GH_STATE_COOKIE) ?? "";
   if (!provided || !saved || provided.length > 256 || !(await secretsEqual(provided, saved))) {
     return redirect(LOGIN_STATE, clears);
   }
+  // B06: consume the server-side one-time state before any outbound request;
+  // a replayed or never-issued state fails closed here.
+  const pending = await consumeGithubOauthState(env.DB, provided, now);
+  if (!pending) return redirect(LOGIN_STATE, clears);
   const settings = githubSettings(env);
   if (!settings) return redirect(LOGIN_EXCHANGE, clears);
   const intent = readIntent(readCookie(request.headers.get("cookie"), GH_INTENT_COOKIE));
-  if (!intent) return redirect(LOGIN_STATE, clears);
+  if (!intent || intent !== pending.intent) return redirect(LOGIN_STATE, clears);
   const code = url.searchParams.get("code") ?? "";
   if (!code || code.length > 512) return redirect(LOGIN_EXCHANGE, clears);
 
-  const identity = await fetchGithubIdentity({
-    clientId: settings.clientId,
-    clientSecret: settings.clientSecret,
-    code,
-    redirectUri: callbackUrl(request),
-  });
+  // B06: both GitHub requests share one deadline for the whole exchange.
+  const signal = AbortSignal.timeout(GH_CALLBACK_TIMEOUT_MS);
+  const identity = await fetchGithubIdentity(
+    {
+      clientId: settings.clientId,
+      clientSecret: settings.clientSecret,
+      code,
+      redirectUri: callbackUrl(request),
+    },
+    signal,
+  );
   if (!identity) return redirect(LOGIN_EXCHANGE, clears);
-  if (intent === "bind") return finishBind(request, env, identity, clears);
+  if (intent === "bind") return finishBind(request, env, identity, pending, clears);
   return finishLogin(request, env, identity, clears);
 }
 
-// Replacing a bound GitHub id requires the current password again. The OAuth
-// callback itself cannot carry that password, so the settings client confirms
-// it here and finishBind consumes the short-lived grant.
+function githubCallbackBudgetExceeded(now: number): Response {
+  return json({ ok: false, error: "请求过于频繁，请稍后再试" }, 429, {
+    "retry-after": String(rateLimitRetryAfterSeconds(now, GH_CALLBACK_WINDOW_MS)),
+  });
+}
+
+// Re-entering the current password issues a one-time grant bound to the current
+// session. The settings client calls this before a bind may change the
+// stored GitHub id; the grant is consumed when the OAuth flow starts, so the
+// authorization is tied to that session and that state. Unbind verifies the
+// password directly with the same check.
 export async function githubRebindConfirm(request: Request, env: Env): Promise<Response> {
   const user = await requireSensitiveUser(request, env);
   if (user instanceof Response) return user;
@@ -117,14 +171,23 @@ export async function githubRebindConfirm(request: Request, env: Env): Promise<R
   if (typeof password !== "string") return json({ ok: false, error: password.error }, 400);
   const check = await confirmCurrentPassword(env, user.id, password);
   if (check !== "ok") return passwordCheckResponse(check);
-  await writeSchemaMeta(env.DB, GITHUB_REBIND_UNTIL_KEY, String(Date.now() + GITHUB_REBIND_TTL_MS));
+  await issueGithubRebindGrant(env.DB, user.session_id, Date.now());
   logInfo({ message: "github_rebind_confirmed", user_id: user.id });
   return json({ ok: true });
 }
 
+// B10: removing the GitHub login credential is a credential change too, so it
+// requires the current password — unbinding must not become a way to re-bind
+// a new identity without re-authentication.
 export async function githubUnbind(request: Request, env: Env): Promise<Response> {
   const user = await requireSensitiveUser(request, env);
   if (user instanceof Response) return user;
+  const body = await readJsonBody(request, 8 * 1024, true);
+  if (!body.ok) return body.response;
+  const password = readCurrentPassword(body.value);
+  if (typeof password !== "string") return json({ ok: false, error: password.error }, 400);
+  const check = await confirmCurrentPassword(env, user.id, password);
+  if (check !== "ok") return passwordCheckResponse(check);
   await deleteSchemaMeta(env.DB, GITHUB_ID_KEY);
   await deleteSchemaMeta(env.DB, GITHUB_LOGIN_KEY);
   await deleteSchemaMeta(env.DB, GITHUB_AVATAR_URL_KEY);
@@ -172,15 +235,18 @@ async function finishBind(
   request: Request,
   env: Env,
   identity: GithubIdentity,
+  pending: GithubOauthPending,
   clears: string[],
 ): Promise<Response> {
   const user = await findRequestSession(request, env);
   if (!user) return redirect(USERS_ERROR, clears);
-  const existingId = (await readSchemaMeta(env.DB, GITHUB_ID_KEY))?.trim() ?? "";
-  if (existingId && existingId !== identity.id.trim()) {
-    const until = Number((await readSchemaMeta(env.DB, GITHUB_REBIND_UNTIL_KEY)) ?? "");
-    if (!Number.isFinite(until) || until < Date.now()) return redirect(USERS_ERROR, clears);
-    await deleteSchemaMeta(env.DB, GITHUB_REBIND_UNTIL_KEY);
+  // B10: every bind — first bind or replacing an existing id — must carry the
+  // one-time grant that the password confirmation issued to this exact
+  // session and which was bound to this exact OAuth state at start. After an
+  // unbind the grant is gone, so the same session cannot bind a new identity
+  // without the password again.
+  if (!pending.authorized || !pending.sessionId || pending.sessionId !== user.session_id) {
+    return redirect(USERS_ERROR, clears);
   }
   await syncGithubBinding(env.DB, identity);
   logInfo({ message: "github_bound", user_id: user.id });

@@ -14,7 +14,7 @@ import {
   listExtOtp,
   setDeviceGroup,
 } from "../db";
-import { json } from "../http";
+import { json, readJsonBody } from "../http";
 import { compileLikeQuery } from "../search";
 import { parseSourceSelection } from "../inbox-sources";
 import type { MessageView } from "../types";
@@ -341,16 +341,27 @@ async function handleCreateDevice(request: Request, env: Env, token: AuthedToken
     return extError(403, "PERMISSION_DENIED", "Permission devices:create required");
   }
 
-  let bodyValue: unknown;
-  try {
-    bodyValue = await request.json();
-  } catch {
-    return extError(400, "BAD_REQUEST", "Request body must be valid JSON");
+  // B08: read the body through the same byte-capped JSON reader as the admin
+  // create path, so a single request cannot impose unbounded decode memory.
+  const body = await readJsonBody(request, 8 * 1024, true);
+  if (!body.ok) {
+    const tooLarge = body.response.status === 413;
+    return extError(
+      body.response.status,
+      tooLarge ? "PAYLOAD_TOO_LARGE" : "BAD_REQUEST",
+      tooLarge ? "Request body too large" : "Request body must be a JSON object",
+    );
   }
-  if (!bodyValue || typeof bodyValue !== "object" || Array.isArray(bodyValue)) {
-    return extError(400, "BAD_REQUEST", "Request body must be a JSON object");
+  const record = body.value;
+
+  // B08: reject unknown fields before normalization, so oversized or
+  // unexpected payloads are refused cheaply.
+  const allowedFields = new Set(["name", "platform", "type", "group_id"]);
+  for (const key of Object.keys(record)) {
+    if (!allowedFields.has(key)) {
+      return extError(400, "BAD_REQUEST", `Unknown field: ${key}`);
+    }
   }
-  const record = bodyValue as Record<string, unknown>;
 
   // `type` is accepted as an alias for `platform`; validation itself is
   // the shared console one inside createDeviceForUser.

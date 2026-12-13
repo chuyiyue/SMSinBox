@@ -893,7 +893,10 @@ describe("site consistency", () => {
     const usersJs = readFileSync("public/users.js", "utf8");
     expect(users).toContain('id="github-panel"');
     expect(users).toContain('id="github-bind"');
-    expect(users).toContain('href="/api/v1/auth/github/start?intent=bind"');
+    // First bind is a credential change: a button wired through the
+    // current-password confirmation, not a plain navigation link.
+    expect(usersJs).toContain('githubBind.addEventListener("click"');
+    expect(usersJs).toContain('location.assign("/api/v1/auth/github/start?intent=bind")');
     expect(users).toContain('id="github-unbind"');
     expect(users).toContain('id="github-avatar"');
     expect(users).toContain('id="github-login-name"');

@@ -21,7 +21,26 @@ export interface SmtpMessage {
   text: string;
 }
 
+// B07: bounds for reading server replies so a faulty or hostile SMTP server
+// cannot grow memory without limit: a single line, the whole (possibly
+// multi-line) reply, and the reply line count are all capped.
+export const SMTP_MAX_LINE_BYTES = 2_048;
+export const SMTP_MAX_REPLY_BYTES = 16 * 1024;
+export const SMTP_MAX_REPLY_LINES = 64;
+
 export async function sendSmtp(socket: LineSocket, message: SmtpMessage): Promise<void> {
+  try {
+    await sendSmtpExchange(socket, message);
+  } catch (error) {
+    // B07: a failed exchange actively closes the connection instead of
+    // leaving it half-open for the caller to clean up.
+    await socket.close().catch(() => undefined);
+    throw error;
+  }
+  await socket.close().catch(() => undefined);
+}
+
+async function sendSmtpExchange(socket: LineSocket, message: SmtpMessage): Promise<void> {
   await expectReply(socket, [220]);
   await command(socket, "EHLO smsinbox", [250]);
   await command(socket, "AUTH LOGIN", [334]);
@@ -34,7 +53,6 @@ export async function sendSmtp(socket: LineSocket, message: SmtpMessage): Promis
   await expectReply(socket, [250]);
   // The server accepted DATA. Cleanup failures cannot undo that acceptance.
   await command(socket, "QUIT", [221]).catch(() => undefined);
-  await socket.close().catch(() => undefined);
 }
 
 export function createLineSocket(
@@ -44,18 +62,30 @@ export function createLineSocket(
   const reader = readable.getReader();
   const writer = writable.getWriter();
   const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
   let buffer = "";
+  // B07: track buffered bytes so a server that never sends a newline cannot
+  // make the buffer grow past SMTP_MAX_LINE_BYTES.
+  let bufferBytes = 0;
   return {
     async readLine() {
-      while (!buffer.includes("\n")) {
+      for (;;) {
+        const index = buffer.indexOf("\n");
+        if (index !== -1) {
+          const consumed = buffer.slice(0, index + 1);
+          const line = buffer.slice(0, index).replace(/\r$/, "");
+          buffer = buffer.slice(index + 1);
+          bufferBytes = Math.max(0, bufferBytes - encoder.encode(consumed).byteLength);
+          return line;
+        }
+        if (bufferBytes > SMTP_MAX_LINE_BYTES) throw new Error("SMTP 响应行过长");
         const { done, value } = await reader.read();
         if (done) throw new Error("SMTP 连接已关闭");
-        if (value) buffer += decoder.decode(value, { stream: true });
+        if (value) {
+          buffer += decoder.decode(value, { stream: true });
+          bufferBytes += value.byteLength;
+        }
       }
-      const index = buffer.indexOf("\n");
-      const line = buffer.slice(0, index).replace(/\r$/, "");
-      buffer = buffer.slice(index + 1);
-      return line;
     },
     async write(data: string) {
       await writer.write(new TextEncoder().encode(data));
@@ -139,12 +169,24 @@ async function expectReply(socket: LineSocket, expected: number[]): Promise<void
 }
 
 async function readReply(socket: LineSocket): Promise<{ code: number }> {
+  // B07: cap the total bytes and line count of a multi-line reply, not just
+  // the per-line length enforced by readLine.
+  let totalBytes = 0;
+  let lines = 0;
   let line = await socket.readLine();
   const code = smtpCode(line);
+  totalBytes += line.length + 2;
+  lines += 1;
   while (line.length >= 4 && line[3] === "-") {
+    if (lines >= SMTP_MAX_REPLY_LINES || totalBytes >= SMTP_MAX_REPLY_BYTES) {
+      throw new SmtpError("SMTP 响应过大");
+    }
     line = await socket.readLine();
     if (smtpCode(line) !== code) throw new Error("SMTP 响应无效");
+    totalBytes += line.length + 2;
+    lines += 1;
   }
+  if (totalBytes > SMTP_MAX_REPLY_BYTES) throw new SmtpError("SMTP 响应过大");
   return { code };
 }
 
