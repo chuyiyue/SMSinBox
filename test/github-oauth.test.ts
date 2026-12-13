@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashPassword, sha256Hex } from "../src/auth";
 import { parseAvatarDataUrl } from "../src/avatar";
-import { decideGithubAccess } from "../src/github-oauth";
+import { decideGithubAccess, GH_REBIND_GRANT_PREFIX, recordGithubOauthState } from "../src/github-oauth";
 import { handleApi } from "../src/routes/api";
 
 const ADMIN_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -364,12 +364,36 @@ describe("github oauth and avatar http", () => {
       expect(cookies[name]?.header).toContain("Secure");
     }
 
-    const bind = await handleApi(
+    // B10: a bind start without a password-confirmed grant is refused.
+    const bindWithoutGrant = await handleApi(
       new Request(`${ORIGIN}/api/v1/auth/github/start?intent=bind`, { headers: { cookie: SESSION_COOKIE } }),
       envFor(script.db),
     );
+    expect(bindWithoutGrant.status).toBe(403);
+
+    const hash = await hashPassword("row-password");
+    const bindScript = makeDb({ users: [adminUser({ password_hash: hash })] });
+    const confirm = await handleApi(
+      new Request(`${ORIGIN}/api/v1/auth/github/rebind`, {
+        method: "POST",
+        headers: { cookie: SESSION_COOKIE, "content-type": "application/json" },
+        body: JSON.stringify({ current_password: "row-password" }),
+      }),
+      envFor(bindScript.db),
+    );
+    expect(confirm.status).toBe(200);
+    const bind = await handleApi(
+      new Request(`${ORIGIN}/api/v1/auth/github/start?intent=bind`, { headers: { cookie: SESSION_COOKIE } }),
+      envFor(bindScript.db),
+    );
     expect(bind.status).toBe(302);
     expect(cookiePairs(bind).gh_oauth_intent?.value).toBe("bind");
+    // The grant is one-time: a second start in the same session is refused.
+    const again = await handleApi(
+      new Request(`${ORIGIN}/api/v1/auth/github/start?intent=bind`, { headers: { cookie: SESSION_COOKIE } }),
+      envFor(bindScript.db),
+    );
+    expect(again.status).toBe(403);
   });
 
   it("rejects a callback whose state does not match the cookie", async () => {
@@ -395,11 +419,13 @@ describe("github oauth and avatar http", () => {
     expect(script.users).toHaveLength(0);
     expect(script.meta.has("github_id")).toBe(false);
 
+    const disabledScript = makeDb({ users: [], sessions: [] });
+    await seedOauthState(disabledScript, "state-token", "login");
     const disabled = await handleApi(
       new Request(`${ORIGIN}/api/v1/auth/github/callback?code=abc&state=state-token`, {
         headers: { cookie: "gh_oauth_state=state-token; gh_oauth_intent=login" },
       }),
-      envFor(makeDb({ users: [], sessions: [] }).db, { GH_CLIENT_SECRET: "" }),
+      envFor(disabledScript.db, { GH_CLIENT_SECRET: "" }),
     );
     expect(disabled.status).toBe(302);
     expect(disabled.headers.get("location")).toBe("/login?error=github_exchange");
@@ -539,7 +565,17 @@ describe("github oauth and avatar http", () => {
 
   it("binds the signed-in user, then accepts that id after a rename, and drops it on unbind", async () => {
     installGithub({ id: 7, login: "other-dev", avatar_url: "https://avatars.githubusercontent.com/u/7" });
-    const script = makeDb();
+    const script = makeDb({ users: [adminUser({ password_hash: await hashPassword("row-password") })] });
+    // B10: even a first bind requires the password-confirmed grant.
+    const confirm = await handleApi(
+      new Request(`${ORIGIN}/api/v1/auth/github/rebind`, {
+        method: "POST",
+        headers: { cookie: SESSION_COOKIE, "content-type": "application/json" },
+        body: JSON.stringify({ current_password: "row-password" }),
+      }),
+      envFor(script.db),
+    );
+    expect(confirm.status).toBe(200);
     const started = await handleApi(
       new Request(`${ORIGIN}/api/v1/auth/github/start?intent=bind`, { headers: { cookie: SESSION_COOKIE } }),
       envFor(script.db),
@@ -570,8 +606,35 @@ describe("github oauth and avatar http", () => {
     expect(script.meta.get("github_avatar_url")).toBe("https://avatars.githubusercontent.com/u/7?v=2");
     expect(script.meta.has("profile_username")).toBe(false);
 
+    // B10: unbind requires the current password as well.
+    const unbindNoPassword = await handleApi(
+      new Request(`${ORIGIN}/api/v1/auth/github/unbind`, {
+        method: "POST",
+        headers: { cookie: SESSION_COOKIE, "content-type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      envFor(script.db),
+    );
+    expect(unbindNoPassword.status).toBe(400);
+    expect(script.meta.get("github_id")).toBe("7");
+
+    const unbindWrong = await handleApi(
+      new Request(`${ORIGIN}/api/v1/auth/github/unbind`, {
+        method: "POST",
+        headers: { cookie: SESSION_COOKIE, "content-type": "application/json" },
+        body: JSON.stringify({ current_password: "nope" }),
+      }),
+      envFor(script.db),
+    );
+    expect(unbindWrong.status).toBe(401);
+    expect(script.meta.get("github_id")).toBe("7");
+
     const unbind = await handleApi(
-      new Request(`${ORIGIN}/api/v1/auth/github/unbind`, { method: "POST", headers: { cookie: SESSION_COOKIE } }),
+      new Request(`${ORIGIN}/api/v1/auth/github/unbind`, {
+        method: "POST",
+        headers: { cookie: SESSION_COOKIE, "content-type": "application/json" },
+        body: JSON.stringify({ current_password: "row-password" }),
+      }),
       envFor(script.db),
     );
     expect(unbind.status).toBe(200);
@@ -626,6 +689,9 @@ describe("github oauth and avatar http", () => {
     expect(script.meta.get("github_id")).toBe("7");
 
     installGithub({ id: 99, login: "octocat", avatar_url: "https://avatars.githubusercontent.com/u/99" });
+    // A bind callback whose state was never authorized by a password
+    // confirmation must not replace the bound id.
+    await seedOauthState(script, "rebind-state", "bind", { sessionId, authorized: false });
     const replaced = await handleApi(
       new Request(`${ORIGIN}/api/v1/auth/github/callback?code=abc&state=rebind-state`, {
         headers: { cookie: `gh_oauth_state=rebind-state; gh_oauth_intent=bind; ${SESSION_COOKIE}` },
@@ -635,6 +701,7 @@ describe("github oauth and avatar http", () => {
     expect(replaced.headers.get("location")).toBe("/users?github=error");
     expect(script.meta.get("github_id")).toBe("7");
 
+    const grantKey = `${GH_REBIND_GRANT_PREFIX}${sessionId}`;
     const wrong = await handleApi(
       new Request(`${ORIGIN}/api/v1/auth/github/rebind`, {
         method: "POST",
@@ -644,7 +711,7 @@ describe("github oauth and avatar http", () => {
       envFor(script.db),
     );
     expect(wrong.status).toBe(401);
-    expect(script.meta.has("github_rebind_until")).toBe(false);
+    expect(script.meta.has(grantKey)).toBe(false);
 
     const confirmed = await handleApi(
       new Request(`${ORIGIN}/api/v1/auth/github/rebind`, {
@@ -656,18 +723,27 @@ describe("github oauth and avatar http", () => {
     );
     expect(confirmed.status).toBe(200);
     expect(await confirmed.json()).toEqual({ ok: true });
-    expect(script.meta.get("github_rebind_until")).toBeTruthy();
+    expect(script.meta.has(grantKey)).toBe(true);
+
+    // The grant is consumed by the start and bound to the new OAuth state.
+    const started = await handleApi(
+      new Request(`${ORIGIN}/api/v1/auth/github/start?intent=bind`, { headers: { cookie: SESSION_COOKIE } }),
+      envFor(script.db),
+    );
+    expect(started.status).toBe(302);
+    expect(script.meta.has(grantKey)).toBe(false);
+    const state = cookiePairs(started).gh_oauth_state?.value ?? "";
+    expect(state).toBeTruthy();
 
     const bound = await handleApi(
-      new Request(`${ORIGIN}/api/v1/auth/github/callback?code=abc&state=rebind-ok`, {
-        headers: { cookie: `gh_oauth_state=rebind-ok; gh_oauth_intent=bind; ${SESSION_COOKIE}` },
+      new Request(`${ORIGIN}/api/v1/auth/github/callback?code=abc&state=${state}`, {
+        headers: { cookie: `gh_oauth_state=${state}; gh_oauth_intent=bind; ${SESSION_COOKIE}` },
       }),
       envFor(script.db),
     );
     expect(bound.headers.get("location")).toBe("/users?github=bound");
     expect(script.meta.get("github_id")).toBe("99");
     expect(script.meta.get("github_login")).toBe("octocat");
-    expect(script.meta.has("github_rebind_until")).toBe(false);
   });
 
   it("stores a custom avatar and returns it from me", async () => {
@@ -748,12 +824,36 @@ function avatarRequest(image: string): Request {
   });
 }
 
-function callback(
+// B06: every callback must present a state that the server recorded at start;
+// seed the pending row exactly like githubStart does.
+async function seedOauthState(
+  script: ReturnType<typeof makeDb>,
+  state: string,
+  intent: "login" | "bind",
+  options: { sessionId?: string | null; authorized?: boolean } = {},
+): Promise<void> {
+  await recordGithubOauthState(
+    script.db,
+    state,
+    {
+      intent,
+      sessionId: options.sessionId ?? null,
+      authorized: options.authorized ?? false,
+    },
+    Date.now(),
+  );
+}
+
+async function callback(
   script: ReturnType<typeof makeDb>,
   intent: "login" | "bind",
   state: string,
   extra: Record<string, string> = {},
 ): Promise<Response> {
+  await seedOauthState(script, state, intent, {
+    sessionId: intent === "bind" ? sessionId : null,
+    authorized: intent === "bind",
+  });
   return handleApi(
     new Request(`${ORIGIN}/api/v1/auth/github/callback?code=abc&state=${state}`, {
       headers: { cookie: `gh_oauth_state=${state}; gh_oauth_intent=${intent}` },

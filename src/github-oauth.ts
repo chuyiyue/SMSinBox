@@ -1,4 +1,5 @@
 import { bytesToHex } from "./auth";
+import { cancelBody, readBodyCapped } from "./stream-read";
 
 // Optional Worker secrets. Missing either disables GitHub login entirely.
 // Who may sign in is the numeric GitHub id bound in settings, not a username.
@@ -43,6 +44,110 @@ export function newOauthState(): string {
   return bytesToHex(bytes);
 }
 
+// B06/B10: the OAuth state is not just a cookie pair — every started flow is
+// recorded server-side as a one-time, expiring row in schema_meta, and a
+// bind additionally requires a one-time rebind grant issued after the admin
+// re-confirmed the local password. Both are consumed atomically so a replayed
+// or racing callback can never spend them twice.
+export const GH_OAUTH_PENDING_PREFIX = "gh_oauth_pending:";
+export const GH_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+export const GH_REBIND_GRANT_PREFIX = "github_rebind_grant:";
+export const GH_REBIND_GRANT_TTL_MS = 10 * 60 * 1000;
+// B06: outbound discipline for the two fixed GitHub calls — one shared
+// deadline for the whole callback, plus a hard byte cap on each response.
+export const GH_CALLBACK_TIMEOUT_MS = 10_000;
+export const GH_RESPONSE_MAX_BYTES = 64 * 1024;
+// B06: per-source and per-route budgets for the callback, consumed before
+// any state validation or outbound request.
+export const GH_CALLBACK_SOURCE_LIMIT = 10;
+export const GH_CALLBACK_ROUTE_LIMIT = 60;
+export const GH_CALLBACK_WINDOW_MS = 60_000;
+
+export type GithubOauthPending = {
+  intent: "login" | "bind";
+  sessionId: string | null;
+  authorized: boolean;
+};
+
+export async function recordGithubOauthState(
+  db: D1Database,
+  state: string,
+  pending: GithubOauthPending,
+  now: number,
+): Promise<void> {
+  await db
+    .prepare("INSERT INTO schema_meta (key, value) VALUES (?, ?)")
+    .bind(GH_OAUTH_PENDING_PREFIX + state, JSON.stringify({ ...pending, exp: now + GH_OAUTH_STATE_TTL_MS }))
+    .run();
+  await clearExpiredGithubOauthStates(db, now);
+}
+
+// Expired pending states are inert once consumed-check rejects them, but rows
+// should not accumulate: sweep them on every new start.
+async function clearExpiredGithubOauthStates(db: D1Database, now: number): Promise<void> {
+  await db
+    .prepare(
+      `DELETE FROM schema_meta
+       WHERE key LIKE ? ESCAPE '\\' AND CAST(json_extract(value, '$.exp') AS INTEGER) <= ?`,
+    )
+    .bind(GH_OAUTH_PENDING_PREFIX.replace(/_/g, "\\_") + "%", now)
+    .run();
+}
+
+// Atomically consumes the pending state: the conditional DELETE succeeds for
+// exactly one caller, so a replayed state finds no row and fails closed.
+export async function consumeGithubOauthState(
+  db: D1Database,
+  state: string,
+  now: number,
+): Promise<GithubOauthPending | null> {
+  const key = GH_OAUTH_PENDING_PREFIX + state;
+  const row = await db.prepare("SELECT value FROM schema_meta WHERE key = ?").bind(key).first<{ value: string }>();
+  if (!row) return null;
+  const removed = await db
+    .prepare("DELETE FROM schema_meta WHERE key = ? AND value = ?")
+    .bind(key, row.value)
+    .run();
+  if ((removed.meta?.changes ?? 0) !== 1) return null;
+  let parsed: { exp?: unknown; intent?: unknown; sessionId?: unknown; authorized?: unknown };
+  try {
+    parsed = JSON.parse(row.value) as typeof parsed;
+  } catch {
+    return null;
+  }
+  if (typeof parsed.exp !== "number" || parsed.exp <= now) return null;
+  if (parsed.intent !== "login" && parsed.intent !== "bind") return null;
+  return {
+    intent: parsed.intent,
+    sessionId: typeof parsed.sessionId === "string" && parsed.sessionId ? parsed.sessionId : null,
+    authorized: parsed.authorized === true,
+  };
+}
+
+// B10: a password confirmation issues a short-lived grant bound to the current
+// session. Binding (first bind or replacing the bound id) consumes it
+// exactly once, so an unbind-then-rebind in the same session cannot skip the
+// password step.
+export async function issueGithubRebindGrant(db: D1Database, sessionId: string, now: number): Promise<void> {
+  await db
+    .prepare("INSERT INTO schema_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(GH_REBIND_GRANT_PREFIX + sessionId, String(now + GH_REBIND_GRANT_TTL_MS))
+    .run();
+}
+
+export async function consumeGithubRebindGrant(db: D1Database, sessionId: string, now: number): Promise<boolean> {
+  const key = GH_REBIND_GRANT_PREFIX + sessionId;
+  const row = await db.prepare("SELECT value FROM schema_meta WHERE key = ?").bind(key).first<{ value: string }>();
+  if (!row) return false;
+  const removed = await db
+    .prepare("DELETE FROM schema_meta WHERE key = ? AND value = ?")
+    .bind(key, row.value)
+    .run();
+  if ((removed.meta?.changes ?? 0) !== 1) return false;
+  const until = Number(row.value);
+  return Number.isFinite(until) && until > now;
+}
+
 export function githubOAuthCookie(name: string, value: string, secure: boolean, maxAge = GH_COOKIE_TTL_SECONDS): string {
   const parts = [
     `${name}=${encodeURIComponent(value)}`,
@@ -69,14 +174,21 @@ export type GithubIdentity = {
   name: string | null;
 };
 
-// Code exchange plus the user profile. Returns null on any failure so the
-// callback can redirect instead of surfacing a 500. Tests replace global fetch.
-export async function fetchGithubIdentity(input: {
-  clientId: string;
-  clientSecret: string;
-  code: string;
-  redirectUri: string;
-}): Promise<GithubIdentity | null> {
+// Code exchange plus the user profile. Both requests share the caller's
+// signal (one deadline for the whole callback) and every response body is
+// read through the byte-capped reader; bodies of failed responses are
+// cancelled immediately. Redirects stay manual. Returns null on any failure
+// so the callback can redirect instead of surfacing a 500. Tests replace
+// global fetch.
+export async function fetchGithubIdentity(
+  input: {
+    clientId: string;
+    clientSecret: string;
+    code: string;
+    redirectUri: string;
+  },
+  signal?: AbortSignal,
+): Promise<GithubIdentity | null> {
   try {
     const tokenResponse = await globalThis.fetch("https://github.com/login/oauth/access_token", {
       method: "POST",
@@ -92,9 +204,13 @@ export async function fetchGithubIdentity(input: {
         code: input.code,
         redirect_uri: input.redirectUri,
       }),
+      signal,
     });
-    if (!isHttpOk(tokenResponse)) return null;
-    const tokenBody = await readJson(tokenResponse);
+    if (!isHttpOk(tokenResponse)) {
+      await cancelBody(tokenResponse);
+      return null;
+    }
+    const tokenBody = await readJson(tokenResponse, signal);
     const accessToken = readAccessToken(tokenBody);
     if (!accessToken) return null;
 
@@ -106,9 +222,13 @@ export async function fetchGithubIdentity(input: {
         authorization: `Bearer ${accessToken}`,
         "user-agent": "SMSinBox",
       },
+      signal,
     });
-    if (!isHttpOk(userResponse)) return null;
-    return readIdentity(await readJson(userResponse));
+    if (!isHttpOk(userResponse)) {
+      await cancelBody(userResponse);
+      return null;
+    }
+    return readIdentity(await readJson(userResponse, signal));
   } catch {
     return null;
   }
@@ -118,11 +238,13 @@ function isHttpOk(response: Response): boolean {
   return response.status >= 200 && response.status < 300;
 }
 
-async function readJson(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text) return null;
+// B06: never buffer a GitHub response in full; a truncated or oversized body
+// is a failed exchange, and the capped reader already cancelled the stream.
+async function readJson(response: Response, signal?: AbortSignal): Promise<unknown> {
+  const body = await readBodyCapped(response, GH_RESPONSE_MAX_BYTES, signal);
+  if (body.truncated || !body.text) return null;
   try {
-    return JSON.parse(text) as unknown;
+    return JSON.parse(body.text) as unknown;
   } catch {
     return null;
   }

@@ -440,12 +440,21 @@ export async function deliverChannels(
   options: { includeDisabled?: boolean } = {},
 ): Promise<NotifyResult[]> {
   const results: NotifyResult[] = [];
+  // B07: one whole-process deadline for this delivery run, so every SMTP
+  // connection opened here — including the admin test-send path that calls
+  // deliverChannels directly — gets the same timeout signal. Callers that
+  // already manage a signal (the outbox) pass theirs through unchanged.
+  const signal = AbortSignal.timeout(NOTIFY_TIMEOUT_MS);
+  const smtpDeps: NotifyDeps = {
+    ...deps,
+    openSmtp: (host, port, existing) => deps.openSmtp(host, port, existing ?? signal),
+  };
   for (const channel of channels) {
     // Real SMS notifications only reach enabled channels; the test-send
     // path opts in explicitly via includeDisabled.
     if (!channel.enabled && !options.includeDisabled) continue;
     try {
-      await deliverOne(channel, payload, deps);
+      await deliverOne(channel, payload, smtpDeps);
       results.push({ id: channel.id, kind: channel.kind, ok: true });
       logInfo({ message: "notify_result", channel_id: channel.id, kind: channel.kind, ok: true });
     } catch (error) {
