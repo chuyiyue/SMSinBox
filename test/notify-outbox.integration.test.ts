@@ -341,10 +341,15 @@ it("stops on permanent errors and on the configured retry limit", async () => {
   const overrides = { NOTIFY_MAX_ATTEMPTS: "2" };
   await enqueueWithoutDispatch(overrides);
   await cron(overrides);
-  expect(await task()).toMatchObject({ status: "failed", attempts: 1, last_error_code: "http_403" });
+  // B05: a credential-class failure (403) pauses the whole channel; the task
+  // stays pending for the post-config-update probe instead of failing.
+  expect(await task()).toMatchObject({ status: "pending", attempts: 1, last_error_code: "http_403" });
+  const paused = await sql("SELECT paused_until FROM notify_channels WHERE id = 'a'").first<{ paused_until: number | null }>();
+  expect(paused!.paused_until).toBeGreaterThan(NOW);
   expect(await task("b")).toMatchObject({ status: "pending", attempts: 1 });
   vi.mocked(Date.now).mockReturnValue(NOW + 60_000);
   await cron(overrides);
+  // channel a is still paused at NOW+60s, so only channel b is retried
   expect(await task("b")).toMatchObject({ status: "failed", attempts: 2, last_error_code: "http_503" });
   expect(fetch).toHaveBeenCalledTimes(3);
 });

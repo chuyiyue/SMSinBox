@@ -18,7 +18,7 @@ import type { OrderRow } from "./store";
 import { signConfirmToken, validatePurchaseInput } from "./orders";
 import { accountCircuitOpen, commandOrder, openAccountKey, purchaseConfirmedOrder, reconcileUnknownOrder, syncOrder, providerRateAllows, PurchaseError } from "./purchase";
 import { createAccount, removeAccount, replaceAccountKey, toggleAccount } from "./accounts";
-import { classifyProviderError, heroSmsGet, parseBalance, providerCapabilities, type ProviderResponse } from "./herosms";
+import { assertProviderContract, classifyProviderError, heroSmsGet, parseBalance, providerCapabilities, type ProviderResponse } from "./herosms";
 import { toMinorUnits } from "./money";
 
 
@@ -75,6 +75,11 @@ async function providerRead(
     if (providerError) {
       if (providerError.kind === "bad_key") await circuitBreakAccount(plugin.env.DB, accountId, plugin.now);
       return { error: json({ ok: false, error: `供应商错误: ${providerError.kind}` }, 502) } as const;
+    }
+    // B01: the success body must match the action's contract.
+    const contractError = assertProviderContract(action, response);
+    if (contractError) {
+      return { error: json({ ok: false, error: `供应商响应异常: ${contractError.kind}` }, 502) } as const;
     }
     return { response } as const;
   } catch (error) {
@@ -314,6 +319,7 @@ export const routes: readonly RouteDefinition[] = [
         requestKey: parsed.requestKey,
         confirmToken: digest,
         costMinor,
+        quoteId: parsed.quoteId,
         now: plugin.now,
       });
       if (!order) {

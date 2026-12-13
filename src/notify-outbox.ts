@@ -1,9 +1,19 @@
 import { contentEncryptionForced, decideContentWrite } from "./content-guard";
 import { decryptString, resolveContentKey } from "./crypto";
-import { CONTENT_ENCRYPTION_REQUIRED_KEY, messageRetentionCutoff, touchDevice } from "./db";
+import {
+  CHANNEL_GUARD_CREDENTIAL_PAUSE_MS,
+  CHANNEL_GUARD_COOLDOWN_CAP_MS,
+  CHANNEL_GUARD_MAX_INFLIGHT,
+  CONTENT_ENCRYPTION_REQUIRED_KEY,
+  clearChannelGuard,
+  messageRetentionCutoff,
+  pauseChannel,
+  setChannelCooldown,
+  touchDevice,
+} from "./db";
 import { logError } from "./log";
 import {
-  channelFromRow, defaultDeps, deliverOutboxChannel, NOTIFY_TIMEOUT_MS, NotifyDeliveryError, renderNotification, scheduleNotify,
+  channelFromRow, defaultDeps, deliverOutboxChannel, NOTIFY_RETRY_AFTER_CAP_MS, NOTIFY_TIMEOUT_MS, NotifyDeliveryError, renderNotification, scheduleNotify,
   type NotifyDeps,
 } from "./notify";
 import type { NotifyChannelRow } from "./types";
@@ -15,10 +25,17 @@ declare global {
 }
 
 const LEASE_MS = 60_000;
+/** B05: outbox tasks older than this are discarded, never delivered. */
+const MAX_TASK_AGE_MS = 24 * 60 * 60 * 1000;
 
 interface Candidate {
   id: string;
   attempts: number;
+  channel_id: string;
+  created_at: number;
+  next_allowed_at: number | null;
+  paused_until: number | null;
+  guard_failures: number;
 }
 
 interface NotificationMessage {
@@ -62,20 +79,71 @@ export async function dispatchNotifications(
 ): Promise<void> {
   const maxAttempts = Number(env.NOTIFY_MAX_ATTEMPTS);
   const limit = Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 10 ? maxAttempts : 5;
+  const now = Date.now();
+  // B05: the candidate query joins the channel-level guard state, so the
+  // cooldown / pause / concurrency decisions are shared across tasks and
+  // inbound requests, not per task.
   const candidates = await env.DB.prepare(
-    `SELECT id, attempts FROM notify_outbox WHERE status = 'pending' AND next_attempt_at <= ?
-     ${messageId === null ? "" : "AND message_id = ?"}
-     ORDER BY next_attempt_at, id LIMIT ?`,
-  ).bind(Date.now(), ...(messageId === null ? [10] : [messageId, 8])).all<Candidate>();
+    `SELECT o.id, o.attempts, o.channel_id, o.created_at,
+            c.next_allowed_at, c.paused_until, c.guard_failures
+     FROM notify_outbox o JOIN notify_channels c ON c.id = o.channel_id
+     WHERE o.status = 'pending' AND o.next_attempt_at <= ?
+     ${messageId === null ? "" : "AND o.message_id = ?"}
+     ORDER BY o.next_attempt_at, o.id LIMIT ?`,
+  ).bind(now, ...(messageId === null ? [10] : [messageId, 8])).all<Candidate>();
+  const rows = candidates.results ?? [];
+
+  // Per-channel in-flight count (tasks holding a live lease), shared across
+  // everything this dispatch (and any concurrent cron tick) is doing.
+  const channelIds = [...new Set(rows.map((row) => row.channel_id))];
+  const inflight = new Map<string, number>();
+  if (channelIds.length > 0) {
+    const placeholders = channelIds.map(() => "?").join(", ");
+    const counts = await env.DB.prepare(
+      `SELECT channel_id, COUNT(*) AS n FROM notify_outbox
+       WHERE status = 'pending' AND lease_until IS NOT NULL AND lease_until > ?
+         AND channel_id IN (${placeholders}) GROUP BY channel_id`,
+    ).bind(now, ...channelIds).all<{ channel_id: string; n: number }>();
+    for (const row of counts.results ?? []) inflight.set(row.channel_id, row.n);
+  }
+
+  const runnable: Candidate[] = [];
+  for (const candidate of rows) {
+    // B05: discard over-age tasks instead of delivering stale notifications.
+    if (candidate.created_at < now - MAX_TASK_AGE_MS) {
+      await env.DB.prepare(
+        "UPDATE notify_outbox SET status = 'canceled', last_error_code = 'stale', updated_at = ? WHERE id = ? AND status = 'pending'",
+      ).bind(now, candidate.id).run();
+      continue;
+    }
+    // Credential-paused channel: leave the task pending; a config update
+    // clears the pause and the task becomes due again.
+    if (candidate.paused_until !== null && candidate.paused_until > now) continue;
+    // Channel-wide cooldown: push the task out to the shared next-allowed time.
+    if (candidate.next_allowed_at !== null && candidate.next_allowed_at > now) {
+      await env.DB.prepare(
+        "UPDATE notify_outbox SET next_attempt_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+      ).bind(candidate.next_allowed_at, now, candidate.id).run();
+      continue;
+    }
+    // Per-channel concurrency cap; while the channel still has failures only
+    // one probe may be in flight (recovery放行少量探测).
+    const cap = candidate.guard_failures > 0 ? 1 : CHANNEL_GUARD_MAX_INFLIGHT;
+    if ((inflight.get(candidate.channel_id) ?? 0) >= cap) continue;
+    inflight.set(candidate.channel_id, (inflight.get(candidate.channel_id) ?? 0) + 1);
+    runnable.push(candidate);
+  }
 
   // Limit concurrent connections and leave room in the request subrequest
   // budget for intake and recognition. Cron recovers any remaining channels.
-  for (let offset = 0; offset < candidates.results.length; offset += 4) {
-    await Promise.all(candidates.results.slice(offset, offset + 4).map(async (candidate) => {
+  for (let offset = 0; offset < runnable.length; offset += 4) {
+    await Promise.all(runnable.slice(offset, offset + 4).map(async (candidate) => {
       try {
         await dispatchOne(env, candidate, limit, deps);
       } catch {
         logError({ message: "notify_outbox_dispatch_failed", task_id: candidate.id });
+      } finally {
+        inflight.set(candidate.channel_id, Math.max(0, (inflight.get(candidate.channel_id) ?? 1) - 1));
       }
     }));
   }
@@ -111,14 +179,15 @@ async function dispatchOne(env: Env, candidate: Candidate, limit: number, deps: 
 
   const message = readResult?.results[0];
   const outcome = message
-    ? await attemptDelivery(env, candidate.id, leaseId, message, candidate.attempts + 1, limit, deps)
+    ? await attemptDelivery(env, candidate, leaseId, message, candidate.attempts + 1, limit, deps)
     : { status: "canceled", code: "message_unavailable" } as const;
   await finish(env.DB, candidate.id, leaseId, outcome);
 }
 
 async function attemptDelivery(
-  env: Env, id: string, leaseId: string, message: NotificationMessage, attempt: number, limit: number, deps: NotifyDeps,
+  env: Env, candidate: Candidate, leaseId: string, message: NotificationMessage, attempt: number, limit: number, deps: NotifyDeps,
 ): Promise<Outcome> {
+  const id = candidate.id;
   const key = resolveContentKey(env.CONTENT_KEY);
   const decision = decideContentWrite(key, Boolean(message.encryption_required),
     contentEncryptionForced(env.CONTENT_ENCRYPTION_REQUIRED));
@@ -164,20 +233,44 @@ async function attemptDelivery(
   });
   try {
     await deliverOutboxChannel(channel, payload, id, deps);
+    // B05: a success clears the channel guard — cooldown, pause and the probe
+    // concurrency all reset, cross-task.
+    await clearChannelGuard(env.DB, candidate.channel_id);
     return { status: "sent", code: null };
   } catch (error) {
     if (!(error instanceof NotifyDeliveryError)) throw error;
-    return error.retryable
-      ? retry(error.code, attempt, limit, error.retryAfterMs)
-      : { status: "failed", code: error.code };
+    const now = Date.now();
+    if (error.code === "http_401" || error.code === "http_403") {
+      // Credential-class failure: pause the whole channel (every task on it)
+      // until the config is updated; the task stays pending for the probe.
+      const until = now + CHANNEL_GUARD_CREDENTIAL_PAUSE_MS;
+      await pauseChannel(env.DB, candidate.channel_id, until);
+      return { status: "pending", code: error.code, nextAttemptAt: until };
+    }
+    if (error.retryable) {
+      // 429 / transient: share a bounded cooldown across every destination on
+      // this channel — Retry-After (already capped) wins, else exponential
+      // backoff off the channel's failure streak, capped overall.
+      const backoff = Math.min(
+        30_000 * 2 ** Math.max(0, row.guard_failures ?? 0) * (1 + Math.random() * 0.5),
+        CHANNEL_GUARD_COOLDOWN_CAP_MS,
+      );
+      const delay = Math.min(
+        Math.max(Math.ceil(Math.max(backoff, error.retryAfterMs)), 1_000),
+        CHANNEL_GUARD_COOLDOWN_CAP_MS,
+      );
+      await setChannelCooldown(env.DB, candidate.channel_id, now + delay);
+      return retry(error.code, attempt, limit, Math.min(error.retryAfterMs || 0, NOTIFY_RETRY_AFTER_CAP_MS), delay);
+    }
+    return { status: "failed", code: error.code };
   }
 }
 
-function retry(code: string, attempt: number, limit: number, retryAfterMs = 0): Outcome {
+function retry(code: string, attempt: number, limit: number, retryAfterMs = 0, channelDelayMs = 0): Outcome {
   if (attempt >= limit) return { status: "failed", code };
-  const delay = 30_000 * 2 ** (attempt - 1) * (1 + Math.random() * 0.5);
+  const delay = Math.min(30_000 * 2 ** (attempt - 1) * (1 + Math.random() * 0.5), CHANNEL_GUARD_COOLDOWN_CAP_MS);
   const now = Date.now();
-  return { status: "pending", code, nextAttemptAt: Math.min(Number.MAX_SAFE_INTEGER, now + Math.ceil(Math.max(delay, retryAfterMs))) };
+  return { status: "pending", code, nextAttemptAt: Math.min(Number.MAX_SAFE_INTEGER, now + Math.ceil(Math.max(delay, retryAfterMs, channelDelayMs))) };
 }
 
 async function finish(db: D1Database, id: string, leaseId: string, outcome: Outcome): Promise<void> {

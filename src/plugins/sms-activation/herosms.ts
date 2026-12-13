@@ -105,12 +105,24 @@ export async function heroSmsGet(
     response = await fetch(url.toString(), {
       method: "GET",
       headers: { accept: "application/json", "user-agent": "SMSinBox/plugin-sms-activation" },
+      // B01: never follow a redirect. `manual` lets us refuse every 3xx
+      // explicitly and cancel the response body instead of leaking the
+      // request (and possibly the api_key query param) to another origin.
+      redirect: "manual",
       signal: controller.signal,
     });
   } catch {
+    // The fetch-error path must release the timeout timer too, not only the
+    // external abort listener.
+    clearTimeout(timer);
     throw new ProviderError("transient", "provider network error");
   } finally {
     if (signal) signal.removeEventListener("abort", onExternalAbort);
+  }
+  if (response.redirected || (response.status >= 300 && response.status < 400)) {
+    void response.body?.cancel().catch(() => undefined);
+    clearTimeout(timer);
+    throw new ProviderError("invalid", "provider redirect refused");
   }
   // The timer stays armed until the capped body read has finished: a slow
   // response body is part of the request budget, not just the headers.
@@ -159,6 +171,44 @@ export function classifyProviderError(res: ProviderResponse): ProviderError | nu
   if (res.status >= 400) return new ProviderError("permanent", `provider status ${res.status}`);
   if (title === "UNPROCESSABLE_ENTITY") return new ProviderError("invalid", "provider rejected the request");
   return null;
+}
+
+function isListPayload(json: unknown): boolean {
+  if (Array.isArray(json)) return true;
+  return Boolean(json && typeof json === "object" && Array.isArray((json as Record<string, unknown>).data));
+}
+
+/**
+ * B01: per-action success-contract check. classifyProviderError only recognizes
+ * documented error envelopes; this validates that a 2xx answer actually has the
+ * shape the action promises, so callers update orders / clear failure counters
+ * only after the contract holds (never on a redirected or garbage body).
+ * Returns null when the response satisfies the action's success contract.
+ */
+export function assertProviderContract(action: HeroSmsAction, res: ProviderResponse): ProviderError | null {
+  if (res.status < 200 || res.status >= 300) return new ProviderError("permanent", `provider status ${res.status}`);
+  const text = res.text.trim();
+  switch (action) {
+    case "getBalance":
+      return parseBalance(res.text) === null ? new ProviderError("invalid", "unrecognized balance body") : null;
+    case "getNumberV2":
+      return parseActivation(res.json) === null ? new ProviderError("invalid", "unrecognized activation body") : null;
+    case "getStatusV2":
+    case "getStatus":
+      return text.length === 0 ? new ProviderError("invalid", "empty status body") : null;
+    case "setStatus":
+      return /^ACCESS_/i.test(text) || (res.json !== null && typeof res.json === "object" && !Array.isArray(res.json) && !("title" in (res.json as Record<string, unknown>)))
+        ? null
+        : new ProviderError("invalid", "unrecognized setStatus body");
+    case "getActiveActivations":
+    case "getHistory":
+    case "getAllSms":
+      return isListPayload(res.json) ? null : new ProviderError("invalid", "unrecognized list body");
+    default:
+      // Catalog reads (services/countries/operators/prices): any non-empty
+      // JSON object or text body is acceptable; an empty 200 is not.
+      return res.json !== null || text.length > 0 ? null : new ProviderError("invalid", "empty catalog body");
+  }
 }
 
 /**
@@ -211,7 +261,7 @@ export interface ActivationBought {
   countryCode: number | null;
 }
 
-const NUMERIC_ID_RE = /^\d{1,20}$/;
+export const NUMERIC_ID_RE = /^\d{1,20}$/;
 
 /**
  * Normalize the getNumberV2 object. Field names are camelCase; unknown extras

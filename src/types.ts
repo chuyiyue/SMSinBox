@@ -174,6 +174,10 @@ export interface NotifyChannelRow {
   enabled: number;
   created_at: number;
   note?: string;
+  /** B05: channel-level guard state (migration 0032). */
+  next_allowed_at?: number | null;
+  paused_until?: number | null;
+  guard_failures?: number;
 }
 
 export interface ApiTokenRecord {

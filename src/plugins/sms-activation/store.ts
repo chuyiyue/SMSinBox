@@ -60,6 +60,8 @@ export interface OrderRow {
   manual_review: number;
   /** Set once the provider accepted SET_STATUS.SMS_SENT (never send it twice). */
   sms_sent_confirmed: number;
+  /** B04: the pinned quote, re-validated at confirm time. */
+  quote_id: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -144,6 +146,65 @@ export async function releaseBudget(db: D1Database, accountId: string, amountMin
     .prepare("UPDATE sa_accounts SET budget_spent_minor = MAX(budget_spent_minor - ?, 0), updated_at = ? WHERE id = ?")
     .bind(amountMinor, now, accountId)
     .run();
+}
+
+/**
+ * B04: atomically true up the spent budget by a signed delta (actual charge
+ * minus reservation). Clamped at zero; the paired cost_settled event keeps the
+ * reservation/actual/delta triple auditable.
+ */
+export async function adjustBudgetSpent(db: D1Database, accountId: string, deltaMinor: number, now: number): Promise<void> {
+  await db
+    .prepare("UPDATE sa_accounts SET budget_spent_minor = MAX(budget_spent_minor + ?, 0), updated_at = ? WHERE id = ?")
+    .bind(deltaMinor, now, accountId)
+    .run();
+}
+
+/** Provider activation ids already claimed by a local order on this account. */
+export async function claimedActivationIds(db: D1Database, accountId: string): Promise<Set<string>> {
+  const rows = await db
+    .prepare("SELECT provider_activation_id FROM sa_orders WHERE account_id = ? AND provider_activation_id IS NOT NULL")
+    .bind(accountId)
+    .all<{ provider_activation_id: string }>();
+  return new Set((rows.results ?? []).map((row) => row.provider_activation_id));
+}
+
+/**
+ * B03: atomically claim a provider activation for an `unknown` order. The
+ * NOT EXISTS guard plus the (account_id, provider_activation_id) unique index
+ * make a concurrent double-claim impossible: a loser gets zero changes (or a
+ * unique-violation error the caller maps to manual review). Returns false when
+ * the claim did not land.
+ */
+export async function claimProviderActivation(
+  db: D1Database,
+  orderId: string,
+  accountId: string,
+  activationId: string,
+  patch: { phoneSealed: string | null; costMinor: number | null; currency: string | null; now: number },
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE sa_orders SET state = 'purchased', provider_activation_id = ?, phone_number = COALESCE(?, phone_number),
+         cost_minor = COALESCE(?, cost_minor), currency = COALESCE(?, currency), updated_at = ?
+       WHERE id = ? AND state = 'unknown'
+         AND NOT EXISTS (
+           SELECT 1 FROM sa_orders WHERE account_id = ? AND provider_activation_id = ? AND id <> ?
+         )`,
+    )
+    .bind(
+      activationId,
+      patch.phoneSealed,
+      patch.costMinor,
+      patch.currency,
+      patch.now,
+      orderId,
+      accountId,
+      activationId,
+      orderId,
+    )
+    .run();
+  return Boolean(result.meta.changes);
 }
 
 export async function findOrderByRequestKey(db: D1Database, requestKey: string): Promise<OrderRow | null> {
@@ -252,6 +313,8 @@ export interface InsertOrderInput {
   confirmToken: string;
   /** Estimated price in integer minor units. */
   costMinor: number;
+  /** Optional pinned quote, stored so confirm can re-validate it (B04). */
+  quoteId: string | null;
   now: number;
 }
 
@@ -263,8 +326,8 @@ export async function insertPendingOrder(db: D1Database, input: InsertOrderInput
         `INSERT INTO sa_orders
          (id, account_id, provider, service, country, operator, phone_number, provider_activation_id, status,
           state, cost_minor, currency, request_key, confirm_token, confirmed_at, sms_code, sms_text, last_synced_at,
-          settle_after, next_poll_at, created_at, updated_at)
-         VALUES (?, ?, 'herosms', ?, ?, ?, NULL, NULL, 'pending', 'pending', ?, NULL, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
+          settle_after, next_poll_at, quote_id, created_at, updated_at)
+         VALUES (?, ?, 'herosms', ?, ?, ?, NULL, NULL, 'pending', 'pending', ?, NULL, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?)`,
       )
       .bind(
         input.id,
@@ -275,6 +338,7 @@ export async function insertPendingOrder(db: D1Database, input: InsertOrderInput
         input.costMinor,
         input.requestKey,
         input.confirmToken,
+        input.quoteId,
         input.now,
         input.now,
       )
