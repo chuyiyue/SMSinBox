@@ -1,6 +1,7 @@
 // Shared helpers for the plugin parameter panels (settings page plugin
 // section). Panel modules import these; nothing here renders on its own.
 import { api, toast, t } from "./common.js";
+import { mountSelect, positionAnchoredPanel } from "./ui.js";
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -16,12 +17,72 @@ function button(labelKey, className = "secondary", title) {
   return node;
 }
 
-function field(labelText, input, hint) {
+function field(labelText, input) {
+  const caption = el("span", "filter-label", labelText);
+  if (input.classList.contains("select-field")) {
+    const id = newUuid();
+    caption.id = `plugin-field-${id}`;
+    const value = input.querySelector(".select-label");
+    value.id = `plugin-value-${id}`;
+    input.querySelector("button").setAttribute("aria-labelledby", `${caption.id} ${value.id}`);
+    const group = el("div", "filter-field");
+    group.append(caption, input);
+    return group;
+  }
   const label = el("label", "filter-field");
-  label.append(el("span", "filter-label", labelText));
-  label.append(input);
-  if (hint) label.append(el("span", "subtle plugin-field-hint", hint));
+  label.append(caption, input);
   return label;
+}
+
+function actionRow(...buttons) {
+  const row = el("div", "plugin-actions");
+  row.append(...buttons);
+  return row;
+}
+
+function infoBubble(anchor, message) {
+  const root = el("span", "plugin-info");
+  anchor.type = "button";
+  const bubble = el("span", "menu plugin-info-bubble", message);
+  bubble.popover = "auto";
+  anchor.popoverTargetElement = bubble;
+  bubble.addEventListener("beforetoggle", (event) => {
+    if (event.newState === "open") positionAnchoredPanel(anchor, bubble);
+  });
+  root.append(anchor, bubble);
+  return root;
+}
+
+function recordStatus(label, status) {
+  const dot = el("span", "ui-status-dot");
+  dot.dataset.status = status;
+  const anchor = el("button", "ghost plugin-status");
+  anchor.setAttribute("aria-label", label);
+  anchor.append(dot);
+  return infoBubble(anchor, label);
+}
+
+async function withBusy(control, run) {
+  if (control.disabled) return;
+  control.disabled = true;
+  control.setAttribute("aria-busy", "true");
+  try {
+    await run();
+  } finally {
+    control.removeAttribute("aria-busy");
+    control.disabled = false;
+  }
+}
+
+function onAction(control, run) {
+  control.addEventListener("click", () => void withBusy(control, run));
+}
+
+function onSubmit(form, control, run) {
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void withBusy(control, run);
+  });
 }
 
 function textField(value = "", options = {}) {
@@ -35,14 +96,13 @@ function textField(value = "", options = {}) {
 }
 
 function selectField(options, selected) {
-  const select = el("select");
-  for (const option of options) {
-    const node = el("option", null, option.label);
-    node.value = option.value;
-    if (option.value === selected) node.selected = true;
-    select.append(node);
-  }
-  return select;
+  const choices = options.map((option) => ({ ...option, value: String(option.value) }));
+  const value = String(selected);
+  return mountSelect({
+    options: choices,
+    value: choices.some((option) => option.value === value) ? value : choices[0]?.value ?? "",
+    checkAtEnd: true,
+  });
 }
 
 async function copyValue(value) {
@@ -157,4 +217,4 @@ function collectConfigValues(form) {
   return values;
 }
 
-export { el, button, field, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows, moneyReference, newUuid, configField, collectConfigValues };
+export { el, button, field, actionRow, infoBubble, recordStatus, withBusy, onAction, onSubmit, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows, moneyReference, newUuid, configField, collectConfigValues };

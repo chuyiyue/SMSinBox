@@ -331,6 +331,8 @@ dialog.modal::backdrop { background: var(--overlay); }
 .menu-item.is-disabled { opacity: 0.5; cursor: not-allowed; }
 .menu-item.is-selected { font-weight: 600; }
 .menu-check { width: 16px; flex: none; display: inline-flex; align-items: center; margin-right: 8px; }
+.menu-check-end { order: 1; margin: 0 0 0 auto; }
+.menu.plugin-select-menu { z-index: calc(var(--z-modal) + 1); overflow: auto; }
 .menu-check svg { width: 14px; height: 14px; }
 .menu-icon { width: 18px; flex: none; display: inline-flex; align-items: center; margin-right: 8px; color: var(--text-2); }
 .menu-icon .icon { width: 16px; height: 16px; }
