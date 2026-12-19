@@ -1,10 +1,9 @@
 // Shared renderer for a single built-in plugin page. The per-plugin HTML file
-// carries its id in the topbar; this script loads the config schema, renders
-// generic config fields, and — for the two known plugins — the specific panels.
-import { api, initShell, loadNav, showNotice, toast } from "./common.js";
+// carries its id on the body; this script loads its status and config schema.
+import { api, initShell, isUnauthorized, loadNav, showNotice, toast } from "./common.js";
 import { applyI18n, t } from "./i18n.js";
 import { registerView } from "./shell.js";
-import { collectConfigValues, configField, el } from "./plugin-panels-shared.js";
+import { actionRow, collectConfigValues, configField, el, withBusy } from "./plugin-panels-shared.js";
 
 const PLUGIN_ID = document.body.dataset.pluginId || "";
 
@@ -34,7 +33,6 @@ function renderConfig(root, schema, values) {
   if (!form) return;
   form.replaceChildren();
   if (!schema || Object.keys(schema).length === 0) {
-    form.append(el("p", "empty", t("plugin.noConfig")));
     return;
   }
   for (const [key, field] of Object.entries(schema)) {
@@ -44,7 +42,8 @@ function renderConfig(root, schema, values) {
   const save = el("button", "primary", t("common.save"));
   save.type = "button";
   save.dataset.pluginSave = "";
-  form.append(save);
+  form.append(actionRow(save));
+  form.closest("details").hidden = false;
 }
 
 async function saveConfig(root, version) {
@@ -109,24 +108,44 @@ async function start() {
     renderConfig(root, data.schema, data.values || {});
   }
 
-  root.addEventListener("click", async (event) => {
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target) return;
-    if (target.closest("[data-plugin-save]")) {
-      await saveConfig(root, version);
-      const refreshed = await api(`/api/plugins/${encodeURIComponent(PLUGIN_ID)}/config`);
-      if (refreshed.response.ok) version = refreshed.data.config_version;
-    }
+  root.addEventListener("click", (event) => {
+    const save = event.target instanceof Element && event.target.closest("[data-plugin-save]");
+    if (!save) return;
+    void withBusy(save, async () => {
+      try {
+        await saveConfig(root, version);
+        const refreshed = await api(`/api/plugins/${encodeURIComponent(PLUGIN_ID)}/config`);
+        if (refreshed.response.ok) version = refreshed.data.config_version;
+      } catch (error) {
+        if (!isUnauthorized(error)) toast(t("plugin.saveFailed"), { tone: "danger" });
+      }
+    });
   });
-  root.addEventListener("change", async (event) => {
-    const target = event.target;
-    if (!(target instanceof HTMLInputElement)) return;
-    if (target.matches("[data-plugin-enable]")) {
-      if (await toggle("enable", target.checked)) paintStatus(root, (await loadState()) ?? entry);
-      else target.checked = !target.checked;
-    } else if (target.matches("[data-plugin-visible]")) {
-      if (!(await toggle("visible", target.checked))) target.checked = !target.checked;
-    }
+  root.addEventListener("change", (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement)) return;
+    if (!input.matches("[data-plugin-enable], [data-plugin-visible]")) return;
+    const kind = input.matches("[data-plugin-enable]") ? "enable" : "visible";
+    void withBusy(input, async () => {
+      try {
+        if (!(await toggle(kind, input.checked))) {
+          input.checked = !input.checked;
+          return;
+        }
+      } catch (error) {
+        input.checked = !input.checked;
+        if (!isUnauthorized(error)) toast(t("plugin.toggleFailed"), { tone: "danger" });
+        return;
+      }
+      toast(t("plugin.saved"));
+      if (kind === "enable") {
+        try {
+          paintStatus(root, (await loadState()) ?? entry);
+        } catch (error) {
+          if (!isUnauthorized(error)) showError(root, t("plugin.loadFailed"));
+        }
+      }
+    });
   });
 }
 

@@ -519,7 +519,7 @@ export function openDrawer({ title = "", bodyHTML = "", onClose = null } = {}) {
   document.body.classList.add("drawer-open");
 
   const onKey = (event) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || document.querySelector(".modal-root, .plugin-info-bubble:popover-open")) return;
     event.preventDefault();
     event.stopPropagation();
     closeDrawer();

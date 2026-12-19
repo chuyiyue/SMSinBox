@@ -43,7 +43,7 @@ describe("plugin grid is two-up on wide screens", () => {
     const foot = rule(".plugin-card-foot");
     expect(foot).toContain("margin-top: auto");
     // The minimum 12px breathing room survives the auto margin.
-    expect(foot).toContain("padding-top: 12px");
+    expect(foot).toContain("padding-top: var(--space-3)");
   });
 
   it("lets the empty state span the whole grid", () => {

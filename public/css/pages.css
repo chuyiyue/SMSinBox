@@ -1412,48 +1412,77 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
 /* margin-top: auto pins the action row to the card's bottom edge, so the
    two cards of a row line up even when only one has a summary line; the
    padding keeps the 12px breathing room when the card is content-height. */
-.plugin-card-foot { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 12px; }
+.plugin-card-foot { margin-top: auto; padding-top: var(--space-3); }
 
 /* The plugin drawer reuses the shared ui-drawer; only the panel is wider so
    the parameter panels keep their tab layout. */
 .plugin-drawer .ui-drawer-panel { width: min(680px, 100%); }
 
 .plugin-panel {
-  margin-top: 10px;
-  border-top: 1px dashed var(--border);
-  padding-top: 10px;
   min-width: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.plugin-tabs { display: flex; flex-wrap: nowrap; gap: var(--space-1); margin: 0 0 var(--space-3); }
+.plugin-tabs > button { flex: 1; padding-inline: var(--space-2); white-space: nowrap; }
+.plugin-fold { margin-top: var(--space-3); }
+
+.plugin-info { display: inline-flex; flex: none; }
+button.plugin-status {
+  min-height: var(--space-6);
+  width: var(--space-6);
+  padding: 0;
+}
+.plugin-status .icon { width: 16px; height: 16px; }
+.plugin-info-bubble {
+  inset: auto;
+  margin: 0;
+  min-width: 0;
+  max-width: min(320px, calc(100vw - var(--space-4)));
+  padding: var(--space-2) var(--space-3);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
 }
 
-.plugin-tabs { margin: 6px 0 12px; }
+.plugin-group-title, .plugin-record h3, .plugin-record-head h3 {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+.gv-advanced-section {
+  display: grid;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+}
+.gv-advanced-section + .gv-advanced-section { border-top: 1px solid var(--border); }
+.gv-advanced-section h4 { margin: 0; font-size: var(--fs-base); }
 
-/* Advanced folds inside a plugin panel (settings simplification, 0.2.23):
-   rare surfaces reuse the notify page's default-collapsed fold pattern, so
-   the card stays one flat surface with no nested boxes and no permanent
-   banners. */
-.plugin-fold { margin: 10px 0 0; }
-
-/* Circle-alert hint icon: the only place a long explanation survives —
-   folded behind the icon, never a permanent hint line. */
-.plugin-hint-tip { display: inline-block; }
-.plugin-hint-tip summary {
-  display: inline-flex;
+.plugin-choice,
+.plugin-panel label:has(> input[type="checkbox"]),
+.plugin-settings label:has(> input[type="checkbox"]) {
+  display: flex;
   align-items: center;
-  cursor: pointer;
-  list-style: none;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: 0;
 }
-.plugin-hint-tip summary::-webkit-details-marker { display: none; }
-.plugin-hint-tip summary .icon { width: 14px; height: 14px; color: var(--text-3); }
-.plugin-hint-tip p { margin: 6px 0 0; }
+.plugin-choice input, .plugin-settings input[type="checkbox"], .plugin-panel input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+.plugin-choices { display: grid; gap: var(--space-2); }
+.plugin-setting-row { position: relative; display: flex; align-items: center; gap: var(--space-2); }
+.plugin-setting-row > label { flex: 1; }
+.plugin-setting-row > .plugin-info { position: absolute; inset-inline-end: var(--space-8); }
 
-.plugin-record { padding: 12px 0; }
+.plugin-record { padding-block: var(--space-3); }
 .plugin-record + .plugin-record { border-top: 1px solid var(--border); }
 .plugin-record-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
-  margin-bottom: 6px;
+  margin-bottom: var(--space-1);
 }
 .plugin-record-head strong { min-width: 0; overflow-wrap: anywhere; }
 
@@ -1480,7 +1509,7 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
 }
 .gv-confirm-code-line { display: flex; align-items: baseline; gap: 6px; margin: 4px 0; }
 .gv-confirm-code { font-size: var(--fs-lg); font-weight: 600; letter-spacing: 0.12em; }
-.gv-confirm-link-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+
 .gv-confirm-raw { color: var(--text-2); font-size: var(--fs-xs); margin-top: 6px; }
 .gv-confirm-mail-fold { margin-top: 8px; }
 .gv-confirm-mail {
@@ -1493,21 +1522,63 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
 }
 .gv-confirm-mail-link { display: block; word-break: break-all; font-size: var(--fs-xs); }
 
-.plugin-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-/* Address action rows (GV 收件邮箱): all actions stay on one line — the
-   drawer is wide enough, wrapping only made the row look broken. */
-.plugin-actions-nowrap { flex-wrap: nowrap; }
-.plugin-toolbar { margin: 6px 0 12px; }
-.plugin-form {
+.plugin-actions,
+.plugin-inline,
+.plugin-card-foot {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: flex-end;
-  margin: 8px 0;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: var(--space-2);
 }
-.plugin-form .filter-field { margin: 0; }
-.plugin-inline-form { padding-top: 6px; border-top: 1px dashed var(--border); }
-.plugin-field-hint { display: block; font-size: var(--fs-xs); }
+.plugin-actions { justify-content: flex-end; margin-top: var(--space-2); }
+.plugin-actions > :is(button, .button),
+.plugin-card-foot > button { white-space: nowrap; }
+.plugin-inline { align-items: end; }
+.plugin-inline > :first-child { min-width: 0; flex: 1; }
+.plugin-inline > button { white-space: nowrap; }
+.plugin-toolbar { margin-bottom: var(--space-3); }
+.plugin-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-block: var(--space-2);
+}
+.plugin-form > .plugin-actions { grid-column: 1 / -1; margin: 0; }
+.plugin-form .filter-field, .plugin-config .filter-field { display: grid; gap: var(--space-1); margin: 0; min-width: 0; }
+.plugin-form .filter-field > :is(input, select), .plugin-config input:not([type="checkbox"]) { width: 100%; }
+.plugin-inline-form { display: flex; align-items: end; }
+.plugin-inline-form .filter-field { flex: 1; }
+.plugin-inline-form > button { white-space: nowrap; }
+.plugin-record:has(+ .plugin-group-title) { margin-bottom: var(--space-3); }
+
+.plugin-settings [aria-busy="true"],
+.plugin-panel [aria-busy="true"],
+.plugin-dialog [aria-busy="true"] { cursor: progress; }
+.plugin-settings button[aria-busy="true"],
+.plugin-panel button[aria-busy="true"],
+.plugin-dialog button[aria-busy="true"] { position: relative; }
+:is(.plugin-settings, .plugin-panel, .plugin-dialog) button[aria-busy="true"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: var(--space-2);
+  bottom: 3px;
+  height: 2px;
+  border-radius: var(--r-pill);
+  background: currentColor;
+  animation: plugin-busy 850ms var(--ease) infinite alternate;
+}
+@keyframes plugin-busy {
+  from { transform: scaleX(.3); }
+  to { transform: scaleX(.9); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.plugin-settings, .plugin-panel, .plugin-dialog) button[aria-busy="true"]::after { animation: none; }
+}
+@media (max-width: 639px) {
+  .plugin-actions > :is(button, .button),
+  .plugin-card-foot > button { flex: 1; }
+  .plugin-form { grid-template-columns: minmax(0, 1fr); }
+}
 
 .plugin-kv { display: grid; grid-template-columns: minmax(110px, max-content) 1fr; gap: 2px 12px; margin: 6px 0; }
 .plugin-kv dt { color: var(--text-2); font-size: var(--fs-xs); }

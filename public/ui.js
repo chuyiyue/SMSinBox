@@ -106,21 +106,22 @@ export function closeMenu() {
 
 // Place a floating panel just under the anchor, clamped to the viewport;
 // a rAF pass re-clamps once the panel's real size is known.
-export function positionAnchoredPanel(anchor, panel) {
+export function positionAnchoredPanel(anchor, panel, { downOnly = false } = {}) {
   const rect = anchor.getBoundingClientRect();
   panel.style.top = `${Math.min(rect.bottom + 6, window.innerHeight - 8)}px`;
   panel.style.left = `${Math.max(8, rect.left)}px`;
+  if (downOnly) panel.style.maxHeight = `${Math.max(0, window.innerHeight - rect.bottom - 14)}px`;
   window.requestAnimationFrame(() => {
     const box = panel.getBoundingClientRect();
     if (box.right > window.innerWidth - 8) panel.style.left = `${Math.max(8, window.innerWidth - box.width - 8)}px`;
-    if (box.bottom > window.innerHeight - 8) panel.style.top = `${Math.max(8, rect.top - box.height - 6)}px`;
+    if (!downOnly && box.bottom > window.innerHeight - 8) panel.style.top = `${Math.max(8, rect.top - box.height - 6)}px`;
   });
 }
 
-export function openMenu(anchor, items) {
+export function openMenu(anchor, items, { checkAtEnd = false } = {}) {
   closeMenu();
   const menu = document.createElement("div");
-  menu.className = "menu";
+  menu.className = checkAtEnd ? "menu plugin-select-menu" : "menu";
   menu.setAttribute("role", "menu");
   const buttons = [];
   // Menus that act as a select (one current value) mark it with a check;
@@ -133,8 +134,9 @@ export function openMenu(anchor, items) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = `menu-item${item.danger ? " is-danger" : ""}${item.selected ? " is-selected" : ""}`;
-    button.setAttribute("role", "menuitem");
-    if (item.selected) button.setAttribute("aria-checked", "true");
+    button.setAttribute("role", checkAtEnd && hasSelected ? "menuitemradio" : "menuitem");
+    if (checkAtEnd && hasSelected) button.setAttribute("aria-checked", String(Boolean(item.selected)));
+    else if (item.selected) button.setAttribute("aria-checked", "true");
     if (hasIcons) {
       const slot = document.createElement("span");
       slot.className = "menu-icon";
@@ -145,7 +147,7 @@ export function openMenu(anchor, items) {
       button.append(slot);
     } else if (hasSelected) {
       const slot = document.createElement("span");
-      slot.className = "menu-check";
+      slot.className = checkAtEnd ? "menu-check menu-check-end" : "menu-check";
       slot.setAttribute("aria-hidden", "true");
       if (item.selected) {
         slot.innerHTML =
@@ -164,12 +166,13 @@ export function openMenu(anchor, items) {
       if (item.disabled) return;
       closeMenu();
       item.onSelect?.();
+      if (checkAtEnd) anchor.focus({ preventScroll: true });
     });
     menu.append(button);
     buttons.push(button);
   }
   document.body.append(menu);
-  positionAnchoredPanel(anchor, menu);
+  positionAnchoredPanel(anchor, menu, { downOnly: checkAtEnd });
   const onKey = (event) => {
     if (!menu.isConnected) return;
     if (event.key === "Escape") {
@@ -189,10 +192,11 @@ export function openMenu(anchor, items) {
   const onPointer = (event) => {
     if (!menu.contains(event.target) && event.target !== anchor) closeMenu();
   };
-  document.addEventListener("keydown", onKey, true);
+  const keyTarget = checkAtEnd ? window : document;
+  keyTarget.addEventListener("keydown", onKey, true);
   document.addEventListener("pointerdown", onPointer);
   menu.cleanup = () => {
-    document.removeEventListener("keydown", onKey, true);
+    keyTarget.removeEventListener("keydown", onKey, true);
     document.removeEventListener("pointerdown", onPointer);
   };
   menuNode = menu;
@@ -203,7 +207,7 @@ export function openMenu(anchor, items) {
 // toggle + openMenu), so no picker ever renders with browser-default UI.
 // The value travels in a hidden input, so FormData and form submits keep
 // working exactly as they did with a native <select>.
-export function mountSelect({ name = "", value = "", options = [], onChange = null, ariaLabel = "" } = {}) {
+export function mountSelect({ name = "", value = "", options = [], onChange = null, ariaLabel = "", checkAtEnd = false } = {}) {
   const root = document.createElement("div");
   root.className = "select-field";
   const input = document.createElement("input");
@@ -250,6 +254,9 @@ export function mountSelect({ name = "", value = "", options = [], onChange = nu
     onChange?.(current);
   };
   toggle.addEventListener("click", () => {
+    if (checkAtEnd && toggle.getBoundingClientRect().bottom > window.innerHeight - 160) {
+      toggle.scrollIntoView({ block: "center" });
+    }
     openMenu(
       toggle,
       currentOptions.map((option) => ({
@@ -258,6 +265,7 @@ export function mountSelect({ name = "", value = "", options = [], onChange = nu
         selected: option.value === current,
         onSelect: () => choose(option.value),
       })),
+      { checkAtEnd },
     );
   });
   paint();
@@ -365,7 +373,7 @@ export function openModal(options) {
     if (options.dismissible !== false) overlay.addEventListener("click", () => finish(false));
     const onKey = (event) => {
       if (event.key === "Escape") {
-        if (options.dismissible === false) return;
+        if (options.dismissible === false || card.querySelector(".plugin-info-bubble:popover-open")) return;
         event.preventDefault();
         event.stopPropagation();
         finish(false);

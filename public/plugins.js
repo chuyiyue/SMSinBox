@@ -15,7 +15,7 @@ import { api, initShell, isUnauthorized, loadNav, openDrawer, showNotice, toast 
 import { applyI18n, t } from "./i18n.js";
 import { registerView } from "./shell.js";
 import { attachPluginPanel } from "./plugin-config-panels.js";
-import { call, collectConfigValues, configField, el } from "./plugin-panels-shared.js";
+import { actionRow, call, collectConfigValues, configField, el, withBusy } from "./plugin-panels-shared.js";
 
 let pluginList;
 let pluginError;
@@ -192,7 +192,7 @@ function openPluginDrawer(plugin) {
   // Cards are refreshed in place, so the captured object may be stale; always
   // open the drawer from the latest known state.
   plugin = plugins.find((item) => item.id === plugin.id) ?? plugin;
-  const body = el("div", "stack");
+  const body = el("div", "stack plugin-settings");
   const root = openDrawer({
     title: t(plugin.name_key),
     bodyHTML: body,
@@ -214,7 +214,8 @@ function openPluginDrawer(plugin) {
     if (!(form instanceof HTMLFormElement) || !form.matches("[data-plugin-config]")) return;
     event.preventDefault();
     const id = form.getAttribute("data-plugin-config-id") || "";
-    void saveConfig(id, form);
+    const save = form.querySelector("button[type=submit]");
+    if (save) void withBusy(save, () => saveConfig(id, form));
   });
 
   if (!plugin.compiled) {
@@ -223,7 +224,7 @@ function openPluginDrawer(plugin) {
     return root;
   }
 
-  const actions = el("div", "plugin-actions");
+  const actions = el("div", "plugin-setting-row");
   const enableLabel = el("label", "filter-field");
   const enableText = el("span", "filter-label");
   enableText.setAttribute("data-i18n", "plugin.enabledLabel");
@@ -249,8 +250,9 @@ function openPluginDrawer(plugin) {
 // ─── Generic schema config form ──────────────────────────────────────────────
 
 function renderConfigSection(plugin) {
-  const section = el("section", "plugin-config stack");
-  const heading = el("h3");
+  const section = el("details", "fold plugin-config");
+  section.hidden = true;
+  const heading = el("summary");
   heading.setAttribute("data-i18n", "plugin.configTitle");
   heading.textContent = t("plugin.configTitle");
   const form = el("form", "stack");
@@ -265,9 +267,13 @@ async function loadConfigForm(plugin, form) {
   let data;
   try {
     const { response, data: body } = await api(`/api/plugins/${encodeURIComponent(plugin.id)}/config`);
-    if (!response.ok) return;
+    if (!response.ok) {
+      toast(body.error || t("plugin.loadFailed"), { tone: "danger" });
+      return;
+    }
     data = body;
-  } catch {
+  } catch (error) {
+    if (!isUnauthorized(error)) toast(t("plugin.loadFailed"), { tone: "danger" });
     return;
   }
   configVersions.set(plugin.id, data.config_version);
@@ -277,7 +283,6 @@ async function loadConfigForm(plugin, form) {
 function renderConfig(form, schema, values) {
   form.replaceChildren();
   if (!schema || Object.keys(schema).length === 0) {
-    form.append(el("p", "empty", t("plugin.noConfig")));
     return;
   }
   for (const [key, field] of Object.entries(schema)) {
@@ -288,7 +293,8 @@ function renderConfig(form, schema, values) {
   save.type = "submit";
   save.setAttribute("data-i18n", "common.save");
   save.textContent = t("common.save");
-  form.append(save);
+  form.append(actionRow(save));
+  form.closest("details").hidden = false;
 }
 
 async function saveConfig(pluginId, form) {
@@ -316,6 +322,7 @@ async function saveConfig(pluginId, form) {
 async function togglePluginEnable(id, input) {
   if (!id) return;
   input.disabled = true;
+  input.setAttribute("aria-busy", "true");
   try {
     const { response, data } = await api(`/api/plugins/${encodeURIComponent(id)}/enable`, {
       method: "POST",
@@ -328,12 +335,14 @@ async function togglePluginEnable(id, input) {
     }
     // Refresh just this card from the server so the phase badge follows the
     // new status without repainting the whole grid.
+    toast(t("plugin.saved"));
     await refreshPluginCard(id);
   } catch (error) {
     if (isUnauthorized(error)) return;
     input.checked = !input.checked;
     toast(t("plugin.toggleFailed"), { tone: "danger" });
   } finally {
+    input.removeAttribute("aria-busy");
     input.disabled = false;
   }
 }

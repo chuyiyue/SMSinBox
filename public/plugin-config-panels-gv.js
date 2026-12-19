@@ -14,7 +14,7 @@
 import { toast, t, formatDateTime } from "./common.js";
 import { openModal } from "./ui.js";
 import { isGmailVerifyForwardUrl } from "./link-host.js";
-import { el, button, field, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows } from "./plugin-panels-shared.js";
+import { el, button, field, actionRow, infoBubble, recordStatus, onAction, onSubmit, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows } from "./plugin-panels-shared.js";
 
 const GV = "google-voice";
 
@@ -36,8 +36,7 @@ function fold(titleKey, extraClass) {
 
 /** Circle-alert hint icon: the few necessary long explanations live behind it. */
 function hintTip(textKey) {
-  const tip = el("details", "plugin-hint-tip");
-  const icon = el("summary");
+  const icon = el("button", "ghost plugin-status");
   icon.setAttribute("aria-label", t("gv.settings.hint"));
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "icon");
@@ -47,8 +46,7 @@ function hintTip(textKey) {
   use.setAttribute("href", "/icons.svg#icon-circle-alert");
   svg.append(use);
   icon.append(svg);
-  tip.append(icon, el("p", "subtle", t(textKey)));
-  return tip;
+  return infoBubble(icon, t(textKey));
 }
 
 /** A section heading, with an optional hint icon instead of a hint line. */
@@ -63,8 +61,7 @@ function heading(labelKey, hintKey) {
  *  a nested card. */
 function advSection(titleKey) {
   const sec = el("div", "gv-advanced-section");
-  const head = el("div", "plugin-record-head");
-  head.append(el("strong", null, t(titleKey)));
+  const head = el("h4", "plugin-record-head", t(titleKey));
   sec.append(head);
   return sec;
 }
@@ -109,6 +106,7 @@ function diagLabel(map, code) {
 function renderGoogleVoicePanel(host, plugin) {
   pluginEnabled = Boolean(plugin.status && plugin.status.enabled);
   const tabs = el("div", "tabs plugin-tabs");
+  tabs.setAttribute("role", "tablist");
   const views = [
     { key: "addresses", label: t("gv.tab.addresses"), render: renderGvAddresses },
     { key: "settings", label: t("gv.tab.settings"), render: renderGvSettings },
@@ -119,16 +117,17 @@ function renderGoogleVoicePanel(host, plugin) {
     const tab = el("button", "tab", view.label);
     tab.type = "button";
     tab.setAttribute("role", "tab");
-    if (view.key === active) tab.classList.add("is-active");
+    tab.setAttribute("aria-selected", String(view.key === active));
     tab.addEventListener("click", () => {
       active = view.key;
       for (const [key, panel] of panels) panel.hidden = key !== view.key;
-      for (const node of tabs.children) node.classList.toggle("is-active", node === tab);
+      for (const node of tabs.children) node.setAttribute("aria-selected", String(node === tab));
       void view.render(panels.get(view.key));
     });
     tabs.append(tab);
     const panel = el("div", "tab-panel plugin-tab-panel");
     panel.hidden = view.key !== active;
+    panel.setAttribute("role", "tabpanel");
     panels.set(view.key, panel);
     host.append(panel);
   }
@@ -167,8 +166,8 @@ async function renderGvAddresses(panel) {
   // fold below (domains, connect guide).
   panel.append(gvConfirmationsBlock());
   const toolbar = el("div", "plugin-toolbar");
-  const add = button("gv.address.add", "primary");
-  add.addEventListener("click", () => void openGvAddressDialog(panel, domains.domains));
+  const add = button("plugin.add", "primary");
+  onAction(add, () => openGvAddressDialog(panel, domains.domains));
   toolbar.append(add);
   panel.append(toolbar);
 
@@ -178,52 +177,45 @@ async function renderGvAddresses(panel) {
   for (const address of addresses.addresses) panel.append(gvAddressRecord(address, panel));
 
   panel.append(gvDomainsBlock(domains.domains, panel));
-  panel.append(gvGuideCard(domains.domains));
+  panel.append(gvGuideCard());
 }
 
 // ─── Address records ────────────────────────────────────────────────────────
 
-function addressStatusBadge(address, enabledGlobally) {
-  if (!enabledGlobally) return badge(t("gv.address.pluginDisabled"), "is-muted");
-  return addressStatusBadgeLocal(address);
-}
-
-function addressStatusBadgeLocal(address) {
-  if (!address.enabled) return badge(t("gv.address.statusDisabled"), "is-muted");
-  if (address.last_received_at) return badge(t("gv.address.statusEnabled"), "is-ok");
-  return badge(t("gv.address.statusNoMail"), "is-note");
+function addressStatus(address) {
+  if (!pluginEnabled) return recordStatus(t("gv.address.pluginDisabled"), "idle");
+  if (!address.enabled) return recordStatus(t("gv.address.statusDisabled"), "idle");
+  if (address.last_received_at) return recordStatus(t("gv.address.statusEnabled"), "ok");
+  return recordStatus(t("gv.address.statusNoMail"), "warn");
 }
 
 function gvAddressRecord(address, panel) {
   const record = el("div", "plugin-record");
   const head = el("div", "plugin-record-head");
-  head.append(el("strong", null, address.name || address.address));
-  head.append(addressStatusBadge(address, pluginEnabled));
+  head.append(addressStatus(address), el("strong", null, address.name || address.address));
   record.append(head);
 
-  const line = el("div", "plugin-address-line");
+  const line = el("div", "plugin-inline");
   line.append(el("span", "plugin-mono", address.address));
-  const copy = button("common.copy", "ghost plugin-mini");
-  copy.addEventListener("click", () => void copyValue(address.address));
+  const copy = button("common.copy", "secondary");
+  onAction(copy, () => copyValue(address.address));
   line.append(copy);
   record.append(line);
 
   const rows = [[t("gv.address.lastReceived"), address.last_received_at ? formatDateTime(address.last_received_at) : t("gv.address.noMail")]];
   record.append(detailRows(rows));
 
-  // One row, no wrap: the drawer is wide enough for all three actions, and
-  // .plugin-actions wraps by default (shared with other panels).
-  const actions = el("div", "plugin-actions plugin-actions-nowrap");
+  const actions = actionRow();
   const edit = button("gv.address.edit", "secondary");
-  edit.addEventListener("click", () => void openGvEditDialog(address, panel));
+  onAction(edit, () => openGvEditDialog(address, panel));
   actions.append(edit);
   const view = button("gv.address.viewSms", "secondary");
   view.addEventListener("click", () => {
     window.location.href = `/?device=${encodeURIComponent(address.device_id)}`;
   });
   actions.append(view);
-  const remove = button("gv.address.delete", "secondary");
-  remove.addEventListener("click", async () => {
+  const remove = button("gv.address.delete", "danger");
+  onAction(remove, async () => {
     const confirmed = await openModal({
       title: t("gv.address.delete"),
       text: t("gv.address.deleteConfirm"),
@@ -239,8 +231,7 @@ function gvAddressRecord(address, panel) {
       toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     }
   });
-  actions.append(remove);
-  record.append(actions);
+  record.append(actions, actionRow(remove));
   return record;
 }
 
@@ -251,8 +242,11 @@ function gvDomainsBlock(domains, panel) {
   const body = el("div", "stack");
 
   const form = el("form", "plugin-form");
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  const domainInput = textField("", { placeholder: "sms.example.com", maxlength: 253 });
+  const submit = button("gv.domains.add", "secondary");
+  submit.type = "submit";
+  form.append(field(t("gv.address.domain"), domainInput), submit);
+  onSubmit(form, submit, async () => {
     const result = await post(`/api/plugins/${GV}/domains`, { domain: domainInput.value });
     if (result.ok) {
       toast(t("gv.domains.added"));
@@ -261,32 +255,32 @@ function gvDomainsBlock(domains, panel) {
       toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     }
   });
-  const domainInput = textField("", { placeholder: "sms.example.com", maxlength: 253 });
-  const submit = button("gv.domains.add", "secondary");
-  submit.type = "submit";
-  form.append(field(t("gv.address.domain"), domainInput), submit);
   body.append(form);
 
   if (domains.length === 0) {
     body.append(el("p", "empty", t("gv.domains.empty")));
   }
   for (const domain of domains) {
-    const row = el("div", "plugin-address-line");
-    row.append(el("span", "plugin-mono", domain.domain));
-    row.append(badge(domain.enabled ? t("gv.domains.enabled") : t("gv.domains.disabled"), domain.enabled ? "is-ok" : "is-muted"));
+    const row = el("div", "plugin-record");
+    const head = el("div", "plugin-record-head");
+    head.append(
+      recordStatus(t(domain.enabled ? "gv.domains.enabled" : "gv.domains.disabled"), domain.enabled ? "ok" : "idle"),
+      el("strong", "plugin-mono", domain.domain),
+    );
+    row.append(head);
     row.append(el("span", "subtle", `${t("gv.domains.bound")}: ${domain.bound_addresses ?? 0}`));
-    const toggle = button(domain.enabled ? "gv.domains.disable" : "gv.domains.enable", "ghost plugin-mini");
-    toggle.addEventListener("click", async () => {
+    const toggle = button(domain.enabled ? "gv.domains.disable" : "gv.domains.enable", domain.enabled ? "btn-disable" : "btn-enable");
+    onAction(toggle, async () => {
       const result = await patch(`/api/plugins/${GV}/domains/${domain.id}`, { enabled: !domain.enabled });
       if (result.ok) {
+        toast(t("plugin.saved"));
         void renderGvAddresses(panel);
       } else {
         toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
       }
     });
-    row.append(toggle);
-    const remove = button("gv.domains.delete", "ghost plugin-mini");
-    remove.addEventListener("click", async () => {
+    const remove = button("gv.domains.delete", "danger");
+    onAction(remove, async () => {
       const confirmed = await openModal({
         title: t("gv.domains.delete"),
         text: t("gv.domains.deleteConfirm"),
@@ -296,12 +290,13 @@ function gvDomainsBlock(domains, panel) {
       if (!confirmed) return;
       const result = await del(`/api/plugins/${GV}/domains/${domain.id}`);
       if (result.ok) {
+        toast(t("plugin.saved"));
         void renderGvAddresses(panel);
       } else {
         toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
       }
     });
-    row.append(remove);
+    row.append(actionRow(toggle), actionRow(remove));
     body.append(row);
   }
   block.append(body);
@@ -310,19 +305,12 @@ function gvDomainsBlock(domains, panel) {
 
 // ─── Collapsible how-to-connect fold (v5 §3) ───────────────────────────────
 
-function gvGuideCard(domains) {
+function gvGuideCard() {
   const card = fold("gv.guide.title", "gv-guide");
   card.setAttribute("data-gv-guide", "");
   const body = el("div", "stack");
   const steps = ["gv.guide.step1", "gv.guide.step2", "gv.guide.step3", "gv.guide.noToken"];
   for (const key of steps) body.append(el("p", "subtle", t(key)));
-  if (domains.length > 0) {
-    const workerLine = el("p", "subtle");
-    workerLine.textContent = `${t("gv.guide.workerHint")}: `;
-    const mono = el("span", "plugin-mono", "");
-    workerLine.append(mono);
-    body.append(workerLine);
-  }
   card.append(body);
   return card;
 }
@@ -402,26 +390,25 @@ function gvConfirmationsBlock() {
     const confirmations = Array.isArray(body.confirmations) ? body.confirmations : [];
     if (confirmations.length === 0) return;
     block.hidden = false;
-    block.append(el("p", "subtle", `${t("gv.guide.confirmations")} · ${t("gv.guide.confirmationHint")}`));
     const list = el("div", "stack");
     block.append(list);
     for (const item of confirmations) {
       const card = el("div", "gv-confirm-card");
       const head = el("div", "plugin-record-head");
-      head.append(el("strong", null, t("gv.guide.confirmations")));
+      head.append(heading("gv.guide.confirmations", "gv.guide.confirmationHint"));
       head.append(el("span", "subtle", formatDateTime(item.created_at)));
       if (item.source_state !== "trusted") head.append(badge(t("gv.guide.confirmationUnverified"), "is-note"));
-      const remove = button("gv.guide.deleteConfirmation", "ghost plugin-mini");
-      remove.addEventListener("click", async () => {
+      const remove = button("gv.guide.deleteConfirmation", "danger");
+      onAction(remove, async () => {
         const result = await del(`/api/plugins/${GV}/forward-confirmations/${item.id}`);
         if (result.ok) {
+          toast(t("plugin.saved"));
           card.remove();
           if (list.children.length === 0) block.hidden = true;
         } else {
           toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
         }
       });
-      head.append(remove);
       card.append(head);
       if (item.code) {
         const codeLine = el("div", "gv-confirm-code-line");
@@ -430,18 +417,19 @@ function gvConfirmationsBlock() {
         card.append(codeLine);
       }
       if (item.link) {
-        const linkRow = el("div", "gv-confirm-link-row");
+        const linkRow = actionRow();
         const open = el("a", "button gv-confirm-open", t("gv.guide.openConfirmationLink"));
         open.href = item.link;
         open.target = "_blank";
         open.rel = "noopener noreferrer";
-        const copy = button("common.copy", "ghost plugin-mini");
-        copy.addEventListener("click", () => void copyValue(item.link));
+        const copy = button("common.copy", "secondary");
+        onAction(copy, () => copyValue(item.link));
         linkRow.append(open, copy);
         card.append(linkRow);
         card.append(el("div", "plugin-mono gv-confirm-raw", item.link));
       }
       if (item.text || item.html) card.append(gvConfirmMailFold(item));
+      card.append(actionRow(remove));
       list.append(card);
     }
   })();
@@ -475,7 +463,7 @@ function randomAutoLocalPart() {
  * edited directly. There is NO generate button — save is the single submit.
  */
 function gvAddressFormBody(domains, initial) {
-  const body = el("div", "stack");
+  const body = el("div", "stack plugin-dialog");
   const name = textField(initial.name || "", { maxlength: 64, placeholder: t("gv.address.namePlaceholder") });
   body.append(field(t("gv.address.name"), name));
 
@@ -483,7 +471,7 @@ function gvAddressFormBody(domains, initial) {
     domains.map((domain) => ({ value: domain.id, label: domain.domain })),
     initial.domainId || (domains[0] ? domains[0].id : ""),
   );
-  const domainField = field(t("gv.address.domain"), domainSelect);
+  const domainField = field(t("gv.address.domain"), domainSelect.root);
   body.append(domainField);
   if (domains.length === 0) {
     const hint = el("p", "callout warn", t("gv.address.needDomain"));
@@ -492,13 +480,13 @@ function gvAddressFormBody(domains, initial) {
 
   let mode = initial.mode || "auto";
   const modeRow = el("div", "plugin-toggles");
-  const autoLabel = el("label", "filter-field");
+  const autoLabel = el("label", "plugin-choice");
   const autoRadio = el("input");
   autoRadio.type = "radio";
   autoRadio.name = "gv-mode";
   autoRadio.checked = mode === "auto";
   autoLabel.append(el("span", "filter-label", t("gv.address.modeAuto")), autoRadio);
-  const customLabel = el("label", "filter-field");
+  const customLabel = el("label", "plugin-choice");
   const customRadio = el("input");
   customRadio.type = "radio";
   customRadio.name = "gv-mode";
@@ -507,7 +495,7 @@ function gvAddressFormBody(domains, initial) {
   modeRow.append(autoLabel, customLabel);
   body.append(modeRow);
 
-  const prefixRow = el("div", "plugin-address-line");
+  const prefixRow = el("div", "plugin-inline");
   const prefix = textField(mode === "auto" ? randomAutoLocalPart() : initial.localPart || "", {
     maxlength: 64,
     placeholder: "my-phone_1",
@@ -519,8 +507,8 @@ function gvAddressFormBody(domains, initial) {
     prefix.value = randomAutoLocalPart();
     updatePreview();
   });
-  prefixRow.append(prefix, random);
-  body.append(field(t("gv.address.prefix"), prefix));
+  prefixRow.append(field(t("gv.address.prefix"), prefix), random);
+  body.append(prefixRow);
 
   const preview = el("p", "subtle plugin-mono");
   preview.style.wordBreak = "break-all";
@@ -559,7 +547,7 @@ function gvAddressFormBody(domains, initial) {
       applyMode();
     }
   });
-  domainSelect.addEventListener("change", () => updatePreview());
+  domainSelect.input.addEventListener("change", () => updatePreview());
   applyMode();
 
   return {
@@ -611,8 +599,7 @@ async function openGvEditDialog(address, panel) {
   // Editing starts with the current values; the auto toggle is hidden so a
   // custom edit can never be silently overwritten by random generation.
   form.body.querySelector(".plugin-toggles")?.remove();
-  const hint = el("p", "callout warn", t("gv.address.editPrefixHint"));
-  form.body.append(hint);
+  form.body.append(hintTip("gv.address.editPrefixHint"));
   const confirmed = await openModal({
     title: t("gv.address.editTitle"),
     body: form.body,
@@ -656,29 +643,31 @@ async function renderGvSettings(panel) {
   // touches): mode, master switch, strict source, smart expansion.
   // Receive-first: a mode only decides display; unmatched mail is stored
   // and shows up in the advanced filtered view below.
-  const filterCard = el("section", "plugin-record");
+  const filterCard = el("section", "plugin-record stack");
   filterCard.append(heading("gv.settings.mode", "gv.settings.modeHint"));
-  const allLabel = el("label", "filter-field");
+  const allLabel = el("label", "plugin-choice");
   const allRadio = el("input");
   allRadio.type = "radio";
   allRadio.name = "gv-filter-mode";
   allRadio.checked = settings.mode !== "allowlist";
   allLabel.append(el("span", "filter-label", t("gv.settings.modeAll")), allRadio);
-  const allowLabel = el("label", "filter-field");
+  const allowLabel = el("label", "plugin-choice");
   const allowRadio = el("input");
   allowRadio.type = "radio";
   allowRadio.name = "gv-filter-mode";
   allowRadio.checked = settings.mode === "allowlist";
   allowLabel.append(el("span", "filter-label", t("gv.settings.modeAllowlist")), allowRadio);
-  filterCard.append(allLabel, allowLabel);
+  const choices = el("div", "plugin-choices");
+  choices.append(allLabel, allowLabel);
+  filterCard.append(choices);
   // Display-filter toggles (receive-first, default all OFF): nothing is
   // filtered unless the admin turns these on; intake never drops mail.
   const master = el("input");
   master.type = "checkbox";
   master.checked = settings.filter_enabled === true;
-  const masterField = field(t("gv.settings.filterMaster"), master);
-  masterField.append(hintTip("gv.settings.filterMasterHint"));
-  filterCard.append(masterField);
+  const masterRow = el("div", "plugin-setting-row");
+  masterRow.append(field(t("gv.settings.filterMaster"), master), hintTip("gv.settings.filterMasterHint"));
+  filterCard.append(masterRow);
   const strict = el("input");
   strict.type = "checkbox";
   strict.checked = settings.strict_source === true;
@@ -691,7 +680,7 @@ async function renderGvSettings(panel) {
 
   // Visible group 2 — keyword allowlist: chips plus one batch input, saved
   // together with group 1 in a single settings PUT.
-  const keywordsCard = el("section", "plugin-record");
+  const keywordsCard = el("section", "plugin-record stack");
   keywordsCard.append(heading("gv.settings.keywords"));
   const chips = el("div", "plugin-keyword-chips");
   const list = new Set(keywords.map((keyword) => keyword.text));
@@ -733,7 +722,7 @@ async function renderGvSettings(panel) {
   });
   input.addEventListener("blur", () => addFromInput());
   paintChips();
-  keywordsCard.append(chips, input, saveKeywords);
+  keywordsCard.append(chips, input, actionRow(saveKeywords));
   panel.append(keywordsCard);
 
   // Advanced (default-collapsed): every rare surface lives in one fold —
@@ -766,9 +755,10 @@ async function renderGvSettings(panel) {
         remove.type = "button";
         remove.textContent = "×";
         remove.setAttribute("aria-label", t("common.delete"));
-        remove.addEventListener("click", async () => {
+        onAction(remove, async () => {
           const result = await del(`/api/plugins/${GV}/keywords/${keyword.id}/expansions?term=${encodeURIComponent(expansion.term)}`);
           if (result.ok) {
+            toast(t("plugin.saved"));
             chip.remove();
           } else {
             toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
@@ -778,7 +768,7 @@ async function renderGvSettings(panel) {
         row.append(chip);
       }
       const regen = button("gv.settings.expandRegenerate", "ghost plugin-mini");
-      regen.addEventListener("click", async () => {
+      onAction(regen, async () => {
         const result = await post(`/api/plugins/${GV}/keywords/${keyword.id}/expand`, {});
         if (result.ok) toast(t("plugin.saved"));
         else toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
@@ -808,7 +798,7 @@ async function renderGvSettings(panel) {
       toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     }
   }
-  saveKeywords.addEventListener("click", () => void saveAll());
+  onAction(saveKeywords, saveAll);
 
   // Rule preview (v5 §4): local computation via the backend, no mail is sent.
   const previewSec = advSection("gv.settings.previewTitle");
@@ -817,9 +807,14 @@ async function renderGvSettings(panel) {
   previewText.placeholder = t("gv.settings.previewPlaceholder");
   const previewRun = button("gv.settings.previewRun", "secondary");
   const previewResult = el("p", "subtle");
-  previewRun.addEventListener("click", async () => {
+  previewResult.setAttribute("role", "status");
+  previewText.setAttribute("aria-label", t("gv.settings.previewTitle"));
+  onAction(previewRun, async () => {
     const text = previewText.value.trim();
-    if (!text) return;
+    if (!text) {
+      toast(t("gv.settings.previewPlaceholder"), { tone: "warn" });
+      return;
+    }
     const result = await post(`/api/plugins/${GV}/filter/preview`, { text });
     if (!result.ok) {
       toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
@@ -833,7 +828,7 @@ async function renderGvSettings(panel) {
       ? `${t("gv.settings.previewMatched")} (${result.body.matched_keyword || ""}${result.body.matched_term ? ` · ${result.body.matched_term}` : ""})`
       : t("gv.settings.previewNotMatched");
   });
-  previewSec.append(previewText, previewRun, previewResult);
+  previewSec.append(previewText, actionRow(previewRun), previewResult);
   advBody.append(previewSec);
 
   // Filtered / quarantined view (receive-first): everything the display
@@ -893,7 +888,7 @@ function gvFilteredList() {
     const reasonLabel = { keyword_not_matched: t("gv.filtered.reasonKeyword"), unverified_source: t("gv.filtered.reasonSource") };
     const sourceLabel = { trusted: t("gv.filtered.sourceTrusted"), unverified: t("gv.filtered.sourceUnverified"), uncertain: t("gv.filtered.sourceUncertain") };
     for (const item of hidden) {
-      const row = el("div", "plugin-address-line");
+      const row = el("div", "plugin-record stack");
       const head = [formatDateTime(item.received_at), item.from || "", sourceLabel[item.source_state] || item.source_state || ""];
       if (item.filter_reason) head.push(reasonLabel[item.filter_reason] || item.filter_reason);
       row.append(el("span", "subtle", head.join(" · ")));
@@ -901,8 +896,8 @@ function gvFilteredList() {
       content.textContent = item.content || "";
       content.style.wordBreak = "break-all";
       row.append(content);
-      const release = button("gv.filtered.release", "secondary plugin-mini");
-      release.addEventListener("click", async () => {
+      const release = button("gv.filtered.release", "secondary");
+      onAction(release, async () => {
         const result = await post(`/api/plugins/${GV}/filtered/messages/${item.id}/release`, {});
         if (result.ok) {
           toast(t("plugin.saved"));
@@ -911,9 +906,8 @@ function gvFilteredList() {
           toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
         }
       });
-      row.append(release);
-      const remove = button("common.delete", "ghost plugin-mini");
-      remove.addEventListener("click", async () => {
+      const remove = button("common.delete", "danger");
+      onAction(remove, async () => {
         const confirmed = await openModal({
           title: t("common.delete"),
           text: t("gv.filtered.deleteConfirm"),
@@ -923,16 +917,17 @@ function gvFilteredList() {
         if (!confirmed) return;
         const result = await del(`/api/plugins/${GV}/filtered/messages/${item.id}`);
         if (result.ok) {
+          toast(t("plugin.saved"));
           row.remove();
         } else {
           toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
         }
       });
-      row.append(remove);
+      row.append(actionRow(release), actionRow(remove));
       list.append(row);
     }
     for (const item of quarantined) {
-      const row = el("div", "plugin-address-line");
+      const row = el("div", "plugin-record stack");
       const head = [
         formatDateTime(item.created_at),
         item.sender || "",
@@ -946,8 +941,8 @@ function gvFilteredList() {
       content.style.wordBreak = "break-all";
       row.append(content);
       if (item.released) row.append(badge(t("gv.filtered.released"), "is-ok"));
-      const release = button("gv.filtered.release", "secondary plugin-mini");
-      release.addEventListener("click", async () => {
+      const release = button("gv.filtered.release", "secondary");
+      onAction(release, async () => {
         const result = await post(`/api/plugins/${GV}/filtered/quarantine/${item.id}/release`, {});
         if (result.ok) {
           toast(t("plugin.saved"));
@@ -956,17 +951,17 @@ function gvFilteredList() {
           toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
         }
       });
-      row.append(release);
-      const remove = button("common.delete", "ghost plugin-mini");
-      remove.addEventListener("click", async () => {
+      const remove = button("common.delete", "danger");
+      onAction(remove, async () => {
         const result = await del(`/api/plugins/${GV}/filtered/quarantine/${item.id}`);
         if (result.ok) {
+          toast(t("plugin.saved"));
           row.remove();
         } else {
           toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
         }
       });
-      row.append(remove);
+      row.append(actionRow(release), actionRow(remove));
       list.append(row);
     }
   })();
@@ -974,7 +969,7 @@ function gvFilteredList() {
 }
 
 function gvQuarantineReleasedRow(item, sourceLabel) {
-  const row = el("div", "plugin-address-line");
+  const row = el("div", "plugin-record stack");
   const head = [
     formatDateTime(item.created_at),
     item.sender || "",
@@ -988,16 +983,17 @@ function gvQuarantineReleasedRow(item, sourceLabel) {
   content.style.wordBreak = "break-all";
   row.append(content);
   row.append(badge(t("gv.filtered.released"), "is-ok"));
-  const remove = button("common.delete", "ghost plugin-mini");
-  remove.addEventListener("click", async () => {
+  const remove = button("common.delete", "danger");
+  onAction(remove, async () => {
     const result = await del(`/api/plugins/${GV}/filtered/quarantine/${item.id}`);
     if (result.ok) {
+      toast(t("plugin.saved"));
       row.remove();
     } else {
       toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     }
   });
-  row.append(remove);
+  row.append(actionRow(remove));
   return row;
 }
 

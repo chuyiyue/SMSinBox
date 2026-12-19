@@ -6,7 +6,7 @@
 // are never returned by these routes.
 import { toast, t, formatDateTime } from "./common.js";
 import { openModal } from "./ui.js";
-import { el, button, field, textField, selectField, call, post, patch, put, del, badge, disabledHint, detailRows, moneyReference, newUuid } from "./plugin-panels-shared.js";
+import { el, button, field, actionRow, recordStatus, onAction, onSubmit, textField, selectField, call, post, patch, put, del, badge, disabledHint, detailRows, moneyReference, newUuid } from "./plugin-panels-shared.js";
 
 const SA = "sms-activation";
 
@@ -16,6 +16,7 @@ function saApi(path, init) {
 
 export function renderSmsActivationPanel(host) {
   const tabs = el("div", "tabs plugin-tabs");
+  tabs.setAttribute("role", "tablist");
   const views = [
     { key: "accounts", label: t("sa.tab.accounts"), render: renderSaAccounts },
     { key: "catalog", label: t("sa.tab.catalog"), render: renderSaCatalog },
@@ -27,16 +28,17 @@ export function renderSmsActivationPanel(host) {
     const tab = el("button", "tab", view.label);
     tab.type = "button";
     tab.setAttribute("role", "tab");
-    if (view.key === active) tab.classList.add("is-active");
+    tab.setAttribute("aria-selected", String(view.key === active));
     tab.addEventListener("click", () => {
       active = view.key;
       for (const [key, panel] of panels) panel.hidden = key !== view.key;
-      for (const node of tabs.children) node.classList.toggle("is-active", node === tab);
+      for (const node of tabs.children) node.setAttribute("aria-selected", String(node === tab));
       void view.render(panels.get(view.key));
     });
     tabs.append(tab);
     const panel = el("div", "tab-panel plugin-tab-panel");
     panel.hidden = view.key !== active;
+    panel.setAttribute("role", "tabpanel");
     panels.set(view.key, panel);
     host.append(panel);
   }
@@ -68,8 +70,27 @@ async function renderSaAccounts(panel) {
   for (const account of result.accounts) panel.append(saAccountRecord(account, panel));
 
   const form = el("form", "plugin-form");
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  panel.append(el("h3", "plugin-group-title", t("sa.accounts.add")));
+  const labelInput = textField("", { maxlength: 60, placeholder: t("sa.accounts.labelPlaceholder") });
+  const keyInput = textField("", { type: "password", maxlength: 200, autocomplete: "new-password", placeholder: t("sa.accounts.keyPlaceholder") });
+  const currencySelect = selectField([
+    { value: "USD", label: "USD" },
+    { value: "CNY", label: "CNY" },
+    { value: "EUR", label: "EUR" },
+  ], "USD");
+  const budgetInput = textField("", { type: "number" });
+  budgetInput.min = "0";
+  budgetInput.step = "1";
+  const submit = button("plugin.add", "primary");
+  submit.type = "submit";
+  form.append(
+    field(t("sa.accounts.label"), labelInput),
+    field(t("sa.accounts.apiKey"), keyInput),
+    field(t("sa.accounts.currency"), currencySelect.root),
+    field(t("sa.accounts.budget"), budgetInput),
+    actionRow(submit),
+  );
+  onSubmit(form, submit, async () => {
     const payload = {
       label: labelInput.value,
       key: keyInput.value,
@@ -84,46 +105,28 @@ async function renderSaAccounts(panel) {
       toast(created.body.error || t("plugin.saveFailed"), { tone: "danger" });
     }
   });
-  const labelInput = textField("", { maxlength: 60, placeholder: t("sa.accounts.labelPlaceholder") });
-  const keyInput = textField("", { type: "password", maxlength: 200, autocomplete: "new-password", placeholder: t("sa.accounts.keyPlaceholder") });
-  const currencySelect = selectField([
-    { value: "USD", label: "USD" },
-    { value: "CNY", label: "CNY" },
-    { value: "EUR", label: "EUR" },
-  ], "USD");
-  const budgetInput = textField("", { type: "number" });
-  budgetInput.min = "0";
-  budgetInput.step = "1";
-  const submit = button("sa.accounts.add", "primary");
-  submit.type = "submit";
-  form.append(
-    field(t("sa.accounts.label"), labelInput),
-    field(t("sa.accounts.apiKey"), keyInput),
-    field(t("sa.accounts.currency"), currencySelect),
-    field(t("sa.accounts.budget"), budgetInput),
-    submit,
-  );
   panel.append(form);
 }
 
 function saAccountRecord(account, panel) {
   const record = el("div", "plugin-record");
   const head = el("div", "plugin-record-head");
-  head.append(el("strong", null, account.label));
-  head.append(badge(account.enabled ? t("gv.domains.enabled") : t("gv.domains.disabled"), account.enabled ? "is-ok" : "is-muted"));
+  head.append(
+    recordStatus(t(account.enabled ? "gv.domains.enabled" : "gv.domains.disabled"), account.enabled ? "ok" : "idle"),
+    el("strong", null, account.label),
+  );
   record.append(head);
 
   record.append(detailRows([
-    [t("sa.accounts.provider"), "HeroSMS"],
     [t("sa.accounts.budget"), account.budget_limit_minor === null || account.budget_limit_minor === undefined
       ? t("sa.accounts.noBudget")
       : `${moneyReference(account.budget_limit_minor, account.currency)} · ${t("sa.accounts.spent")}: ${moneyReference(account.budget_spent_minor, account.currency)}`],
     [t("sa.accounts.keyState"), account.has_key ? t("sa.accounts.keyStored") : t("sa.accounts.keyMissing")],
   ]));
 
-  const actions = el("div", "plugin-actions");
-  const toggle = button(account.enabled ? "sa.accounts.disable" : "sa.accounts.enable", "secondary");
-  toggle.addEventListener("click", async () => {
+  const actions = actionRow();
+  const toggle = button(account.enabled ? "sa.accounts.disable" : "sa.accounts.enable", account.enabled ? "btn-disable" : "btn-enable");
+  onAction(toggle, async () => {
     const result = await patch(`/api/plugins/${SA}/accounts/${account.id}`, { enabled: !account.enabled });
     if (result.ok) {
       toast(t("plugin.saved"));
@@ -135,10 +138,8 @@ function saAccountRecord(account, panel) {
   actions.append(toggle);
 
   const balance = button("sa.accounts.balance", "secondary");
-  balance.addEventListener("click", async () => {
-    balance.disabled = true;
+  onAction(balance, async () => {
     const result = await call(`/api/plugins/${SA}/accounts/${account.id}/balance`);
-    balance.disabled = false;
     if (result.ok) {
       toast(`${t("sa.accounts.balance")}: ${moneyReference(result.body.balance_minor, result.body.currency)}`);
       const line = record.querySelector("[data-balance-line]");
@@ -148,15 +149,21 @@ function saAccountRecord(account, panel) {
     }
   });
   actions.append(balance);
-  const balanceLine = el("p", "subtle", t("sa.accounts.balanceUnknown"));
+  const balanceLine = el("p", "subtle");
+  balanceLine.setAttribute("role", "status");
   balanceLine.setAttribute("data-balance-line", "");
   record.append(balanceLine);
   record.append(actions);
 
   // Budget edit (integer minor units; no budget = purchases stay blocked).
   const budgetForm = el("form", "plugin-form plugin-inline-form");
-  budgetForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  const budgetEdit = textField(account.budget_limit_minor ?? "", { type: "number" });
+  budgetEdit.min = "0";
+  budgetEdit.step = "1";
+  const budgetSave = button("common.save", "secondary");
+  budgetSave.type = "submit";
+  budgetForm.append(field(t("sa.accounts.budgetEdit"), budgetEdit), budgetSave);
+  onSubmit(budgetForm, budgetSave, async () => {
     const value = budgetEdit.value.trim();
     const result = await patch(`/api/plugins/${SA}/accounts/${account.id}`, {
       budget_limit_minor: value === "" ? null : Number(value),
@@ -168,18 +175,14 @@ function saAccountRecord(account, panel) {
       toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     }
   });
-  const budgetEdit = textField(account.budget_limit_minor ?? "", { type: "number" });
-  budgetEdit.min = "0";
-  budgetEdit.step = "1";
-  const budgetSave = button("common.save", "secondary");
-  budgetSave.type = "submit";
-  budgetForm.append(field(t("sa.accounts.budgetEdit"), budgetEdit), budgetSave);
-  record.append(budgetForm);
 
   // Dedicated key re-save: the value goes straight to PUT, never anywhere else.
   const keyForm = el("form", "plugin-form plugin-inline-form");
-  keyForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  const keyEdit = textField("", { type: "password", maxlength: 200, autocomplete: "new-password", placeholder: t("sa.accounts.keyNew") });
+  const keySave = button("common.save", "secondary");
+  keySave.type = "submit";
+  keyForm.append(field(t("sa.accounts.apiKey"), keyEdit), keySave);
+  onSubmit(keyForm, keySave, async () => {
     if (!keyEdit.value) {
       toast(t("sa.accounts.keyRequired"), { tone: "warn" });
       return;
@@ -192,14 +195,9 @@ function saAccountRecord(account, panel) {
       toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     }
   });
-  const keyEdit = textField("", { type: "password", maxlength: 200, autocomplete: "new-password", placeholder: t("sa.accounts.keyNew") });
-  const keySave = button("sa.accounts.keySave", "secondary");
-  keySave.type = "submit";
-  keyForm.append(field(t("sa.accounts.apiKey"), keyEdit), keySave);
-  record.append(keyForm);
 
-  const remove = button("sa.accounts.delete", "ghost plugin-mini");
-  remove.addEventListener("click", async () => {
+  const remove = button("common.delete", "danger");
+  onAction(remove, async () => {
     const confirmed = await openModal({
       title: t("sa.accounts.delete"),
       text: t("sa.accounts.deleteConfirm"),
@@ -215,9 +213,9 @@ function saAccountRecord(account, panel) {
       toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     }
   });
-  const removeRow = el("div", "plugin-actions");
-  removeRow.append(remove);
-  record.append(removeRow);
+  const advanced = el("details", "fold plugin-fold");
+  advanced.append(el("summary", null, t("gv.settings.advanced")), budgetForm, keyForm, actionRow(remove));
+  record.append(advanced);
   return record;
 }
 
@@ -242,8 +240,24 @@ async function renderSaCatalog(panel) {
   }
 
   const form = el("form", "plugin-form");
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  const accountSelect = selectField(usable.map((account) => ({ value: account.id, label: account.label })), usable[0].id);
+  const kindSelect = selectField([
+    { value: "prices", label: t("sa.catalog.prices") },
+    { value: "countries", label: t("sa.catalog.countries") },
+    { value: "services", label: t("sa.catalog.services") },
+  ], "prices");
+  const serviceInput = textField("", { placeholder: "tg", maxlength: 32 });
+  const countryInput = textField("", { placeholder: "6", maxlength: 8 });
+  const search = button("sa.catalog.search", "primary");
+  search.type = "submit";
+  form.append(
+    field(t("sa.catalog.account"), accountSelect.root),
+    field(t("sa.catalog.kind"), kindSelect.root),
+    field(t("sa.catalog.service"), serviceInput),
+    field(t("sa.catalog.country"), countryInput),
+    actionRow(search),
+  );
+  onSubmit(form, search, async () => {
     output.replaceChildren(el("p", "subtle", t("common.loading")));
     const params = new URLSearchParams({
       account_id: accountSelect.value,
@@ -261,25 +275,9 @@ async function renderSaCatalog(panel) {
     const pre = el("pre", "plugin-raw plugin-mono", result.body.raw || "");
     output.append(pre);
   });
-  const accountSelect = selectField(usable.map((account) => ({ value: account.id, label: account.label })), usable[0].id);
-  const kindSelect = selectField([
-    { value: "prices", label: t("sa.catalog.prices") },
-    { value: "countries", label: t("sa.catalog.countries") },
-    { value: "services", label: t("sa.catalog.services") },
-  ], "prices");
-  const serviceInput = textField("", { placeholder: "tg", maxlength: 32 });
-  const countryInput = textField("", { placeholder: "6", maxlength: 8 });
-  const search = button("sa.catalog.search", "primary");
-  search.type = "submit";
-  form.append(
-    field(t("sa.catalog.account"), accountSelect),
-    field(t("sa.catalog.kind"), kindSelect),
-    field(t("sa.catalog.service"), serviceInput),
-    field(t("sa.catalog.country"), countryInput),
-    search,
-  );
   panel.append(form);
   const output = el("div", "plugin-catalog-output");
+  output.setAttribute("aria-live", "polite");
   panel.append(output);
 }
 
@@ -304,7 +302,7 @@ async function renderSaOrders(panel) {
   }
 
   // Quote form (03 §4): a 30-second price snapshot the purchase must pin.
-  const quoteBox = el("div", "plugin-inline-form");
+  const quoteBox = el("div", "stack");
   const quoteForm = el("form", "plugin-form");
   const accountSelect = selectField(usable.map((account) => ({ value: account.id, label: account.label })), usable[0].id);
   const serviceInput = textField("", { placeholder: "tg", maxlength: 32 });
@@ -313,20 +311,19 @@ async function renderSaOrders(panel) {
   const quoteButton = button("sa.orders.getQuote", "primary");
   quoteButton.type = "submit";
   quoteForm.append(
-    field(t("sa.catalog.account"), accountSelect),
+    field(t("sa.catalog.account"), accountSelect.root),
     field(t("sa.catalog.service"), serviceInput),
     field(t("sa.catalog.country"), countryInput),
     field(t("sa.orders.operator"), operatorInput),
-    quoteButton,
+    actionRow(quoteButton),
   );
   quoteBox.append(quoteForm);
-  const quoteState = el("p", "subtle", t("sa.orders.noQuote"));
+  const quoteState = el("p", "subtle");
   quoteBox.append(quoteState);
   let quote = null;
   let quoteTimer = null;
 
-  quoteForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  onSubmit(quoteForm, quoteButton, async () => {
     const payload = {
       account_id: accountSelect.value,
       service: serviceInput.value.trim().toLowerCase(),
@@ -340,6 +337,7 @@ async function renderSaOrders(panel) {
     }
     quote = result.body.quote;
     paintQuote();
+    toast(t("sa.orders.quoteReady"));
   });
 
   function paintQuote() {
@@ -363,7 +361,7 @@ async function renderSaOrders(panel) {
   // server steps (create pending, confirm with token) happen on ONE click;
   // a failure in between leaves the order visible with its real state.
   const purchase = button("sa.orders.purchase", "danger");
-  purchase.addEventListener("click", async () => {
+  onAction(purchase, async () => {
     if (!quote || quote.expires_at <= Date.now()) {
       toast(t("sa.orders.needFreshQuote"), { tone: "warn" });
       return;
@@ -403,6 +401,7 @@ async function renderSaOrders(panel) {
       if (created.body.code === "QUOTE_STALE") {
         toast(t("sa.orders.quoteStale"), { tone: "warn" });
         quote = null;
+        clearInterval(quoteTimer);
         quoteState.textContent = t("sa.orders.quoteExpired");
       } else {
         toast(created.body.error || t("plugin.saveFailed"), { tone: "danger" });
@@ -419,17 +418,19 @@ async function renderSaOrders(panel) {
     }
     quote = null;
     if (quoteTimer) clearInterval(quoteTimer);
-    quoteState.textContent = t("sa.orders.noQuote");
+    quoteState.textContent = "";
     void renderSaOrders(panel);
   });
 
-  panel.append(quoteBox, purchase);
+  const purchaseRow = actionRow(purchase);
+  quoteBox.append(purchaseRow);
+  panel.append(quoteBox);
 
   const ordersBox = el("div");
   panel.append(ordersBox);
   const paintOrders = async () => {
     const result = await call(`/api/plugins/${SA}/orders?limit=50`);
-    if (!result.ok) return;
+    if (!result.ok || ordersBox.querySelector("[aria-busy=true]")) return;
     const orders = result.body.orders || [];
     ordersBox.replaceChildren(el("p", "subtle", `${t("sa.orders.openCount")}: ${result.body.open_count ?? 0}`));
     if (orders.length === 0) {
@@ -441,30 +442,33 @@ async function renderSaOrders(panel) {
   void paintOrders();
   // Order page polling (03 §6): visible tabs refresh every 5 seconds, hidden
   // ones pause; the server decides whether a provider call is due.
-  setInterval(() => {
-    if (document.visibilityState === "hidden" || panel.hidden || !panel.isConnected) return;
+  const poll = setInterval(() => {
+    if (!ordersBox.isConnected) {
+      clearInterval(poll);
+      return;
+    }
+    if (document.visibilityState === "hidden" || panel.hidden || ordersBox.querySelector("[aria-busy=true]")) return;
     void paintOrders();
   }, 5000);
 }
 
 const SA_STATE_MAP = {
-  pending: ["sa.state.pending", "is-note"],
-  purchased: ["sa.state.waiting", "is-note"],
-  waiting: ["sa.state.waiting", "is-note"],
-  sms_received: ["sa.state.received", "is-ok"],
-  unknown: ["sa.state.unknown", "is-danger"],
-  completed: ["sa.state.completed", "is-ok"],
-  canceled: ["sa.state.canceled", "is-muted"],
-  refunded: ["sa.state.refunded", "is-muted"],
-  expired: ["sa.state.expired", "is-muted"],
+  pending: ["sa.state.pending", "warn"],
+  purchased: ["sa.state.waiting", "warn"],
+  waiting: ["sa.state.waiting", "warn"],
+  sms_received: ["sa.state.received", "ok"],
+  unknown: ["sa.state.unknown", "bad"],
+  completed: ["sa.state.completed", "ok"],
+  canceled: ["sa.state.canceled", "idle"],
+  refunded: ["sa.state.refunded", "idle"],
+  expired: ["sa.state.expired", "idle"],
 };
 
 function saOrderRecord(order) {
   const record = el("div", "plugin-record");
   const head = el("div", "plugin-record-head");
-  head.append(el("strong", null, `${order.service || "—"} · ${order.country ?? "—"}`));
-  const state = SA_STATE_MAP[order.state] ?? SA_STATE_MAP.pending;
-  head.append(badge(t(state[0]), state[1]));
+  const [stateKey, status] = SA_STATE_MAP[order.state] ?? SA_STATE_MAP.pending;
+  head.append(recordStatus(t(stateKey), status), el("strong", null, `${order.service || "—"} · ${order.country ?? "—"}`));
   head.append(badge(moneyReference(order.cost_minor, order.currency), ""));
   record.append(head);
   record.append(detailRows([
@@ -474,9 +478,9 @@ function saOrderRecord(order) {
     [t("sa.orders.code"), order.has_code ? t("sa.orders.codeArrived") : t("sa.orders.codePending")],
   ]));
 
-  const actions = el("div", "plugin-actions");
-  const detail = button("common.view", "ghost plugin-mini");
-  detail.addEventListener("click", async () => {
+  const actions = actionRow();
+  const detail = button("common.view", "secondary");
+  onAction(detail, async () => {
     const result = await call(`/api/plugins/${SA}/orders/${order.id}`);
     if (!result.ok) {
       toast(result.body.error || t("plugin.loadFailed"), { tone: "danger" });
@@ -492,16 +496,17 @@ function saOrderRecord(order) {
     await openModal({ title: t("sa.orders.detailTitle"), body: box, confirmLabel: t("common.close") });
   });
   actions.append(detail);
-  const refresh = button("sa.orders.refresh", "ghost plugin-mini");
-  refresh.addEventListener("click", async () => {
+  const refresh = button("sa.orders.refresh", "secondary");
+  onAction(refresh, async () => {
     const result = await post(`/api/plugins/${SA}/orders/${order.id}/refresh`, {});
     if (result.ok) toast(t("sa.orders.refreshed"));
     else toast(result.body.error || t("sa.orders.syncFailed"), { tone: "danger" });
   });
   actions.append(refresh);
+  const dangerActions = actionRow();
   if (order.state === "pending" || order.state === "purchased" || order.state === "waiting") {
-    const cancel = button("sa.orders.cancel", "secondary");
-    cancel.addEventListener("click", async () => {
+    const cancel = button("sa.orders.cancel", "danger");
+    onAction(cancel, async () => {
       const confirmed = await openModal({
         title: t("sa.orders.cancel"),
         text: t("sa.orders.cancelConfirm"),
@@ -513,9 +518,9 @@ function saOrderRecord(order) {
       if (result.ok) toast(t("sa.orders.canceled"));
       else toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     });
-    actions.append(cancel);
-    const complete = button("sa.orders.complete", "secondary");
-    complete.addEventListener("click", async () => {
+    dangerActions.append(cancel);
+    const complete = button("sa.orders.complete", "danger");
+    onAction(complete, async () => {
       const confirmed = await openModal({
         title: t("sa.orders.complete"),
         text: t("sa.orders.completeConfirm"),
@@ -526,17 +531,18 @@ function saOrderRecord(order) {
       if (result.ok) toast(t("sa.orders.completed"));
       else toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     });
-    actions.append(complete);
+    dangerActions.append(complete);
   }
   if (order.state === "unknown") {
     const reconcile = button("sa.orders.reconcile", "danger");
-    reconcile.addEventListener("click", async () => {
+    onAction(reconcile, async () => {
       const result = await post(`/api/plugins/${SA}/orders/${order.id}/reconcile`, {});
       if (result.ok) toast(t("sa.orders.reconciled"));
       else toast(result.body.error || t("sa.orders.reconcileFailed"), { tone: "danger" });
     });
-    actions.append(reconcile);
+    dangerActions.append(reconcile);
   }
   record.append(actions);
+  if (dangerActions.childElementCount) record.append(dangerActions);
   return record;
 }
