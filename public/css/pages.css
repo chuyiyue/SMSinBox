@@ -1588,9 +1588,7 @@ button.plugin-status {
 }
 .plugin-disabled-hint { margin-top: 8px; }
 
-}
-
-.plugin-drawer .ui-drawer-body { background: var(--bg); }
+.plugin-drawer .ui-drawer-body { background: light-dark(var(--surface-raised), var(--bg)); }
 .plugin-drawer .ui-drawer-head { align-items: center; }
 .plugin-drawer-title,
 .plugin-header-actions,
