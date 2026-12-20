@@ -331,7 +331,7 @@ async function togglePluginEnable(id, enabled) {
       return null;
     }
     toast(t("plugin.saved"));
-    void refreshPluginCard(id);
+    await refreshPluginCard(id);
     return data.status;
   } catch (error) {
     if (!isUnauthorized(error)) toast(t("plugin.toggleFailed"), { tone: "danger" });
