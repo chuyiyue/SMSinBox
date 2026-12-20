@@ -161,23 +161,21 @@ async function renderGvAddresses(panel) {
     return;
   }
 
-  // The common path first: any pending forward confirmation sits at the very
-  // top (never folded away), then the address book, flat. One-time surfaces
-  // fold below (domains, connect guide).
   panel.append(gvConfirmationsBlock());
-  const toolbar = el("div", "plugin-toolbar");
-  const add = button("plugin.add", "primary");
+  const inbox = el("section", "plugin-group");
+  const toolbar = el("div", "plugin-group-head");
+  const add = button("plugin.add");
   onAction(add, () => openGvAddressDialog(panel, domains.domains));
-  toolbar.append(add);
-  panel.append(toolbar);
-
+  toolbar.append(el("h3", "plugin-group-title", t("gv.tab.addresses")), add);
+  inbox.append(toolbar);
   if (addresses.addresses.length === 0) {
-    panel.append(el("p", "empty", t("gv.address.empty")));
+    inbox.append(el("p", "empty", t("gv.address.empty")));
   }
-  for (const address of addresses.addresses) panel.append(gvAddressRecord(address, panel));
+  for (const address of addresses.addresses) inbox.append(gvAddressRecord(address, panel));
 
-  panel.append(gvDomainsBlock(domains.domains, panel));
-  panel.append(gvGuideCard());
+  const setup = el("section", "plugin-group plugin-setup");
+  setup.append(el("h3", "plugin-group-title", t("gv.guide.group")), gvDomainsBlock(domains.domains, panel), gvGuideCard());
+  panel.append(inbox, setup);
 }
 
 // ─── Address records ────────────────────────────────────────────────────────
@@ -190,12 +188,12 @@ function addressStatus(address) {
 }
 
 function gvAddressRecord(address, panel) {
-  const record = el("div", "plugin-record");
+  const record = el("article", "plugin-record plugin-account");
   const head = el("div", "plugin-record-head");
   head.append(addressStatus(address), el("strong", null, address.name || address.address));
   record.append(head);
 
-  const line = el("div", "plugin-inline");
+  const line = el("div", "plugin-inline plugin-account-address");
   line.append(el("span", "plugin-mono", address.address));
   const copy = button("common.copy", "secondary");
   onAction(copy, () => copyValue(address.address));
@@ -210,7 +208,7 @@ function gvAddressRecord(address, panel) {
   onAction(edit, () => openGvEditDialog(address, panel));
   actions.append(edit);
   const view = button("gv.address.viewSms", "secondary");
-  view.addEventListener("click", () => {
+  onAction(view, () => {
     window.location.href = `/?device=${encodeURIComponent(address.device_id)}`;
   });
   actions.append(view);
@@ -231,7 +229,8 @@ function gvAddressRecord(address, panel) {
       toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     }
   });
-  record.append(actions, actionRow(remove));
+  actions.append(remove);
+  record.append(actions);
   return record;
 }
 
@@ -296,7 +295,7 @@ function gvDomainsBlock(domains, panel) {
         toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
       }
     });
-    row.append(actionRow(toggle), actionRow(remove));
+    row.append(actionRow(toggle, remove));
     body.append(row);
   }
   block.append(body);
@@ -643,7 +642,7 @@ async function renderGvSettings(panel) {
   // touches): mode, master switch, strict source, smart expansion.
   // Receive-first: a mode only decides display; unmatched mail is stored
   // and shows up in the advanced filtered view below.
-  const filterCard = el("section", "plugin-record stack");
+  const filterCard = el("section", "plugin-record plugin-account stack");
   filterCard.append(heading("gv.settings.mode", "gv.settings.modeHint"));
   const allLabel = el("label", "plugin-choice");
   const allRadio = el("input");
@@ -680,7 +679,7 @@ async function renderGvSettings(panel) {
 
   // Visible group 2 — keyword allowlist: chips plus one batch input, saved
   // together with group 1 in a single settings PUT.
-  const keywordsCard = el("section", "plugin-record stack");
+  const keywordsCard = el("section", "plugin-record plugin-account stack");
   keywordsCard.append(heading("gv.settings.keywords"));
   const chips = el("div", "plugin-keyword-chips");
   const list = new Set(keywords.map((keyword) => keyword.text));
@@ -923,7 +922,7 @@ function gvFilteredList() {
           toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
         }
       });
-      row.append(actionRow(release), actionRow(remove));
+      row.append(actionRow(release, remove));
       list.append(row);
     }
     for (const item of quarantined) {
@@ -961,7 +960,7 @@ function gvFilteredList() {
           toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
         }
       });
-      row.append(actionRow(release), actionRow(remove));
+      row.append(actionRow(release, remove));
       list.append(row);
     }
   })();

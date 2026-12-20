@@ -36,12 +36,14 @@
         <div class="page plugin-settings" data-plugin-panel>
           <p id="google-voice-error" class="callout danger" role="alert" data-plugin-error hidden></p>
           <section class="settings-section panel stack">
-            <div class="plugin-card-head">
-              <h2 data-i18n="plugin.googleVoice">Google Voice</h2>
-              <span class="badge" data-plugin-status></span>
+            <div class="plugin-group-head">
+              <div class="plugin-drawer-title">
+                <h2 data-i18n="plugin.googleVoice">Google Voice</h2>
+                <span class="badge" data-plugin-status></span>
+              </div>
+              <button type="button" class="btn-enable" data-plugin-enable disabled></button>
             </div>
             <div class="stack">
-              <label class="filter-field"><span class="filter-label" data-i18n="plugin.enabledLabel">启用</span><input type="checkbox" data-plugin-enable /></label>
               <label class="filter-field"><span class="filter-label" data-i18n="plugin.visibleLabel">在导航显示</span><input type="checkbox" data-plugin-visible /></label>
             </div>
             <details class="fold plugin-config" hidden>

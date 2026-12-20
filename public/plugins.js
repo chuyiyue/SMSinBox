@@ -15,7 +15,7 @@ import { api, initShell, isUnauthorized, loadNav, openDrawer, showNotice, toast 
 import { applyI18n, t } from "./i18n.js";
 import { registerView } from "./shell.js";
 import { attachPluginPanel } from "./plugin-config-panels.js";
-import { actionRow, call, collectConfigValues, configField, el, withBusy } from "./plugin-panels-shared.js";
+import { actionRow, call, collectConfigValues, configField, el, onAction, paintEnable, withBusy } from "./plugin-panels-shared.js";
 
 let pluginList;
 let pluginError;
@@ -203,12 +203,13 @@ function openPluginDrawer(plugin) {
   root.classList.add("plugin-drawer");
   root.dataset.pluginId = plugin.id;
 
-  root.addEventListener("change", (event) => {
-    const input = event.target;
-    if (!(input instanceof HTMLInputElement) || !input.matches("[data-plugin-enable]")) return;
-    const id = input.closest("[data-plugin-id]")?.getAttribute("data-plugin-id") || "";
-    void togglePluginEnable(id, input);
-  });
+  const heading = root.querySelector(".ui-drawer-title");
+  const titleGroup = el("div", "plugin-drawer-title");
+  heading.before(titleGroup);
+  const phaseBadge = el("span", "badge plugin-phase");
+  titleGroup.append(heading, phaseBadge);
+  paintPhase(phaseBadge, plugin);
+
   root.addEventListener("submit", (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || !form.matches("[data-plugin-config]")) return;
@@ -224,21 +225,21 @@ function openPluginDrawer(plugin) {
     return root;
   }
 
-  const actions = el("div", "plugin-setting-row");
-  const enableLabel = el("label", "filter-field");
-  const enableText = el("span", "filter-label");
-  enableText.setAttribute("data-i18n", "plugin.enabledLabel");
-  enableText.textContent = t("plugin.enabledLabel");
-  const enable = el("input");
-  enable.type = "checkbox";
+  const enable = el("button");
+  enable.type = "button";
   enable.dataset.pluginEnable = "";
-  enable.checked = Boolean(plugin.status && plugin.status.enabled);
-  enableLabel.append(enableText, enable);
-  actions.append(enableLabel);
-  body.append(actions);
+  paintEnable(enable, Boolean(plugin.status?.enabled));
+  onAction(enable, async () => {
+    const status = await togglePluginEnable(plugin.id, enable.dataset.enabled !== "true");
+    if (!status) return;
+    paintEnable(enable, status.enabled);
+    paintPhase(phaseBadge, { ...plugin, status });
+  });
+  const actions = el("div", "plugin-header-actions");
+  const close = root.querySelector(".ui-drawer-close");
+  close.before(actions);
+  actions.append(enable, close);
 
-  // Generic, schema-driven config form (pollSeconds). Secret fields are never
-  // rendered.
   body.append(renderConfigSection(plugin));
 
   // Parameter panels (GV / HeroSMS): the full configuration surface, now
@@ -319,35 +320,24 @@ async function saveConfig(pluginId, form) {
 
 // ─── Enable / disable ────────────────────────────────────────────────────────
 
-async function togglePluginEnable(id, input) {
-  if (!id) return;
-  input.disabled = true;
-  input.setAttribute("aria-busy", "true");
+async function togglePluginEnable(id, enabled) {
   try {
     const { response, data } = await api(`/api/plugins/${encodeURIComponent(id)}/enable`, {
       method: "POST",
-      body: JSON.stringify({ enabled: input.checked }),
+      body: JSON.stringify({ enabled }),
     });
     if (!response.ok) {
-      input.checked = !input.checked;
       toast(data.error || t("plugin.toggleFailed"), { tone: "danger" });
-      return;
+      return null;
     }
-    // Refresh just this card from the server so the phase badge follows the
-    // new status without repainting the whole grid.
     toast(t("plugin.saved"));
-    await refreshPluginCard(id);
+    void refreshPluginCard(id);
+    return data.status;
   } catch (error) {
-    if (isUnauthorized(error)) return;
-    input.checked = !input.checked;
-    toast(t("plugin.toggleFailed"), { tone: "danger" });
-  } finally {
-    input.removeAttribute("aria-busy");
-    input.disabled = false;
+    if (!isUnauthorized(error)) toast(t("plugin.toggleFailed"), { tone: "danger" });
+    return null;
   }
 }
-
-// ─── View ────────────────────────────────────────────────────────────────────
 
 async function start() {
   initShell();
