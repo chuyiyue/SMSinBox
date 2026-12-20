@@ -3,7 +3,7 @@
 import { api, initShell, isUnauthorized, loadNav, showNotice, toast } from "./common.js";
 import { applyI18n, t } from "./i18n.js";
 import { registerView } from "./shell.js";
-import { actionRow, collectConfigValues, configField, el, withBusy } from "./plugin-panels-shared.js";
+import { actionRow, collectConfigValues, configField, el, onAction, paintEnable, withBusy } from "./plugin-panels-shared.js";
 
 const PLUGIN_ID = document.body.dataset.pluginId || "";
 
@@ -78,11 +78,13 @@ function paintStatus(root, entry) {
     statusBlock.textContent = t(`plugin.phase.${entry.status ? entry.status.phase : "disabled"}`);
   }
   const enable = root.querySelector("[data-plugin-enable]");
-  if (enable) enable.checked = Boolean(entry.status && entry.status.enabled);
+  if (enable) {
+    paintEnable(enable, Boolean(entry.status?.enabled));
+    enable.disabled = !entry.compiled;
+  }
   const visible = root.querySelector("[data-plugin-visible]");
   if (visible) visible.checked = Boolean(entry.status && entry.status.visible);
   if (!entry.compiled) {
-    enable.disabled = true;
     visible.disabled = true;
     showError(root, t("plugin.phase.unbuilt"));
   }
@@ -121,14 +123,26 @@ async function start() {
       }
     });
   });
+  const enable = root.querySelector("[data-plugin-enable]");
+  if (enable) onAction(enable, async () => {
+    const enabled = enable.dataset.enabled !== "true";
+    try {
+      if (!(await toggle("enable", enabled))) return;
+      paintEnable(enable, enabled);
+      toast(t("plugin.saved"));
+      const updated = await loadState();
+      if (updated) paintStatus(root, updated);
+    } catch (error) {
+      if (!isUnauthorized(error)) toast(t("plugin.toggleFailed"), { tone: "danger" });
+    }
+  });
+
   root.addEventListener("change", (event) => {
     const input = event.target;
-    if (!(input instanceof HTMLInputElement)) return;
-    if (!input.matches("[data-plugin-enable], [data-plugin-visible]")) return;
-    const kind = input.matches("[data-plugin-enable]") ? "enable" : "visible";
+    if (!(input instanceof HTMLInputElement) || !input.matches("[data-plugin-visible]")) return;
     void withBusy(input, async () => {
       try {
-        if (!(await toggle(kind, input.checked))) {
+        if (!(await toggle("visible", input.checked))) {
           input.checked = !input.checked;
           return;
         }
@@ -138,13 +152,6 @@ async function start() {
         return;
       }
       toast(t("plugin.saved"));
-      if (kind === "enable") {
-        try {
-          paintStatus(root, (await loadState()) ?? entry);
-        } catch (error) {
-          if (!isUnauthorized(error)) showError(root, t("plugin.loadFailed"));
-        }
-      }
     });
   });
 }

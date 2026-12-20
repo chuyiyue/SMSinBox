@@ -67,10 +67,14 @@ async function renderSaAccounts(panel) {
     return;
   }
 
-  for (const account of result.accounts) panel.append(saAccountRecord(account, panel));
+  const accounts = el("section", "plugin-group");
+  accounts.append(el("h3", "plugin-group-title", t("sa.tab.accounts")));
+  for (const account of result.accounts) accounts.append(saAccountRecord(account, panel));
+  if (result.accounts.length) panel.append(accounts);
 
+  const create = el("section", "plugin-group plugin-account");
   const form = el("form", "plugin-form");
-  panel.append(el("h3", "plugin-group-title", t("sa.accounts.add")));
+  create.append(el("h3", "plugin-group-title", t("sa.accounts.add")), form);
   const labelInput = textField("", { maxlength: 60, placeholder: t("sa.accounts.labelPlaceholder") });
   const keyInput = textField("", { type: "password", maxlength: 200, autocomplete: "new-password", placeholder: t("sa.accounts.keyPlaceholder") });
   const currencySelect = selectField([
@@ -105,11 +109,11 @@ async function renderSaAccounts(panel) {
       toast(created.body.error || t("plugin.saveFailed"), { tone: "danger" });
     }
   });
-  panel.append(form);
+  panel.append(create);
 }
 
 function saAccountRecord(account, panel) {
-  const record = el("div", "plugin-record");
+  const record = el("article", "plugin-record plugin-account");
   const head = el("div", "plugin-record-head");
   head.append(
     recordStatus(t(account.enabled ? "gv.domains.enabled" : "gv.domains.disabled"), account.enabled ? "ok" : "idle"),
@@ -153,7 +157,6 @@ function saAccountRecord(account, panel) {
   balanceLine.setAttribute("role", "status");
   balanceLine.setAttribute("data-balance-line", "");
   record.append(balanceLine);
-  record.append(actions);
 
   // Budget edit (integer minor units; no budget = purchases stay blocked).
   const budgetForm = el("form", "plugin-form plugin-inline-form");
@@ -214,8 +217,9 @@ function saAccountRecord(account, panel) {
     }
   });
   const advanced = el("details", "fold plugin-fold");
-  advanced.append(el("summary", null, t("gv.settings.advanced")), budgetForm, keyForm, actionRow(remove));
-  record.append(advanced);
+  advanced.append(el("summary", null, t("gv.settings.advanced")), budgetForm, keyForm);
+  actions.append(remove);
+  record.append(actions, advanced);
   return record;
 }
 
@@ -422,11 +426,10 @@ async function renderSaOrders(panel) {
     void renderSaOrders(panel);
   });
 
-  const purchaseRow = actionRow(purchase);
-  quoteBox.append(purchaseRow);
+  quoteButton.parentElement.append(purchase);
   panel.append(quoteBox);
 
-  const ordersBox = el("div");
+  const ordersBox = el("section", "plugin-group plugin-order-list");
   panel.append(ordersBox);
   const paintOrders = async () => {
     const result = await call(`/api/plugins/${SA}/orders?limit=50`);
@@ -465,7 +468,7 @@ const SA_STATE_MAP = {
 };
 
 function saOrderRecord(order) {
-  const record = el("div", "plugin-record");
+  const record = el("article", "plugin-record plugin-account");
   const head = el("div", "plugin-record-head");
   const [stateKey, status] = SA_STATE_MAP[order.state] ?? SA_STATE_MAP.pending;
   head.append(recordStatus(t(stateKey), status), el("strong", null, `${order.service || "—"} · ${order.country ?? "—"}`));
@@ -503,7 +506,6 @@ function saOrderRecord(order) {
     else toast(result.body.error || t("sa.orders.syncFailed"), { tone: "danger" });
   });
   actions.append(refresh);
-  const dangerActions = actionRow();
   if (order.state === "pending" || order.state === "purchased" || order.state === "waiting") {
     const cancel = button("sa.orders.cancel", "danger");
     onAction(cancel, async () => {
@@ -518,7 +520,7 @@ function saOrderRecord(order) {
       if (result.ok) toast(t("sa.orders.canceled"));
       else toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     });
-    dangerActions.append(cancel);
+    actions.append(cancel);
     const complete = button("sa.orders.complete", "danger");
     onAction(complete, async () => {
       const confirmed = await openModal({
@@ -531,7 +533,7 @@ function saOrderRecord(order) {
       if (result.ok) toast(t("sa.orders.completed"));
       else toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     });
-    dangerActions.append(complete);
+    actions.append(complete);
   }
   if (order.state === "unknown") {
     const reconcile = button("sa.orders.reconcile", "danger");
@@ -540,9 +542,8 @@ function saOrderRecord(order) {
       if (result.ok) toast(t("sa.orders.reconciled"));
       else toast(result.body.error || t("sa.orders.reconcileFailed"), { tone: "danger" });
     });
-    dangerActions.append(reconcile);
+    actions.append(reconcile);
   }
   record.append(actions);
-  if (dangerActions.childElementCount) record.append(dangerActions);
   return record;
 }

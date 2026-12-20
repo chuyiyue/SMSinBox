@@ -51,6 +51,17 @@ describe("plugin config panels (plugins page)", () => {
     expect(users).not.toContain("attachPluginPanel");
   });
 
+  it("groups activation and account actions with the settings they control", () => {
+    const plugins = readFileSync("public/plugins.js", "utf8");
+    const [, , gv, sms] = sources;
+    expect(plugins).toContain("titleGroup.append(heading, phaseBadge)");
+    expect(plugins).toContain("actions.append(enable, close)");
+    expect(gv).toContain('toolbar.append(el("h3", "plugin-group-title", t("gv.tab.addresses")), add)');
+    expect(gv).toContain("panel.append(inbox, setup)");
+    expect(gv).toContain("actions.append(remove);\n  record.append(actions)");
+    expect(sms).toContain("actions.append(remove);\n  record.append(actions, advanced)");
+  });
+
   it("translates every panel string in both locales", () => {
     const keys = new Set<string>(PANEL_DYNAMIC_KEYS);
     for (const source of sources) {

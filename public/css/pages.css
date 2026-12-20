@@ -1414,15 +1414,9 @@ html[lang="en"] .device-detail-tabs .tab { padding: 0 10px; }
    padding keeps the 12px breathing room when the card is content-height. */
 .plugin-card-foot { margin-top: auto; padding-top: var(--space-3); }
 
-/* The plugin drawer reuses the shared ui-drawer; only the panel is wider so
-   the parameter panels keep their tab layout. */
 .plugin-drawer .ui-drawer-panel { width: min(680px, 100%); }
 
-.plugin-panel {
-  min-width: 0;
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border);
-}
+.plugin-panel { min-width: 0; }
 .plugin-tabs { display: flex; flex-wrap: nowrap; gap: var(--space-1); margin: 0 0 var(--space-3); }
 .plugin-tabs > button { flex: 1; padding-inline: var(--space-2); white-space: nowrap; }
 .plugin-fold { margin-top: var(--space-3); }
@@ -1536,7 +1530,6 @@ button.plugin-status {
 .plugin-inline { align-items: end; }
 .plugin-inline > :first-child { min-width: 0; flex: 1; }
 .plugin-inline > button { white-space: nowrap; }
-.plugin-toolbar { margin-bottom: var(--space-3); }
 .plugin-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1549,7 +1542,6 @@ button.plugin-status {
 .plugin-inline-form { display: flex; align-items: end; }
 .plugin-inline-form .filter-field { flex: 1; }
 .plugin-inline-form > button { white-space: nowrap; }
-.plugin-record:has(+ .plugin-group-title) { margin-bottom: var(--space-3); }
 
 .plugin-settings [aria-busy="true"],
 .plugin-panel [aria-busy="true"],
@@ -1557,7 +1549,7 @@ button.plugin-status {
 .plugin-settings button[aria-busy="true"],
 .plugin-panel button[aria-busy="true"],
 .plugin-dialog button[aria-busy="true"] { position: relative; }
-:is(.plugin-settings, .plugin-panel, .plugin-dialog) button[aria-busy="true"]::after {
+:is(.plugin-settings, .plugin-panel, .plugin-dialog, .plugin-header-actions) button[aria-busy="true"]::after {
   content: "";
   position: absolute;
   inset-inline: var(--space-2);
@@ -1572,7 +1564,7 @@ button.plugin-status {
   to { transform: scaleX(.9); }
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(.plugin-settings, .plugin-panel, .plugin-dialog) button[aria-busy="true"]::after { animation: none; }
+  :is(.plugin-settings, .plugin-panel, .plugin-dialog, .plugin-header-actions) button[aria-busy="true"]::after { animation: none; }
 }
 @media (max-width: 639px) {
   .plugin-actions > :is(button, .button),
@@ -1596,4 +1588,58 @@ button.plugin-status {
 }
 .plugin-disabled-hint { margin-top: 8px; }
 
+.plugin-drawer .ui-drawer-body { background: light-dark(var(--surface-raised), var(--bg)); }
+.plugin-drawer .ui-drawer-head { align-items: center; }
+.plugin-drawer-title,
+.plugin-header-actions,
+.plugin-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.plugin-drawer-title { flex-wrap: wrap; min-width: 0; }
+.plugin-header-actions { flex: none; }
+.plugin-header-actions > button { position: relative; white-space: nowrap; }
+[data-plugin-enable][aria-busy="true"] { cursor: progress; }
+[data-plugin-enable].btn-disable {
+  background: light-dark(var(--accent-button), var(--bg-sunken));
+  color: light-dark(var(--on-accent), var(--text));
+  border-color: light-dark(transparent, var(--border-strong));
+}
+[data-plugin-enable].btn-disable:hover {
+  background: light-dark(var(--accent-button-hover), var(--surface-hover));
+}
+.plugin-group { display: grid; gap: var(--space-2); }
+.plugin-group + .plugin-group,
+.plugin-order-list { margin-top: var(--space-4); }
+.plugin-group-head { justify-content: space-between; }
+.plugin-group-head > button { flex: none; }
+.plugin-setup > .plugin-fold { margin: 0; }
+.plugin-account {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.plugin-account + .plugin-account { border-top: 1px solid var(--border); }
+.plugin-tab-panel > .plugin-account + .plugin-account { margin-top: var(--space-2); }
+.plugin-account > :is(.plugin-record-head, .plugin-kv, .plugin-form) { margin: 0; }
+.plugin-account .plugin-record-head { flex-wrap: nowrap; }
+.plugin-account-address { align-items: center; }
+.plugin-account .plugin-kv { font-size: var(--fs-xs); align-items: baseline; }
+.plugin-account .plugin-kv dd { color: var(--text-2); }
+.plugin-account > [data-balance-line]:empty { display: none; }
+.plugin-account > .plugin-actions { justify-content: flex-start; margin: 0; }
+.plugin-account > .plugin-actions > :not(.danger) + .danger { margin-inline-start: auto; }
+.plugin-account > .plugin-fold { margin: 0; background: var(--bg); }
+
+@media (max-width: 639px) {
+  .plugin-drawer .ui-drawer-head { padding-inline: var(--space-4); }
+  .plugin-panel .plugin-actions > :is(button, .button) { flex: 1 1 0; }
+  .plugin-account > .plugin-actions > button { padding-inline: var(--space-1); min-width: 0; }
+  .plugin-account > .plugin-actions > :not(.danger) + .danger { margin-inline-start: var(--space-1); }
+  .plugin-inline-form .filter-field { min-width: 0; }
 }

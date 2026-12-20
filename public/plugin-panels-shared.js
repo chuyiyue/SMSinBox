@@ -17,6 +17,13 @@ function button(labelKey, className = "secondary", title) {
   return node;
 }
 
+function paintEnable(control, enabled) {
+  control.classList.toggle("btn-enable", !enabled);
+  control.classList.toggle("btn-disable", enabled);
+  control.dataset.enabled = String(enabled);
+  control.textContent = t(enabled ? "notify.disable" : "notify.enable");
+}
+
 function field(labelText, input) {
   const caption = el("span", "filter-label", labelText);
   if (input.classList.contains("select-field")) {
@@ -217,4 +224,4 @@ function collectConfigValues(form) {
   return values;
 }
 
-export { el, button, field, actionRow, infoBubble, recordStatus, withBusy, onAction, onSubmit, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows, moneyReference, newUuid, configField, collectConfigValues };
+export { el, button, paintEnable, field, actionRow, infoBubble, recordStatus, withBusy, onAction, onSubmit, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows, moneyReference, newUuid, configField, collectConfigValues };
