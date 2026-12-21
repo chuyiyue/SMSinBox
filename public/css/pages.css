@@ -204,6 +204,7 @@
   display: block;
   width: 62%;
   height: 62%;
+  aspect-ratio: 1 / 1;
   object-fit: contain;
 }
 /* The system (default) avatar uses the app icon, a full-bleed design:

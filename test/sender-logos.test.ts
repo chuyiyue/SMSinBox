@@ -72,25 +72,48 @@ describe("sender logo matching", () => {
     expect(senderLogoSlug(null)).toBeNull();
   });
 
-  it("ships a self-contained inline SVG logo for every matched brand", () => {
+  it("ships a self-contained local logo for every matched brand", () => {
     const avatars = readFileSync("public/inbox-avatars.js", "utf8");
     const tableStart = avatars.indexOf("SENDER_LOGOS");
     const table = avatars.slice(tableStart, avatars.indexOf("];", tableStart));
     const slugs = [...table.matchAll(/\["([a-z0-9]+)", \[/g)].map((match) => match[1]);
     expect(new Set(slugs).size).toBe(slugs.length);
+    const pngSlugs = new Set(["gotyme", "ifast", "nala", "skrill", "voxi", "yonder"]);
     for (const slug of slugs) {
-      const path = `public/logos/${slug}.svg`;
+      const ext = pngSlugs.has(slug) ? "png" : "svg";
+      const path = `public/logos/${slug}.${ext}`;
       expect(existsSync(path), path).toBe(true);
-      const svg = readFileSync(path, "utf8");
-      expect(svg, path).toMatch(/^<svg[\s\S]*<\/svg>\s*$/);
-      expect(svg, path).toContain('xmlns="http://www.w3.org/2000/svg"');
-      const markup = svg.replace(/xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, "");
-      expect(markup, path).not.toMatch(/https?:\/\//i);
-      expect(svg, path).not.toContain("<image");
+      const asset = readFileSync(path);
+      if (ext === "svg") {
+        const svg = asset.toString("utf8");
+        expect(svg, path).toMatch(/^<svg[\s\S]*<\/svg>\s*$/);
+        expect(svg, path).toContain('xmlns="http://www.w3.org/2000/svg"');
+        const markup = svg.replace(/xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g, "");
+        expect(markup, path).not.toMatch(/https?:\/\//i);
+        expect(svg, path).not.toContain("<image");
+      } else {
+        expect(asset.subarray(0, 8).toString("hex"), path).toBe("89504e470d0a1a0a");
+      }
     }
-    for (const slug of ["chinaunicom", "skrill", "experian", "ifast", "roaminginfo", "globe", "bunq", "yonder", "worldremit", "voxi", "nala", "gotyme", "creditkarma", "clearscore"]) {
+    for (const slug of ["chinaunicom", "experian", "roaminginfo", "globe", "bunq", "worldremit", "creditkarma", "clearscore"]) {
       expect(existsSync(`public/logos/${slug}.svg`), slug).toBe(true);
     }
+    for (const slug of pngSlugs) {
+      expect(existsSync(`public/logos/${slug}.png`), slug).toBe(true);
+      expect(existsSync(`public/logos/${slug}.svg`), `${slug}.svg removed`).toBe(false);
+    }
+  });
+
+  it("lazy-loads sender logos with fixed square dimensions to avoid layout shift", () => {
+    const avatars = readFileSync("public/inbox-avatars.js", "utf8");
+    expect(avatars).toContain('img.loading = "lazy"');
+    expect(avatars).toContain('img.decoding = "async"');
+    expect(avatars).toContain("img.width = 22");
+    expect(avatars).toContain("img.height = 22");
+    const components = readFileSync("public/css/components.css", "utf8");
+    expect(components).toMatch(/\.avatar\s*\{[^}]*aspect-ratio:\s*1 \/ 1/);
+    const pages = readFileSync("public/css/pages.css", "utf8");
+    expect(pages).toMatch(/\.avatar \.avatar-logo\s*\{[^}]*aspect-ratio:\s*1 \/ 1/);
   });
 });
 

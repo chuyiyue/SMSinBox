@@ -1061,8 +1061,10 @@ describe("site consistency", () => {
     const table = avatars.slice(tableStart, avatars.indexOf("];", tableStart));
     const slugs = [...table.matchAll(/\["([a-z0-9]+)", \[/g)].map((match) => match[1]);
     expect(slugs.length).toBe(53);
+    const pngSlugs = new Set(["gotyme", "ifast", "nala", "skrill", "voxi", "yonder"]);
     for (const slug of slugs) {
-      expect(existsSync(`public/logos/${slug}.svg`), `public/logos/${slug}.svg`).toBe(true);
+      const ext = pngSlugs.has(slug) ? "png" : "svg";
+      expect(existsSync(`public/logos/${slug}.${ext}`), `public/logos/${slug}.${ext}`).toBe(true);
     }
     // Alias coverage anchors: old names and regional senders fold in.
     expect(table).toContain('"twitter"');
