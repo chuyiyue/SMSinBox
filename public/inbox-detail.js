@@ -12,6 +12,7 @@ import {
   toast,
 } from "./common.js";
 import { t } from "./i18n.js";
+import { avatarNode } from "./inbox-avatars.js";
 import { hasTranslation, shownContent, state, translatedTag, unreadable } from "./inbox-core.js";
 import { messageSourceLabel } from "./inbox-sources.js";
 
@@ -51,7 +52,7 @@ export function buildDetail(message) {
   const meta = document.createElement("div");
   meta.className = "ui-drawer-meta message-detail-meta";
   meta.append(
-    detailRow(t("inbox.fromLabel"), message.from_number || t("inbox.unknownSender")),
+    detailRow(t("inbox.fromLabel"), message.from_number || t("inbox.unknownSender"), avatarNode(message, state.devices || [])),
     detailRow(t("inbox.device"), message.device_name || message.device_id || t("inbox.unknownDevice")),
     detailRow(t("inbox.source"), messageSourceLabel(message.source_type || "device")),
   );
@@ -164,7 +165,7 @@ function cardCopyButton(label, value, doneText) {
   return button;
 }
 
-function detailRow(label, value) {
+function detailRow(label, value, leading) {
   const row = document.createElement("div");
   row.className = "ui-drawer-meta-row";
   const dt = document.createElement("span");
@@ -172,7 +173,14 @@ function detailRow(label, value) {
   dt.textContent = label;
   const dd = document.createElement("span");
   dd.className = "ui-drawer-meta-value";
-  dd.textContent = value;
+  if (leading) {
+    dd.classList.add("has-avatar");
+    const text = document.createElement("span");
+    text.textContent = value;
+    dd.append(leading, text);
+  } else {
+    dd.textContent = value;
+  }
   row.append(dt, dd);
   return row;
 }
