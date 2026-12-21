@@ -1060,7 +1060,7 @@ describe("site consistency", () => {
     const tableStart = avatars.indexOf("SENDER_LOGOS");
     const table = avatars.slice(tableStart, avatars.indexOf("];", tableStart));
     const slugs = [...table.matchAll(/\["([a-z0-9]+)", \[/g)].map((match) => match[1]);
-    expect(slugs.length).toBe(39);
+    expect(slugs.length).toBe(53);
     for (const slug of slugs) {
       expect(existsSync(`public/logos/${slug}.svg`), `public/logos/${slug}.svg`).toBe(true);
     }

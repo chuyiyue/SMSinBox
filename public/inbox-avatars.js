@@ -76,6 +76,20 @@ const SENDER_LOGOS = [
   ["tmobile", ["tmobile"]],
   ["linkedin", ["linkedin"]],
   ["openai", ["openai", "chatgpt"]],
+  ["chinaunicom", ["10010", "chinaunicom", "unicom"]],
+  ["skrill", ["skrill"]],
+  ["experian", ["experian"]],
+  ["ifast", ["ifast", "ifastgb", "ifastglobalbank"]],
+  ["roaminginfo", ["roaminginfo"]],
+  ["globe", ["globe", "globetelecom"]],
+  ["bunq", ["bunq"]],
+  ["yonder", ["yonder"]],
+  ["worldremit", ["worldremit"]],
+  ["voxi", ["voxi"]],
+  ["nala", ["nala"]],
+  ["gotyme", ["gotyme", "gotymebank"]],
+  ["creditkarma", ["creditkarma"]],
+  ["clearscore", ["clearscore", "cscore"]],
 ];
 const SENDER_LOGO_MAP = new Map();
 for (const [slug, aliases] of SENDER_LOGOS) {
@@ -86,6 +100,31 @@ export function senderLogoSlug(from) {
   const normalized = String(from ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
   if (!normalized) return null;
   return SENDER_LOGO_MAP.get(normalized) ?? null;
+}
+
+// Numeric shortcodes, gateways and urn senders with no brand match get the
+// generic SMS icon instead of a guessed logo or the device platform icon.
+export function isNumericSenderId(from) {
+  const text = String(from ?? "").trim();
+  if (!text) return false;
+  if (/^urn:/i.test(text)) return true;
+  return /^[+\d][\d\s().-]*$/.test(text);
+}
+
+export function senderInitials(from) {
+  const text = String(from ?? "").trim();
+  if (!text) return "";
+  const words = text.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+  const compact = text.replace(/[^A-Za-z0-9]/g, "");
+  return compact.slice(0, 2).toUpperCase();
+}
+
+export function senderTone(from) {
+  const text = String(from ?? "");
+  let hash = 0;
+  for (const ch of text) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  return (hash % 6) + 1;
 }
 
 function logoImg(src) {
@@ -129,8 +168,22 @@ export function avatarNode(message, devices) {
     node.append(img);
     return node;
   }
-  // No country to infer (no + prefix, or an alphanumeric sender id):
-  // fall back to the platform icon of the device that received it.
+  // Unrecognized numeric/shortcode/gateway senders share one neutral SMS
+  // glyph rather than guessing a brand.
+  if (isNumericSenderId(from)) {
+    node.innerHTML = `<svg class="avatar-sender-icon" viewBox="0 0 24 24"><use href="/icons.svg#icon-sender-generic"/></svg>`;
+    return node;
+  }
+  // Unknown alphanumeric senders get a tinted initials disc.
+  const initials = senderInitials(from);
+  if (initials) {
+    node.classList.add("avatar-initials");
+    node.dataset.tone = String(senderTone(from));
+    node.textContent = initials;
+    return node;
+  }
+  // No sender id to work with: fall back to the platform icon of the device
+  // that received it.
   const device = devices.find((item) => item.id === message?.device_id);
   const icon = sidebarDeviceIcon(device);
   node.innerHTML = `<svg class="avatar-type-icon" viewBox="0 0 24 24"><use href="/icons.svg#${icon}"/></svg>`;

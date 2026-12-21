@@ -215,7 +215,8 @@
   border-radius: 50%;
   object-fit: cover;
 }
-.avatar .avatar-type-icon {
+.avatar .avatar-type-icon,
+.avatar .avatar-sender-icon {
   width: 60%;
   height: 60%;
   color: var(--text-3);
@@ -224,6 +225,10 @@
   stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+.avatar.avatar-initials {
+  font-size: 13px;
+  letter-spacing: 0.02em;
 }
 .sender-line { grid-area: sender; display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .unread-dot {
@@ -403,6 +408,15 @@
   gap: var(--space-1);
   padding-bottom: var(--space-3);
   border-bottom: 1px solid var(--border);
+}
+.message-detail-meta .ui-drawer-meta-value.has-avatar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.message-detail-meta .avatar {
+  width: 24px;
+  height: 24px;
 }
 
 .content {
