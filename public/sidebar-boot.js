@@ -33,9 +33,9 @@
   // the single source for the brand, nav shell, device section, and the
   // account footer; renderNav() then fills the nav from the registry.
   var SIDEBAR_CHROME =
-    '<a class="brand" href="/">' +
-    '<span class="mark" aria-hidden="true"><img class="mark-light" src="/logo-light.svg" width="36" height="36" alt="" /><img class="mark-dark" src="/logo-dark.svg" width="36" height="36" alt="" /></span>' +
-    '<span class="brand-name">inSMS</span>' +
+    '<a class="brand brand-wordmark" href="/" aria-label="inSMS">' +
+    '<span class="mark" aria-hidden="true"><img src="/logo-dark.svg" width="36" height="36" alt="" /></span>' +
+    '<span class="brand-name">SMS</span>' +
     "</a>" +
     '<nav class="sidebar-nav" aria-label="主导航" data-i18n-attr="aria-label:nav.main"></nav>' +
     '<div class="sidebar-devices" aria-label="设备" data-i18n-attr="aria-label:nav.deviceList">' +

@@ -216,9 +216,13 @@ describe("site consistency", () => {
     const boot = readFileSync("public/sidebar-boot.js", "utf8");
     expect(boot).toContain("SIDEBAR_CHROME");
     expect(boot).toContain("renderSidebarChrome()");
-    expect(boot).toContain('src="/logo-light.svg"');
+    // Sidebar wordmark: orange in glyph followed by SMS, so the brand name
+    // does not repeat the "in" (logo-light stays on the 404 page).
+    expect(boot).toContain('class="brand brand-wordmark"');
     expect(boot).toContain('src="/logo-dark.svg"');
-    expect(boot).toContain("inSMS");
+    expect(boot).not.toContain('src="/logo-light.svg"');
+    expect(boot).toContain('<span class="brand-name">SMS</span>');
+    expect(boot).not.toContain('<span class="brand-name">inSMS</span>');
     expect(boot).toContain('id="sidebar-devices"');
     // The device section is a plain capped list now: no collapse toggle.
     expect(boot).not.toContain("sidebar-devices-toggle");

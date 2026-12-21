@@ -45,6 +45,29 @@
 
 .brand-name { font-size: 1.375rem; }
 
+/* Sidebar brand is one two-color wordmark: the orange in glyph followed by
+   the foreground-colored SMS, matching the login wordmark's weight. */
+.sidebar .brand-wordmark {
+  align-items: baseline;
+  gap: 2px;
+  color: var(--sidebar-text-strong);
+}
+.sidebar .brand-wordmark .mark {
+  width: 36px;
+  height: 36px;
+  border-radius: initial;
+  overflow: visible;
+}
+.sidebar .brand-wordmark .mark img {
+  transform: translateY(3px);
+}
+.sidebar .brand-wordmark .brand-name {
+  font-size: 2.125rem;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
 /* The sidebar mark swaps between the light-background app icon and the
    orange transparent glyph for dark themes. */
 .mark {
