@@ -25,8 +25,8 @@ describe("PWA shell", () => {
     const tokens = readFileSync("public/css/tokens.css", "utf8");
     const base = readFileSync("public/css/base.css", "utf8");
 
-    expect(manifest.name).toBe("SMSinBox");
-    expect(manifest.short_name).toBe("SMSinBox");
+    expect(manifest.name).toBe("inSMS");
+    expect(manifest.short_name).toBe("inSMS");
     expect(manifest.description).toBe(pkg.description);
     expect(manifest.start_url).toBe("/");
     expect(manifest.scope).toBe("/");
@@ -72,7 +72,7 @@ describe("PWA shell", () => {
     for (const file of ["style.css", "css/base.css", "css/components.css", "css/pages.css", "css/shell.css", "css/tokens.css"]) {
       expect(sw).toContain(`"/${file}"`);
     }
-    for (const file of ["logo.png", "icon-192.png", "icon-512.png", "icons.svg", "manifest.json"]) {
+    for (const file of ["logo-light.svg", "logo-dark.svg", "logo-fill.png", "favicon.ico", "favicon.svg", "favicon-32.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "icons.svg", "manifest.json"]) {
       expect(sw).toContain(`"/${file}"`);
     }
     const precache = sw.slice(sw.indexOf("const PRECACHE"), sw.indexOf("];"));
@@ -84,7 +84,8 @@ describe("PWA shell", () => {
       const html = readFileSync(file, "utf8");
       expect(html, file).toContain('<link rel="manifest" href="/manifest.json" />');
       expect(html, file).toContain('<meta name="theme-color" content="#f7f7f8" />');
-      expect(html, file).toContain('<link rel="apple-touch-icon" href="/logo.png" />');
+      expect(html, file).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png" />');
+      expect(html, file).toContain('<link rel="icon" href="/favicon.svg" type="image/svg+xml" />');
       expect(html, file).toContain('<script src="/pwa.js"></script>');
       const head = html.slice(html.indexOf("<head>"), html.indexOf("</head>"));
       expect(head.indexOf('src="/pwa.js"'), file).toBeGreaterThan(-1);

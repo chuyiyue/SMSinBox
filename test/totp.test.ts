@@ -84,9 +84,9 @@ describe("TOTP", () => {
 
   it("builds an otpauth URI that authenticator apps understand", () => {
     const uri = totpUri(secret, "admin");
-    expect(uri.startsWith("otpauth://totp/SMSinBox%3Aadmin?")).toBe(true);
+    expect(uri.startsWith("otpauth://totp/inSMS%3Aadmin?")).toBe(true);
     expect(uri).toContain(`secret=${secret}`);
-    expect(uri).toContain("issuer=SMSinBox");
+    expect(uri).toContain("issuer=inSMS");
     expect(uri).toContain(`digits=${TOTP_DIGITS}`);
     expect(uri).toContain("period=30");
     expect(uri).toContain("algorithm=SHA1");

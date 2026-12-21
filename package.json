@@ -1,8 +1,8 @@
 {
-  "name": "smsinbox",
-  "version": "0.2.56",
+  "name": "insms",
+  "version": "0.2.57",
   "private": true,
-  "description": "自部署短信转发网关：Cloudflare Workers + D1 + 静态收件箱",
+  "description": "inSMS 自部署短信转发网关：Cloudflare Workers + D1 + 静态收件箱",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",

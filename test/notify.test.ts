@@ -1121,7 +1121,7 @@ describe("bark custom headers", () => {
       device_key: "abcd1234",
       title: "验证码 123456",
       body: "正文",
-      group: "SMSinBox",
+      group: "inSMS",
     });
   });
 
@@ -1163,7 +1163,7 @@ describe("bark custom headers", () => {
       device_key: "abcd1234",
       title: "验证码 123456",
       body: "正文",
-      group: "SMSinBox",
+      group: "inSMS",
     });
   });
 

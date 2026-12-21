@@ -145,7 +145,7 @@ describe("shortcut plist", () => {
     expect(plist).not.toContain("/api/v1/sms");
     expect(plist).not.toContain("/api/v1/ingest/");
     expect(plist).toContain("信息包含一个空格");
-    expect(plist).toContain("SMSinBox Next");
+    expect(plist).toContain("inSMS Next");
     expect(plist).toContain("信息 › 内容");
     expect(plist).toContain("默认关闭");
     expect(plist).toContain("立即运行");
@@ -319,7 +319,7 @@ describe("device test message", () => {
     expect(payload.ok).toBe(true);
     expect(payload.code).toBe("654321");
     expect(JSON.stringify(payload)).not.toContain("序号");
-    const inserted = script.state.binds.find((args) => args.includes("SMSinBox"));
+    const inserted = script.state.binds.find((args) => args.includes("inSMS"));
     expect(inserted?.[11]).toBe(0);
     expect(String(inserted?.[4])).toContain("654321");
     expect(logs.join("")).not.toContain("654321");

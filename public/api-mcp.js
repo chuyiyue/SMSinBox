@@ -325,7 +325,7 @@ export function start() {
   const mcpConfig = JSON.stringify(
     {
       mcpServers: {
-        smsinbox: {
+        insms: {
           url: mcpUrl,
           headers: {
             Authorization: "Bearer <token>",

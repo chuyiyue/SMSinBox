@@ -22,7 +22,7 @@ const INGEST_PREFIX = "/api/v1/ingest/";
 const PUSH_TOKEN_PATTERN = /^(?:psh_[A-Za-z0-9_-]+|[0-9a-f]{32})$/;
 
 export function buildTestSms(nonce: string): string {
-  return `SMSinBox 测试短信。验证码 654321。序号 ${nonce}`;
+  return `inSMS 测试短信。验证码 654321。序号 ${nonce}`;
 }
 
 // Reject before hashing. The charset is either the legacy psh_ base64url

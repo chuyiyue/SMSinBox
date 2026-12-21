@@ -1,7 +1,7 @@
 {
-  "name": "SMSinBox",
-  "short_name": "SMSinBox",
-  "description": "自部署短信转发网关：Cloudflare Workers + D1 + 静态收件箱",
+  "name": "inSMS",
+  "short_name": "inSMS",
+  "description": "inSMS 自部署短信转发网关：Cloudflare Workers + D1 + 静态收件箱",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

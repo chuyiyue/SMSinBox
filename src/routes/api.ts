@@ -1303,7 +1303,7 @@ async function testNotification(request: Request, env: Env, rawId: string): Prom
   const row = await findNotifyChannel(env.DB, user.id, id);
   const channel = row ? channelFromRow(row) : null;
   if (!channel) return json({ ok: false, error: "渠道不存在" }, 404);
-  const payload = { title: "SMSinBox 测试", text: "这是一条测试通知，不包含短信内容" };
+  const payload = { title: "inSMS 测试", text: "这是一条测试通知，不包含短信内容" };
   const channels = [channel];
   // B05: the test button has its own light budget (per channel per 5 min);
   // it never touches the channel's delivery guard state, so a cooling or
@@ -1378,7 +1378,7 @@ async function testDevice(request: Request, env: Env, ctx: WaitCtx, rawId: strin
   const now = Date.now();
   const nonce = crypto.randomUUID().slice(0, 8);
   const content = buildTestSms(nonce);
-  const from = "SMSinBox";
+  const from = "inSMS";
   const keys = await resolveDedupKeys(env, contentKey);
   if (keys.state === "unavailable") return json({ ok: false, error: DEDUP_UNAVAILABLE }, 503);
   const plan = await planMessageDedup(keys, { deviceId: device.id, from, content, receivedAt: now });

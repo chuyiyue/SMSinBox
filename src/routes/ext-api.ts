@@ -509,7 +509,7 @@ export function getOpenApiSpec(): Record<string, unknown> {
   return {
     openapi: "3.0.3",
     info: {
-      title: "SMSinBox External API",
+      title: "inSMS External API",
       version: APP_VERSION,
       description:
         "External REST API for SMS messages, verification codes (OTP), and devices: reads and status for every token, plus device creation and push-URL management for tokens holding the devices:create / devices:push permissions",

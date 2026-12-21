@@ -679,7 +679,7 @@ async function deliverOne(channel: StoredChannel, payload: NotifyText, deps: Not
         device_key: config.device_key,
         title: payload.title,
         body: payload.text,
-        group: "SMSinBox",
+        group: "inSMS",
       }, undefined, config.headers);
     } catch (error) {
       if (error instanceof NotifyDeliveryError) throw error;
@@ -708,7 +708,7 @@ async function deliverOne(channel: StoredChannel, payload: NotifyText, deps: Not
           },
           {
             tag: "note",
-            elements: [{ tag: "plain_text", content: "来自 SMSinBox" }],
+            elements: [{ tag: "plain_text", content: "来自 inSMS" }],
           },
         ],
       },

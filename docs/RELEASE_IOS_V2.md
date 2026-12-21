@@ -90,7 +90,7 @@
 - `npm test` 含 `test/release.integration.test.ts`。该文件用本地 D1 应用上述迁移，再走登录、旧行补签、Bearer、推送链接、轮换、撤销、HMAC、删除和保留任务。
 - `npx tsc --noEmit`。
 - 应用日志把 `/api/v1/ingest/<密钥>` 收成 `/api/v1/ingest/:secret`，不记录查询串。
-- 推荐安装走文档中的 iCloud 分享链接（SMSinBox Next）。未签名备用模板由生成器产出，下载结果仍不含 `icloud.com/shortcuts` URL；链接写在文档与设备页。
+- 推荐安装走文档中的 iCloud 分享链接（inSMS Next）。未签名备用模板由生成器产出，下载结果仍不含 `icloud.com/shortcuts` URL；链接写在文档与设备页。
 - Android 和旧快捷指令仍指向 `/api/v1/sms`。
 
 本环境没有 iPhone，也没有浏览器自动化。快捷指令能否导入、自动化开关、锁定时运行，要在操作者自己的手机上确认。

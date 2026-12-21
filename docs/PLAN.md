@@ -1,4 +1,4 @@
-# SMSinBox 开发方案（摘要）
+# inSMS 开发方案（摘要）
 
 自部署短信转发网关：iOS 快捷指令、Android SmsForwarder、其他设备 POST 短信到 Cloudflare Worker，存 D1，网页收件箱查看。免费套餐可跑、一键部署、单用户优先。TypeScript。
 

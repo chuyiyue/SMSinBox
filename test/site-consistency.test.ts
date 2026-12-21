@@ -216,8 +216,9 @@ describe("site consistency", () => {
     const boot = readFileSync("public/sidebar-boot.js", "utf8");
     expect(boot).toContain("SIDEBAR_CHROME");
     expect(boot).toContain("renderSidebarChrome()");
-    expect(boot).toContain('src="/logo.png"');
-    expect(boot).toContain("SMSinBox");
+    expect(boot).toContain('src="/logo-light.svg"');
+    expect(boot).toContain('src="/logo-dark.svg"');
+    expect(boot).toContain("inSMS");
     expect(boot).toContain('id="sidebar-devices"');
     // The device section is a plain capped list now: no collapse toggle.
     expect(boot).not.toContain("sidebar-devices-toggle");
@@ -245,11 +246,17 @@ describe("site consistency", () => {
       const html = readFileSync(file, "utf8");
       expect(html).toContain('class="auth-body"');
       expect(html).toContain('class="auth-card"');
-      // Login centers the brand row with an extra auth-brand class; 404
-      // keeps the plain brand. Both must carry the brand element.
+      // Login centers the two-color wordmark; 404 keeps the plain brand with
+      // the theme-adapted logo mark. Both must carry the brand element.
       expect(html).toMatch(/class="brand(\s|")/);
-      expect(html).toContain('src="/logo.png"');
     }
+    const login = readFileSync("public/login.html", "utf8");
+    expect(login).toContain('class="auth-title wordmark"');
+    expect(login).toContain('<span class="wordmark-in">in</span><span class="wordmark-sms">SMS</span>');
+    const notFound = readFileSync("public/404.html", "utf8");
+    expect(notFound).toContain('src="/logo-light.svg"');
+    expect(notFound).toContain('src="/logo-dark.svg"');
+    expect(notFound).toContain('brand-name">inSMS</span>');
   });
 
   it("keeps tab and segment hovers off the black accent button hover", () => {
@@ -782,8 +789,8 @@ describe("site consistency", () => {
     for (const heading of ["管理员账号", "会话管理", "两步验证", "系统信息"]) {
       expect(html).toContain(heading);
     }
-    expect(html).toMatch(/<title[^>]*>系统管理 · SMSinBox<\/title>/);
-    expectCopy(html, "users.documentTitle", "系统管理 · SMSinBox");
+    expect(html).toMatch(/<title[^>]*>系统管理 · inSMS<\/title>/);
+    expectCopy(html, "users.documentTitle", "系统管理 · inSMS");
     expect(html).toMatch(/<h1 class="topbar-title"[^>]*>系统管理<\/h1>/);
     expect(MESSAGES["zh-CN"]["nav.users"]).toBe("系统管理");
     // The only username surface is the display-only profile nickname form;
@@ -1043,7 +1050,7 @@ describe("site consistency", () => {
     const avatars = readFileSync("public/inbox-avatars.js", "utf8");
     expect(avatars).toContain("senderLogoSlug");
     expect(avatars).toContain("/logos/");
-    expect(avatars).toContain('"/logo-full.png"');
+    expect(avatars).toContain('"/logo-fill.png"');
 
     // Every brand the sender table can produce ships its logo file.
     const tableStart = avatars.indexOf("SENDER_LOGOS");
@@ -1059,16 +1066,17 @@ describe("site consistency", () => {
     expect(table).toContain('"hsbcuk"');
     expect(table).toContain('"vodafoneuk"');
 
-    // Priority inside the row renderer: brand logo first, the SMSinBox
+    // Priority inside the row renderer: brand logo first, the inSMS
     // system logo second, the country flag only after both.
     const avatarStart = avatars.indexOf("function avatarNode");
     const avatar = avatars.slice(avatarStart, avatars.indexOf("\n}", avatarStart));
     const brandAt = avatar.indexOf("senderLogoSlug");
-    const systemAt = avatar.indexOf('"/logo-full.png"');
+    const systemAt = avatar.indexOf('"/logo-fill.png"');
     const flagAt = avatar.indexOf("flagCountryForNumber");
     expect(brandAt).toBeGreaterThan(-1);
     expect(systemAt).toBeGreaterThan(brandAt);
     expect(flagAt).toBeGreaterThan(systemAt);
+    expect(avatar).toContain('"insms"');
     expect(avatar).toContain('"smsinbox"');
 
     const css = readFileSync("public/css/pages.css", "utf8");
