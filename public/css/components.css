@@ -170,6 +170,7 @@ button.chip.is-copied::after { display: none; }
 .avatar {
   width: 36px;
   height: 36px;
+  aspect-ratio: 1 / 1;
   border-radius: 50%;
   display: grid;
   place-items: center;

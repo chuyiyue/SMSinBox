@@ -96,6 +96,9 @@ for (const [slug, aliases] of SENDER_LOGOS) {
   for (const alias of aliases) SENDER_LOGO_MAP.set(alias, slug);
 }
 
+// Brands whose official asset is a PNG icon rather than an SVG.
+const SENDER_LOGO_PNG = new Set(["gotyme", "ifast", "nala", "skrill", "voxi", "yonder"]);
+
 export function senderLogoSlug(from) {
   const normalized = String(from ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
   if (!normalized) return null;
@@ -132,7 +135,15 @@ function logoImg(src) {
   img.className = "avatar-logo";
   img.src = src;
   img.alt = "";
+  img.width = 22;
+  img.height = 22;
+  img.loading = "lazy";
+  img.decoding = "async";
   return img;
+}
+
+function logoFile(slug) {
+  return `/logos/${slug}.${SENDER_LOGO_PNG.has(slug) ? "png" : "svg"}`;
 }
 
 export function avatarNode(message, devices) {
@@ -144,7 +155,7 @@ export function avatarNode(message, devices) {
   const slug = senderLogoSlug(from);
   if (slug) {
     node.classList.add("has-logo");
-    node.append(logoImg(`/logos/${slug}.svg`));
+    node.append(logoImg(logoFile(slug)));
     return node;
   }
   // Internal test messages come from the system itself: use its logo.
