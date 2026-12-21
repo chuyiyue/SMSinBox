@@ -126,7 +126,7 @@ Android 文档和设备页使用同一个 URL：`https://<origin>/api/v1/sms`，
 4. 文本「Authorization」：`Bearer ` 拼上 token。
 5. `code` 变体在此插入条件：正文包含「验证码」，否则包含 `code`，否则停止。
 6. 「获取 URL 内容」：POST、JSON、`Authorization` 与 `Content-Type: application/json`。字段 `from`（扩展输入的 Sender）、`content`（快捷指令输入）、`timestamp`（当前日期）、`device` 固定 `iOS`。
-7. 通知标题 SMSinBox，正文「已转发」。
+7. 通知标题 inSMS，正文「已转发」。
 
 `all` 变体自身不过滤，注释要求用户把自动化条件设为「信息包含一个空格」。`code` 变体在快捷指令内部停掉非验证码，请求不会发出。
 

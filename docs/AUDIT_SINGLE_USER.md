@@ -1,4 +1,4 @@
-# SMSinBox 批次 0 审计：侧栏稳定性与单用户架构收敛
+# inSMS 批次 0 审计：侧栏稳定性与单用户架构收敛
 
 - **审计分支 / HEAD**：`stage2-audit` @ `452e255`（本 worktree）
 - **审计时间**：2026-10-31（Asia/Singapore）

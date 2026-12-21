@@ -24,7 +24,7 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   color: var(--sidebar-text-strong);
   text-decoration: none;
 }
@@ -43,13 +43,13 @@
   padding: 0;
 }
 
-.brand-name { font-size: var(--fs-lg); }
+.brand-name { font-size: 1.375rem; }
 
-/* The logo artwork is a full-bleed app icon: it fills its container
-   edge-to-edge (no frame, no padding, no background showing around it). */
+/* The sidebar mark swaps between the light-background app icon and the
+   orange transparent glyph for dark themes. */
 .mark {
-  width: 28px;
-  height: 28px;
+  width: 36px;
+  height: 36px;
   flex: none;
   display: block;
   border-radius: 22%;
@@ -60,7 +60,17 @@
   width: 100%;
   height: 100%;
   display: block;
-  object-fit: cover;
+  object-fit: contain;
+}
+
+.mark-dark { display: none; }
+:root[data-theme="dark"] .mark-light { display: none; }
+:root[data-theme="dark"] .mark-dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .mark-light,
+  :root:not([data-theme]) .mark-light { display: none; }
+  :root[data-theme="system"] .mark-dark,
+  :root:not([data-theme]) .mark-dark { display: block; }
 }
 
 .sidebar-nav { display: grid; gap: 4px; }
@@ -116,8 +126,8 @@
    injected by sidebar-boot.js next to the mark. */
 .brand-expand {
   display: none;
-  width: 28px;
-  height: 28px;
+  width: 36px;
+  height: 36px;
   place-items: center;
   border-radius: var(--r-md);
   color: var(--sidebar-text-muted);
@@ -459,11 +469,20 @@
 }
 
 .auth-card .brand { padding: 0; }
-/* Login header is one centered row: logo on the left, big title beside
-   it. No separate brand-name line, so SMSinBox is not shown twice. */
-.auth-brand { justify-content: center; gap: 12px; }
-.auth-brand .mark { width: 40px; height: 40px; }
+/* Login header is a single centered wordmark: orange "in" beside the
+   foreground-colored "SMS", so the brand name appears once. */
+.auth-brand { justify-content: center; gap: 0; }
 .auth-title { margin: 0; font-size: var(--fs-2xl); }
+.auth-title.wordmark {
+  display: inline-flex;
+  align-items: baseline;
+  font-size: clamp(2.75rem, 15vw, 3.5rem);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+}
+.wordmark-in { color: #F48120; }
+.wordmark-sms { color: var(--text); }
 .auth-card form { display: grid; gap: 14px; margin-top: 20px; }
 .auth-card .button, .auth-card button[type="submit"] { width: 100%; }
 .auth-error { margin: 16px 0 0; }

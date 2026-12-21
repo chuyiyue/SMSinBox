@@ -196,7 +196,7 @@ export async function fetchGithubIdentity(
       headers: {
         accept: "application/json",
         "content-type": "application/x-www-form-urlencoded",
-        "user-agent": "SMSinBox",
+        "user-agent": "inSMS",
       },
       body: new URLSearchParams({
         client_id: input.clientId,
@@ -220,7 +220,7 @@ export async function fetchGithubIdentity(
       headers: {
         accept: "application/json",
         authorization: `Bearer ${accessToken}`,
-        "user-agent": "SMSinBox",
+        "user-agent": "inSMS",
       },
       signal,
     });

@@ -1383,9 +1383,9 @@ describe("two-factor login", () => {
       const uri = String(setup.otpauth_uri);
       expect(uri.startsWith("otpauth://totp/")).toBe(true);
       // The authenticator label follows the live profile username, not the login name.
-      expect(uri).toContain("SMSinBox%3AAdmin%20Display");
+      expect(uri).toContain("inSMS%3AAdmin%20Display");
       expect(uri).toContain(`secret=${state.secret}`);
-      expect(uri).toContain("issuer=SMSinBox");
+      expect(uri).toContain("issuer=inSMS");
       expect(uri).toContain("digits=6");
       expect(uri).toContain("period=30");
       expect(setup).toMatchObject({ digits: 6, period: 30, algorithm: "SHA1" });

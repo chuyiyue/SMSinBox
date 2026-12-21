@@ -1,5 +1,5 @@
 // Inbox row avatars, split out of inbox.js (0.2.51): brand logos first,
-// then the SMSinBox system logo, then the country flag, then the device
+// then the inSMS system logo, then the country flag, then the device
 // platform icon.
 import { sidebarDeviceIcon } from "./device-panel.js";
 
@@ -112,9 +112,10 @@ export function avatarNode(message, devices) {
   // The full-bleed variant fills the avatar circle exactly like a flag
   // does; the plain app icon is a squircle with transparent corners and
   // would show the disc behind it at the diagonals.
-  if (String(from ?? "").trim().toLowerCase() === "smsinbox") {
+  const normalizedFrom = String(from ?? "").trim().toLowerCase();
+  if (normalizedFrom === "insms" || normalizedFrom === "smsinbox") {
     node.classList.add("has-logo-fill");
-    const img = logoImg("/logo-full.png");
+    const img = logoImg("/logo-fill.png");
     img.className = "avatar-logo-fill";
     node.append(img);
     return node;

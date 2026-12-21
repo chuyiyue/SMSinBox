@@ -1,6 +1,6 @@
 # 快捷指令模板
 
-推荐安装不依赖本目录的未签名文件，而是打开文档里的 iCloud 分享链接（**SMSinBox Next**，已签名）：
+推荐安装不依赖本目录的未签名文件，而是打开文档里的 iCloud 分享链接（**inSMS Next**，已签名）：
 
 https://www.icloud.com/shortcuts/cdfde24d823a43318ee651bb4d2c9494
 

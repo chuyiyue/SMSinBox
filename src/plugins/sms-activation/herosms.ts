@@ -104,7 +104,7 @@ export async function heroSmsGet(
   try {
     response = await fetch(url.toString(), {
       method: "GET",
-      headers: { accept: "application/json", "user-agent": "SMSinBox/plugin-sms-activation" },
+      headers: { accept: "application/json", "user-agent": "inSMS/plugin-sms-activation" },
       // B01: never follow a redirect. `manual` lets us refuse every 3xx
       // explicitly and cancel the response body instead of leaking the
       // request (and possibly the api_key query param) to another origin.

@@ -109,7 +109,7 @@ export async function beginTotpSetup(request: Request, env: Env): Promise<Respon
     ok: true,
     secret,
     otpauth_uri: totpUri(secret, profileUsername || record.username),
-    issuer: "SMSinBox",
+    issuer: "inSMS",
     digits: TOTP_DIGITS,
     period: TOTP_PERIOD_SECONDS,
     algorithm: "SHA1",

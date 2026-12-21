@@ -6,7 +6,7 @@ export const TOTP_DIGITS = 6;
 export const TOTP_PERIOD_SECONDS = 30;
 export const TOTP_WINDOW_STEPS = 1;
 export const TOTP_SECRET_BYTES = 20;
-export const TOTP_ISSUER = "SMSinBox";
+export const TOTP_ISSUER = "inSMS";
 
 // A pending enrollment is only useful while the operator is typing the code.
 export const TOTP_PENDING_TTL_MS = 15 * 60 * 1000;

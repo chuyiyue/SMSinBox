@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="inSMS">
+  <g fill="none" stroke="#F48120" stroke-width="17" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M24 44v60"/>
+    <path d="M60 44v60"/>
+    <path d="M60 72c0-17 10-27 24-27s24 10 24 27v22l8 16"/>
+  </g>
+  <circle cx="24" cy="22" r="9.5" fill="#F48120"/>
+</svg>

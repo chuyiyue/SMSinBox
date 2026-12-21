@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="images/logo.png" alt="SMSinBox logo" width="128" />
+  <img src="images/logo.png" alt="inSMS logo" width="128" />
 </p>
 
-<h1 align="center">SMSinBox</h1>
+<h1 align="center">inSMS</h1>
 
 <p align="center">
   <strong>自部署短信收件箱</strong> · 跑在 Cloudflare Workers 上<br/>
@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/chuyiyue/SMSinBox">GitHub</a>
+  <a href="https://github.com/chuyiyue/inSMS">GitHub</a>
 </p>
 
 ---
@@ -25,7 +25,7 @@
 ## 这是什么？
 
 想象你有好几张 SIM 卡、几部手机，验证码短信总在「当时不在身边」的那台手机上。  
-**SMSinBox** 让手机（或路由器脚本）把收到的短信 **HTTPS POST** 到你自己部署的 Cloudflare Worker；内容写入你自己的 **D1 数据库**；你在网页收件箱里实时查看、搜索、一键复制验证码，也可以继续推到 Telegram、企业微信等。
+**inSMS** 让手机（或路由器脚本）把收到的短信 **HTTPS POST** 到你自己部署的 Cloudflare Worker；内容写入你自己的 **D1 数据库**；你在网页收件箱里实时查看、搜索、一键复制验证码，也可以继续推到 Telegram、企业微信等。
 
 - 只有 **一个管理员**，没有公开注册，也不能加第二个用户。
 - 数据在你自己的 Cloudflare 账号里；应用日志不会记录短信正文、验证码、token 或密码。
@@ -70,7 +70,7 @@
 短信内容会发送到 Workers AI 做翻译与验证码识别。
 
 <p align="center">
-  <img src="images/login.png" alt="SMSinBox 登录页" width="800" />
+  <img src="images/login.png" alt="inSMS 登录页" width="800" />
 </p>
 
 <p align="center"><sub>以上界面截图来自本地演示实例，短信与设备均为示例数据。</sub></p>
@@ -142,8 +142,8 @@ flowchart TD
 ### 第 0 步：克隆仓库
 
 ```bash
-git clone https://github.com/chuyiyue/SMSinBox.git
-cd SMSinBox
+git clone https://github.com/chuyiyue/inSMS.git
+cd inSMS
 npm ci
 ```
 
@@ -261,7 +261,7 @@ npm run sync-admin
 
 推送到 `main` 或手动 `workflow_dispatch` 后，流水线会：安装依赖 → 跑测试 →（可选）同步 OAuth / AI 机密 → 远程迁移 → `wrangler deploy` →（若管理员两机密都有）同步管理员。
 
-更细的机密表见仓库内 [`docs/DEPLOY_SECRETS.md`](https://github.com/chuyiyue/SMSinBox/blob/main/docs/DEPLOY_SECRETS.md)。
+更细的机密表见仓库内 [`docs/DEPLOY_SECRETS.md`](https://github.com/chuyiyue/inSMS/blob/main/docs/DEPLOY_SECRETS.md)。
 
 ---
 
@@ -303,7 +303,7 @@ npm run sync-admin
 | `GH_CLIENT_ID` / `GH_CLIENT_SECRET` | 否 | 成对设置后才启用 GitHub OAuth；回调地址为 `https://<你的域名>/api/v1/auth/github/callback` |
 | `AI_MODEL` | 否 | 翻译兜底与验证码识别共用的对话模型名；不设则用代码内置默认 |
 
-短信去重若需独立密钥，见仓库 [`docs/DEDUP.md`](https://github.com/chuyiyue/SMSinBox/blob/main/docs/DEDUP.md) 中的 `DEDUP_KEY` 说明。
+短信去重若需独立密钥，见仓库 [`docs/DEDUP.md`](https://github.com/chuyiyue/inSMS/blob/main/docs/DEDUP.md) 中的 `DEDUP_KEY` 说明。
 
 ### 本地开发文件
 
@@ -349,7 +349,7 @@ npm run sync-admin
 7. 手机需开机联网；**重启后先解锁一次** 自动化才会继续跑。不支持彩信（MMS）。
 
 更细的版本差异、手动重建动作、失败通知对照表见：  
-[`docs/ios-setup.md`](https://github.com/chuyiyue/SMSinBox/blob/main/docs/ios-setup.md)。
+[`docs/ios-setup.md`](https://github.com/chuyiyue/inSMS/blob/main/docs/ios-setup.md)。
 
 > 仓库 `shortcuts/` 里还有未签名备用文件；iOS 15+ 经常拒绝导入。优先用上面的 iCloud 链接，不要关掉系统签名检查，也不要用来路不明的其它分享。
 
@@ -473,20 +473,20 @@ plugin=all npm run build                        # 默认
 
 | 文档 | 内容 |
 |------|------|
-| [`docs/ios-setup.md`](https://github.com/chuyiyue/SMSinBox/blob/main/docs/ios-setup.md) | iOS 快捷指令完整接入与排障 |
-| [`docs/DEPLOY_SECRETS.md`](https://github.com/chuyiyue/SMSinBox/blob/main/docs/DEPLOY_SECRETS.md) | GitHub Actions 仓库机密说明 |
-| [`docs/RELEASE_IOS_V2.md`](https://github.com/chuyiyue/SMSinBox/blob/main/docs/RELEASE_IOS_V2.md) | 迁移顺序、发布与回滚注意 |
-| [`docs/DEDUP.md`](https://github.com/chuyiyue/SMSinBox/blob/main/docs/DEDUP.md) | 短信去重与幂等 |
-| [`shortcuts/README.md`](https://github.com/chuyiyue/SMSinBox/blob/main/shortcuts/README.md) | 快捷指令模板说明 |
+| [`docs/ios-setup.md`](https://github.com/chuyiyue/inSMS/blob/main/docs/ios-setup.md) | iOS 快捷指令完整接入与排障 |
+| [`docs/DEPLOY_SECRETS.md`](https://github.com/chuyiyue/inSMS/blob/main/docs/DEPLOY_SECRETS.md) | GitHub Actions 仓库机密说明 |
+| [`docs/RELEASE_IOS_V2.md`](https://github.com/chuyiyue/inSMS/blob/main/docs/RELEASE_IOS_V2.md) | 迁移顺序、发布与回滚注意 |
+| [`docs/DEDUP.md`](https://github.com/chuyiyue/inSMS/blob/main/docs/DEDUP.md) | 短信去重与幂等 |
+| [`shortcuts/README.md`](https://github.com/chuyiyue/inSMS/blob/main/shortcuts/README.md) | 快捷指令模板说明 |
 
 ---
 
 ## 版本与来源
 
-- 本文描述对应上游仓库：[chuyiyue/SMSinBox](https://github.com/chuyiyue/SMSinBox)
+- 本文描述对应上游仓库：[chuyiyue/inSMS](https://github.com/chuyiyue/inSMS)
 - 文档依据的 **main** 提交：`0cb7d7fb7b29e52daa416c8307234911d63c70f6`（`package.json` version **0.2.3**）
 - 未合并功能分支上的实验能力 **不会** 写成「默认部署已包含」
 
 欢迎 Issue / PR。部署时请保管好自己的机密，不要把密钥贴进公开讨论区。
 
-<p align="center"><sub>SMSinBox · Built on Cloudflare Workers</sub></p>
+<p align="center"><sub>inSMS · Built on Cloudflare Workers</sub></p>
