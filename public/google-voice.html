@@ -48,11 +48,14 @@
             <div class="stack">
               <label class="filter-field"><span class="filter-label" data-i18n="plugin.visibleLabel">在导航显示</span><input type="checkbox" data-plugin-visible /></label>
             </div>
-            <details class="fold plugin-config" hidden>
-              <summary data-i18n="plugin.configTitle">配置</summary>
-              <form data-plugin-config class="stack"></form>
-            </details>
           </section>
+          <!-- The plugin's own working surface: 收件邮箱 / 设置, rendered by
+               plugin-config-panels.js as the page host. -->
+          <div class="google-voice-panel" data-plugin-panel-host></div>
+          <details class="fold plugin-config" hidden>
+            <summary data-i18n="plugin.configTitle">配置</summary>
+            <form data-plugin-config class="stack"></form>
+          </details>
         </div>
       </div>
     </div>

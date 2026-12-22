@@ -1,19 +1,25 @@
-// Google Voice panel (v5 §2/§3/§4): two tabs only — inbox addresses and
-// settings. No wizard, no challenge codes, no route tests, no primary
-// address. Saving an address makes it ready to receive; external routing is
-// a collapsible one-time guide, never a gate.
-// Layout (settings simplification, 0.2.23 + 0.2.44): one plugin, one flat
-// card. The settings tab groups by task — intake & display switches and the
-// keyword allowlist stay visible; every rare surface (expansions, rule
-// preview, filtered view, diagnostics) sits inside one default-collapsed
-// advanced fold, the same pattern as the notify page's webhook/bark
-// advanced blocks. Pending forward confirmations stay pinned to the top of
-// the addresses tab. Long explanations fold behind the circle-alert hint icon
-// instead of running as permanent hint lines; redundant hints were deleted
-// outright, and raw ingest codes are never shown — they map to labels.
+// Google Voice panel (v5 §2/§3/§4, reworked in 0.2.61): two page groups —
+// 收件邮箱 (the address list, nothing else) and 设置 (intake & display rules,
+// the keyword allowlist, the 收件域名 block and the 接入 guide).
+//
+// 0.2.61 layout decisions (Roye's UI pass):
+// - The 收件域名 block and the 接入 guide moved out of the addresses tab into
+//   the settings group: addresses is a list to read, settings is where the
+//   wiring lives. Both keep every control (add / disable / delete domain) so
+//   nothing is lost in the move.
+// - A domain is one compact row: status dot, domain, bound-address count and
+//   the two small row actions on a single line, separated by hairlines.
+// - The add form is input + 添加 on one line at regular button size, the
+//   label aligned with the input, never a half-row-tall button.
+// - The prefix mode is the site-wide .segmented strip (自动 | 自定义), the same
+//   control the notify page's email channel uses, instead of two radio rows.
+//   Choosing 自定义 clears the random prefix so the admin types their own.
+// - Navigation lives in plugin-nav.js: the hash names the page group, so the
+//   设置 tab, a deep link (#accounts/domains) and back/forward all work.
 import { toast, t, formatDateTime } from "./common.js";
 import { openModal } from "./ui.js";
 import { isGmailVerifyForwardUrl } from "./link-host.js";
+import { mountTabs } from "./plugin-nav.js";
 import { el, button, field, actionRow, infoBubble, recordStatus, onAction, onSubmit, textField, selectField, copyValue, call, post, patch, put, del, badge, disabledHint, detailRows } from "./plugin-panels-shared.js";
 
 const GV = "google-voice";
@@ -52,7 +58,7 @@ function hintTip(textKey) {
 /** A section heading, with an optional hint icon instead of a hint line. */
 function heading(labelKey, hintKey) {
   const head = el("h3", "plugin-record-head");
-  head.append(el("span", null, t(labelKey)));
+  head.append(el("span", "plugin-record-title", t(labelKey)));
   if (hintKey) head.append(hintTip(hintKey));
   return head;
 }
@@ -63,6 +69,13 @@ function advSection(titleKey) {
   const sec = el("div", "gv-advanced-section");
   const head = el("h4", "plugin-record-head", t(titleKey));
   sec.append(head);
+  return sec;
+}
+
+/** One settings block: a titled group of rows, one layer, no nested cards. */
+function settingsBlock(titleKey, hintKey) {
+  const sec = el("section", "gv-block stack");
+  sec.append(heading(titleKey, hintKey));
   return sec;
 }
 
@@ -103,39 +116,48 @@ function diagLabel(map, code) {
 
 // ─── Panel shell ────────────────────────────────────────────────────────────
 
-function renderGoogleVoicePanel(host, plugin) {
+function renderGoogleVoicePanel(host, plugin, options = {}) {
   pluginEnabled = Boolean(plugin.status && plugin.status.enabled);
-  const tabs = el("div", "tabs plugin-tabs");
-  tabs.setAttribute("role", "tablist");
-  const views = [
-    { key: "addresses", label: t("gv.tab.addresses"), render: renderGvAddresses },
-    { key: "settings", label: t("gv.tab.settings"), render: renderGvSettings },
-  ];
-  const panels = new Map();
-  let active = views[0].key;
-  for (const view of views) {
-    const tab = el("button", "tab", view.label);
-    tab.type = "button";
-    tab.setAttribute("role", "tab");
-    tab.setAttribute("aria-selected", String(view.key === active));
-    tab.addEventListener("click", () => {
-      active = view.key;
-      for (const [key, panel] of panels) panel.hidden = key !== view.key;
-      for (const node of tabs.children) node.setAttribute("aria-selected", String(node === tab));
-      void view.render(panels.get(view.key));
-    });
-    tabs.append(tab);
-    const panel = el("div", "tab-panel plugin-tab-panel");
-    panel.hidden = view.key !== active;
-    panel.setAttribute("role", "tabpanel");
-    panels.set(view.key, panel);
-    host.append(panel);
+  const addresses = el("div", "gv-page stack");
+  const settings = el("div", "gv-page stack");
+  const nav = mountTabs({
+    host,
+    id: "accounts",
+    label: t("plugin.googleVoice"),
+    views: [
+      { key: "addresses", label: t("gv.tab.addresses"), element: addresses },
+      { key: "settings", label: t("gv.tab.settings"), element: settings },
+    ],
+  });
+  for (const [key, element] of [["addresses", addresses], ["settings", settings]]) {
+    const panel = nav.panels.get(key);
+    panel.append(element);
   }
-  host.prepend(tabs);
-  void views[0].render(panels.get(active));
+  let loadedAddresses = false;
+  let loadedSettings = false;
+  nav.onShown = (key) => {
+    if (key === "addresses" && !loadedAddresses) {
+      loadedAddresses = true;
+      void renderGvAddresses(addresses);
+    }
+    if (key === "settings" && !loadedSettings) {
+      loadedSettings = true;
+      void renderGvSettings(settings);
+    }
+  };
+  nav.show(nav.current() || "addresses");
+  // On the plugin's own page the two groups sit top level, so the strip
+  // moves out of the panel body.
+  if (options.host === "page") host.prepend(nav.tabs);
+  // The strip is built before onShown exists; paint the landing group now.
+  nav.onShown?.(nav.current() || "addresses");
+  // mounted() is asked when a hash change arrives, so a strip left behind in
+  // a closed drawer never answers for the panel that is on screen.
+  nav.mounted = () => host.isConnected;
+  return nav.dispose;
 }
 
-// ─── Tab: inbox addresses ───────────────────────────────────────────────────
+// ─── Page group: inbox addresses ────────────────────────────────────────────
 
 async function loadAddresses() {
   const { ok, status, body } = await gvApi("/addresses");
@@ -148,8 +170,14 @@ async function loadDomains() {
   return { ok, domains: ok && Array.isArray(body.domains) ? body.domains : [] };
 }
 
+function skeletonRows(count, className) {
+  const wrap = el("div", "stack");
+  for (let index = 0; index < count; index += 1) wrap.append(el("div", `skeleton ${className}`));
+  return wrap;
+}
+
 async function renderGvAddresses(panel) {
-  panel.replaceChildren(el("p", "subtle", t("common.loading")));
+  panel.replaceChildren(skeletonRows(2, "gv-skeleton-row"));
   const [addresses, domains] = await Promise.all([loadAddresses(), loadDomains()]);
   panel.replaceChildren();
   if (!addresses.ok) {
@@ -164,18 +192,29 @@ async function renderGvAddresses(panel) {
   panel.append(gvConfirmationsBlock());
   const inbox = el("section", "plugin-group");
   const toolbar = el("div", "plugin-group-head");
-  const add = button("plugin.add");
-  onAction(add, () => openGvAddressDialog(panel, domains.domains));
+  const add = button("plugin.add", "secondary");
+  // The dialog needs the domain list for its picker; the settings group owns
+  // domain management, so a missing list sends the admin straight there.
+  onAction(add, async () => {
+    const fresh = domains.ok ? domains : await loadDomains();
+    if (!fresh.domains.length) {
+      toast(t("gv.address.needDomain"), { tone: "warn" });
+      location.hash = "#accounts/domains";
+      return;
+    }
+    await openGvAddressDialog(panel, fresh.domains);
+  });
   toolbar.append(el("h3", "plugin-group-title", t("gv.tab.addresses")), add);
   inbox.append(toolbar);
   if (addresses.addresses.length === 0) {
     inbox.append(el("p", "empty", t("gv.address.empty")));
   }
   for (const address of addresses.addresses) inbox.append(gvAddressRecord(address, panel));
-
-  const setup = el("section", "plugin-group plugin-setup");
-  setup.append(el("h3", "plugin-group-title", t("gv.guide.group")), gvDomainsBlock(domains.domains, panel), gvGuideCard());
-  panel.append(inbox, setup);
+  panel.append(inbox);
+  // Deep links into the settings-side sections can still land here.
+  if (location.hash === "#accounts/domains" || location.hash === "#accounts/guide") {
+    location.hash = `#accounts/${location.hash.split("/")[1]}`;
+  }
 }
 
 // ─── Address records ────────────────────────────────────────────────────────
@@ -234,84 +273,129 @@ function gvAddressRecord(address, panel) {
   return record;
 }
 
-// ─── Domains (advanced fold, v5 §2.1) ───────────────────────────────────────
+// ─── 收件域名: compact rows ─────────────────────────────────────────────────
 
-function gvDomainsBlock(domains, panel) {
-  const block = fold("gv.domains.title", "gv-domains");
-  const body = el("div", "stack");
+/**
+ * One domain, one line: status dot + domain + bound count + row actions.
+ * The bound count is secondary text that sits right after the domain and
+ * wraps under it on narrow phones instead of pushing the buttons off.
+ */
+function gvDomainRow(domain, rerender) {
+  const row = el("div", "gv-domain-row");
+  const main = el("div", "gv-domain-main");
+  const label = el("div", "gv-domain-name");
+  label.append(
+    recordStatus(t(domain.enabled ? "gv.domains.enabled" : "gv.domains.disabled"), domain.enabled ? "ok" : "idle"),
+    el("span", "plugin-mono gv-domain-text", domain.domain),
+  );
+  main.append(label);
+  main.append(el("span", "gv-domain-count subtle", t("gv.domains.boundCount", { count: domain.bound_addresses ?? 0 })));
+  row.append(main);
 
-  const form = el("form", "plugin-form");
+  const actions = el("div", "gv-domain-actions");
+  const toggle = button(domain.enabled ? "gv.domains.disable" : "gv.domains.enable", "secondary gv-row-btn");
+  onAction(toggle, async () => {
+    const result = await patch(`/api/plugins/${GV}/domains/${domain.id}`, { enabled: !domain.enabled });
+    if (result.ok) {
+      toast(t("plugin.saved"));
+      void rerender();
+    } else {
+      toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
+    }
+  });
+  const remove = button("gv.domains.delete", "danger gv-row-btn");
+  onAction(remove, async () => {
+    const confirmed = await openModal({
+      title: t("gv.domains.delete"),
+      text: t("gv.domains.deleteConfirm"),
+      confirmLabel: t("common.delete"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    const result = await del(`/api/plugins/${GV}/domains/${domain.id}`);
+    if (result.ok) {
+      toast(t("plugin.saved"));
+      void rerender();
+    } else {
+      toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
+    }
+  });
+  actions.append(toggle, remove);
+  row.append(actions);
+  return row;
+}
+
+/** Input + 添加 on one line, the button at regular size (never stretched). */
+function gvDomainsBlock(rerender) {
+  // 0.2.61: inside the 接入 block the domain list folds like the guide below it,
+  // so the settings page reads as one rhythm of collapsible rows.
+  const block = fold("gv.domains.title", "gv-domains-fold");
+  block.open = true;
+  const body = el("div", "stack gv-domains-body");
+  block.append(body);
+
+  const form = el("form", "gv-domain-form");
   const domainInput = textField("", { placeholder: "sms.example.com", maxlength: 253 });
-  const submit = button("gv.domains.add", "secondary");
+  domainInput.setAttribute("aria-label", t("gv.address.domain"));
+  domainInput.autocapitalize = "none";
+  domainInput.spellcheck = false;
+  const submit = button("gv.domains.add", "secondary gv-add-btn");
   submit.type = "submit";
   form.append(field(t("gv.address.domain"), domainInput), submit);
   onSubmit(form, submit, async () => {
-    const result = await post(`/api/plugins/${GV}/domains`, { domain: domainInput.value });
+    const value = domainInput.value.trim();
+    if (!value) return;
+    const result = await post(`/api/plugins/${GV}/domains`, { domain: value });
     if (result.ok) {
+      domainInput.value = "";
       toast(t("gv.domains.added"));
-      void renderGvAddresses(panel);
+      void rerender();
     } else {
       toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
     }
   });
   body.append(form);
 
-  if (domains.length === 0) {
-    body.append(el("p", "empty", t("gv.domains.empty")));
-  }
-  for (const domain of domains) {
-    const row = el("div", "plugin-record");
-    const head = el("div", "plugin-record-head");
-    head.append(
-      recordStatus(t(domain.enabled ? "gv.domains.enabled" : "gv.domains.disabled"), domain.enabled ? "ok" : "idle"),
-      el("strong", "plugin-mono", domain.domain),
-    );
-    row.append(head);
-    row.append(el("span", "subtle", `${t("gv.domains.bound")}: ${domain.bound_addresses ?? 0}`));
-    const toggle = button(domain.enabled ? "gv.domains.disable" : "gv.domains.enable", domain.enabled ? "btn-disable" : "btn-enable");
-    onAction(toggle, async () => {
-      const result = await patch(`/api/plugins/${GV}/domains/${domain.id}`, { enabled: !domain.enabled });
-      if (result.ok) {
-        toast(t("plugin.saved"));
-        void renderGvAddresses(panel);
-      } else {
-        toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
-      }
-    });
-    const remove = button("gv.domains.delete", "danger");
-    onAction(remove, async () => {
-      const confirmed = await openModal({
-        title: t("gv.domains.delete"),
-        text: t("gv.domains.deleteConfirm"),
-        confirmLabel: t("common.delete"),
-        danger: true,
-      });
-      if (!confirmed) return;
-      const result = await del(`/api/plugins/${GV}/domains/${domain.id}`);
-      if (result.ok) {
-        toast(t("plugin.saved"));
-        void renderGvAddresses(panel);
-      } else {
-        toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
-      }
-    });
-    row.append(actionRow(toggle, remove));
-    body.append(row);
-  }
-  block.append(body);
+  const list = el("div", "gv-domain-list");
+  body.append(list);
+  void loadDomains().then(({ domains }) => {
+    list.replaceChildren();
+    if (domains.length === 0) {
+      list.append(el("p", "empty", t("gv.domains.empty")));
+      return;
+    }
+    for (const domain of domains) list.append(gvDomainRow(domain, rerender));
+  });
   return block;
 }
 
 // ─── Collapsible how-to-connect fold (v5 §3) ───────────────────────────────
 
+/** A step paragraph: numbered dot, text, one line of rhythm per step. */
+function guideStep(index, textKey) {
+  const step = el("p", "gv-guide-step");
+  step.append(el("span", "gv-guide-step-index", String(index + 1)), el("span", "gv-guide-step-text", t(textKey)));
+  return step;
+}
+
 function gvGuideCard() {
   const card = fold("gv.guide.title", "gv-guide");
   card.setAttribute("data-gv-guide", "");
-  const body = el("div", "stack");
-  const steps = ["gv.guide.step1", "gv.guide.step2", "gv.guide.step3", "gv.guide.noToken"];
-  for (const key of steps) body.append(el("p", "subtle", t(key)));
+  card.id = "gv-guide";
+  const body = el("div", "stack gv-guide-body");
+  const steps = ["gv.guide.step1", "gv.guide.step2", "gv.guide.step3"];
+  steps.forEach((key, index) => body.append(guideStep(index, key)));
+  body.append(el("p", "gv-guide-note", t("gv.guide.noToken")));
   card.append(body);
   return card;
+}
+
+/** The 接入 block: how to reach the addresses, right below the domain list. */
+function gvSetupBlock(rerender) {
+  const section = el("section", "gv-block stack gv-setup");
+  section.append(heading("gv.guide.group", "gv.guide.hint"));
+  section.append(gvDomainsBlock(rerender), gvGuideCard());
+  return section;
 }
 
 // The stored confirmation mail itself (0.2.29), admin-only. A08 (audit
@@ -457,12 +541,43 @@ function randomAutoLocalPart() {
 }
 
 /**
+ * The site-wide segmented strip (the notify page's email-mode control): one
+ * horizontal bar, the selected segment raised. `onPick` runs after the paint.
+ */
+function segments(options, initial, paint) {
+  const bar = el("div", "segmented gv-segments");
+  bar.setAttribute("role", "group");
+  let value = initial;
+  const buttons = new Map();
+  for (const [key, labelKey] of options) {
+    const node = el("button", "segment", t(labelKey));
+    node.type = "button";
+    node.dataset.value = key;
+    node.addEventListener("click", () => {
+      if (value === key) return;
+      value = key;
+      render();
+    });
+    bar.append(node);
+    buttons.set(key, node);
+  }
+  function render() {
+    for (const [key, node] of buttons) node.setAttribute("aria-pressed", String(key === value));
+    paint?.(value);
+  }
+  render();
+  return bar;
+}
+
+/**
  * Shared dialog body for add/edit: name, domain, prefix with auto/custom
  * modes. Auto shows a preview immediately and a regenerate button; custom is
- * edited directly. There is NO generate button — save is the single submit.
+ * editable and starts EMPTY — picking 自定义 drops the generated prefix so a
+ * random string can never be saved by accident. There is NO generate button:
+ * save is the single submit.
  */
 function gvAddressFormBody(domains, initial) {
-  const body = el("div", "stack plugin-dialog");
+  const body = el("div", "stack plugin-dialog gv-dialog");
   const name = textField(initial.name || "", { maxlength: 64, placeholder: t("gv.address.namePlaceholder") });
   body.append(field(t("gv.address.name"), name));
 
@@ -470,47 +585,39 @@ function gvAddressFormBody(domains, initial) {
     domains.map((domain) => ({ value: domain.id, label: domain.domain })),
     initial.domainId || (domains[0] ? domains[0].id : ""),
   );
-  const domainField = field(t("gv.address.domain"), domainSelect.root);
-  body.append(domainField);
-  if (domains.length === 0) {
-    const hint = el("p", "callout warn", t("gv.address.needDomain"));
-    body.append(hint);
-  }
+  body.append(field(t("gv.address.domain"), domainSelect.root));
+  if (domains.length === 0) body.append(el("p", "callout warn", t("gv.address.needDomain")));
 
   let mode = initial.mode || "auto";
-  const modeRow = el("div", "plugin-toggles");
-  const autoLabel = el("label", "plugin-choice");
-  const autoRadio = el("input");
-  autoRadio.type = "radio";
-  autoRadio.name = "gv-mode";
-  autoRadio.checked = mode === "auto";
-  autoLabel.append(el("span", "filter-label", t("gv.address.modeAuto")), autoRadio);
-  const customLabel = el("label", "plugin-choice");
-  const customRadio = el("input");
-  customRadio.type = "radio";
-  customRadio.name = "gv-mode";
-  customRadio.checked = mode === "custom";
-  customLabel.append(el("span", "filter-label", t("gv.address.modeCustom")), customRadio);
-  modeRow.append(autoLabel, customLabel);
-  body.append(modeRow);
-
-  const prefixRow = el("div", "plugin-inline");
-  const prefix = textField(mode === "auto" ? randomAutoLocalPart() : initial.localPart || "", {
-    maxlength: 64,
-    placeholder: "my-phone_1",
-  });
+  const modeRow = el("div", "gv-mode-row");
+  const prefixField = field(t("gv.address.prefix"), textField("", { maxlength: 64, placeholder: "my-phone_1" }));
+  const prefix = prefixField.querySelector("input");
   prefix.addEventListener("input", () => updatePreview());
-  const random = button("gv.address.random", "ghost plugin-mini");
+  const random = button("gv.address.random", "secondary gv-row-btn");
   random.addEventListener("click", () => {
     if (mode !== "auto") return;
     prefix.value = randomAutoLocalPart();
     updatePreview();
   });
-  prefixRow.append(field(t("gv.address.prefix"), prefix), random);
+
+  // The strip paints once on build, so its callback may not touch anything
+  // declared below it; mount order is 前缀方式 → 前缀 → 预览 and applyMode()
+  // runs at the end.
+  let setMode = () => {};
+  const bar = segments(
+    [["auto", "gv.address.modeAuto"], ["custom", "gv.address.modeCustom"]],
+    mode,
+    (next) => {
+      setMode(next);
+    },
+  );
+  body.append(field(t("gv.address.mode"), bar));
+
+  const prefixRow = el("div", "gv-prefix-row");
+  prefixRow.append(prefixField, random);
   body.append(prefixRow);
 
-  const preview = el("p", "subtle plugin-mono");
-  preview.style.wordBreak = "break-all";
+  const preview = el("p", "subtle plugin-mono gv-preview");
   body.append(preview);
 
   function currentDomain() {
@@ -521,31 +628,27 @@ function gvAddressFormBody(domains, initial) {
     return domain ? `${prefix.value.trim().toLowerCase()}@${domain.domain}` : "";
   }
   function updatePreview() {
-    preview.textContent = `${t("gv.address.preview")}: ${fullAddress()}`;
+    const address = fullAddress();
+    preview.textContent = address ? `${t("gv.address.preview")}: ${address.replace(/^@/, "")}` : `${t("gv.address.preview")}: —`;
   }
   function applyMode() {
     if (mode === "auto") {
       prefix.readOnly = true;
-      prefix.value = randomAutoLocalPart();
-      random.disabled = false;
+      random.hidden = false;
+      if (!prefix.value.trim()) prefix.value = randomAutoLocalPart();
     } else {
+      // 自定义: the input belongs to the admin — clear the generated string.
       prefix.readOnly = false;
-      random.disabled = true;
+      random.hidden = true;
+      prefix.value = "";
+      prefix.placeholder = t("gv.address.prefixPlaceholder");
     }
     updatePreview();
   }
-  autoRadio.addEventListener("change", () => {
-    if (autoRadio.checked) {
-      mode = "auto";
-      applyMode();
-    }
-  });
-  customRadio.addEventListener("change", () => {
-    if (customRadio.checked) {
-      mode = "custom";
-      applyMode();
-    }
-  });
+  setMode = (next) => {
+    mode = next;
+    applyMode();
+  };
   domainSelect.input.addEventListener("change", () => updatePreview());
   applyMode();
 
@@ -579,7 +682,9 @@ async function openGvAddressDialog(panel, domains) {
   if (result.ok) {
     toast(`${t("gv.address.saved")}: ${result.body.address?.address ?? ""}`);
     void renderGvAddresses(panel);
-    const guide = panel.querySelector("[data-gv-guide]");
+    // The 接入 guide lives in the settings group now; open it there so the
+    // first-run flow still lands on the steps.
+    const guide = document.querySelector("[data-gv-guide]");
     if (guide) guide.setAttribute("open", "");
   } else {
     toast(result.body.error || t("plugin.saveFailed"), { tone: "danger" });
@@ -595,10 +700,14 @@ async function openGvEditDialog(address, panel) {
     domainId: address.domain_id,
     localPart,
   });
-  // Editing starts with the current values; the auto toggle is hidden so a
-  // custom edit can never be silently overwritten by random generation.
-  form.body.querySelector(".plugin-toggles")?.remove();
-  form.body.append(hintTip("gv.address.editPrefixHint"));
+  // Editing starts with the current values: the custom input must keep them,
+  // so the mode strip is removed and the value restored after applyMode().
+  const prefix = form.body.querySelector(".gv-prefix-row input");
+  form.body.querySelector(".gv-mode-row")?.remove();
+  const editHint = hintTip("gv.address.editPrefixHint");
+  form.body.querySelector(".gv-prefix-row")?.after(editHint);
+  if (prefix) prefix.value = localPart;
+  form.body.querySelector(".gv-preview").textContent = `${t("gv.address.preview")}: ${localPart}@${address.domain}`;
   const confirmed = await openModal({
     title: t("gv.address.editTitle"),
     body: form.body,
@@ -620,10 +729,10 @@ async function openGvEditDialog(address, panel) {
   }
 }
 
-// ─── Tab: settings (v5 §4) ──────────────────────────────────────────────────
+// ─── Page group: settings (v5 §4 + the 接入 block in 0.2.61) ────────────────
 
 async function renderGvSettings(panel) {
-  panel.replaceChildren(el("p", "subtle", t("common.loading")));
+  panel.replaceChildren(skeletonRows(3, "gv-skeleton-row"));
   const { ok, status, body } = await gvApi("/settings");
   panel.replaceChildren();
   if (!ok) {
@@ -638,27 +747,20 @@ async function renderGvSettings(panel) {
   let revision = Number(settings.revision ?? 1);
   const keywords = Array.isArray(body.keywords) ? body.keywords : [];
 
-  // Visible group 1 — intake & display (the controls an admin actually
-  // touches): mode, master switch, strict source, smart expansion.
-  // Receive-first: a mode only decides display; unmatched mail is stored
-  // and shows up in the advanced filtered view below.
-  const filterCard = el("section", "plugin-record plugin-account stack");
-  filterCard.append(heading("gv.settings.mode", "gv.settings.modeHint"));
-  const allLabel = el("label", "plugin-choice");
-  const allRadio = el("input");
-  allRadio.type = "radio";
-  allRadio.name = "gv-filter-mode";
-  allRadio.checked = settings.mode !== "allowlist";
-  allLabel.append(el("span", "filter-label", t("gv.settings.modeAll")), allRadio);
-  const allowLabel = el("label", "plugin-choice");
-  const allowRadio = el("input");
-  allowRadio.type = "radio";
-  allowRadio.name = "gv-filter-mode";
-  allowRadio.checked = settings.mode === "allowlist";
-  allowLabel.append(el("span", "filter-label", t("gv.settings.modeAllowlist")), allowRadio);
-  const choices = el("div", "plugin-choices");
-  choices.append(allLabel, allowLabel);
-  filterCard.append(choices);
+  // panel IS the group container; reloading into its parent would wipe the
+  // settings page itself (found while screenshotting 0.2.61).
+  const reloadSettings = () => void renderGvSettings(panel);
+
+  // Block 1 — intake & display (the controls an admin actually touches):
+  // mode, master switch, strict source, smart expansion. Receive-first: a
+  // mode only decides display; unmatched mail is stored and shows up in the
+  // advanced filtered view below.
+  const filterCard = settingsBlock("gv.settings.mode", "gv.settings.modeHint");
+  const modeStrip = segments(
+    [["all", "gv.settings.modeAll"], ["allowlist", "gv.settings.modeAllowlist"]],
+    settings.mode === "allowlist" ? "allowlist" : "all",
+  );
+  filterCard.append(modeStrip);
   // Display-filter toggles (receive-first, default all OFF): nothing is
   // filtered unless the admin turns these on; intake never drops mail.
   const master = el("input");
@@ -677,15 +779,14 @@ async function renderGvSettings(panel) {
   filterCard.append(field(t("gv.settings.smart"), smart));
   panel.append(filterCard);
 
-  // Visible group 2 — keyword allowlist: chips plus one batch input, saved
-  // together with group 1 in a single settings PUT.
-  const keywordsCard = el("section", "plugin-record plugin-account stack");
-  keywordsCard.append(heading("gv.settings.keywords"));
+  // Block 2 — keyword allowlist: chips plus one batch input, saved together
+  // with block 1 in a single settings PUT.
+  const keywordsCard = settingsBlock("gv.settings.keywords");
   const chips = el("div", "plugin-keyword-chips");
   const list = new Set(keywords.map((keyword) => keyword.text));
   const input = textField("", { placeholder: t("gv.settings.keywordPlaceholder"), maxlength: 128 });
   input.setAttribute("aria-label", t("gv.settings.keywords"));
-  const saveKeywords = button("gv.settings.saveKeywords", "primary");
+  const saveKeywords = button("gv.settings.saveKeywords", "secondary gv-add-btn");
 
   function paintChips() {
     chips.replaceChildren();
@@ -721,8 +822,13 @@ async function renderGvSettings(panel) {
   });
   input.addEventListener("blur", () => addFromInput());
   paintChips();
-  keywordsCard.append(chips, input, actionRow(saveKeywords));
+  const keywordRow = el("div", "gv-keyword-row");
+  keywordRow.append(input, saveKeywords);
+  keywordsCard.append(chips, keywordRow);
   panel.append(keywordsCard);
+
+  // Block 3 — 接入 (moved here in 0.2.61): the 收件域名 list and the guide.
+  panel.append(gvSetupBlock(reloadSettings));
 
   // Advanced (default-collapsed): every rare surface lives in one fold —
   // expansions, rule preview, filtered/quarantined view, diagnostics.
@@ -766,7 +872,7 @@ async function renderGvSettings(panel) {
         chip.append(remove);
         row.append(chip);
       }
-      const regen = button("gv.settings.expandRegenerate", "ghost plugin-mini");
+      const regen = button("gv.settings.expandRegenerate", "secondary gv-row-btn");
       onAction(regen, async () => {
         const result = await post(`/api/plugins/${GV}/keywords/${keyword.id}/expand`, {});
         if (result.ok) toast(t("plugin.saved"));
@@ -781,7 +887,7 @@ async function renderGvSettings(panel) {
   async function saveAll() {
     const payload = {
       revision,
-      mode: allowRadio.checked ? "allowlist" : "all",
+      mode: modeStrip.querySelector('[aria-pressed="true"]')?.dataset.value === "allowlist" ? "allowlist" : "all",
       smart_enabled: smart.checked,
       filter_enabled: master.checked,
       strict_source: strict.checked,

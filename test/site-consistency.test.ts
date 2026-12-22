@@ -57,7 +57,9 @@ describe("plugin config panels (plugins page)", () => {
     expect(plugins).toContain("titleGroup.append(heading, phaseBadge)");
     expect(plugins).toContain("actions.append(enable, close)");
     expect(gv).toContain('toolbar.append(el("h3", "plugin-group-title", t("gv.tab.addresses")), add)');
-    expect(gv).toContain("panel.append(inbox, setup)");
+    // 0.2.61: the addresses tab keeps only the mailbox list; the domains and
+    // the connect guide moved into the settings tab's setup block.
+    expect(gv).toContain("panel.append(gvSetupBlock(reloadSettings))");
     expect(gv).toContain("actions.append(remove);\n  record.append(actions)");
     expect(sms).toContain("actions.append(remove);\n  record.append(actions, advanced)");
   });
@@ -94,11 +96,11 @@ describe("plugin config panels (plugins page)", () => {
 
   it("precaches the panel modules and the plugins page script in the service worker", () => {
     const sw = readFileSync("public/sw.js", "utf8");
-    for (const file of [...PANEL_FILES, "public/plugins.js"]) {
+    for (const file of [...PANEL_FILES, "public/plugin-nav.js", "public/plugins.js"]) {
       expect(sw, file).toContain(`"${file.slice("public".length)}"`);
     }
     // The precache list changed, so the cache version must have moved too.
-    expect(sw).toContain("smsinbox-shell-v6");
+    expect(sw).toContain("smsinbox-shell-v7");
   });
 });
 
@@ -136,8 +138,9 @@ describe("google voice settings panel shape", () => {
   });
 
   it("folds the rare surfaces and keeps the long explanations behind the icon", () => {
-    // Default-collapsed folds: the stored confirmation mail, domains, the
-    // connect guide, and the settings tab's single advanced fold.
+    // Default-collapsed folds: the domains list (which 0.2.61 moved into the
+    // settings tab's setup block) and the stored confirmation mail sit closed;
+    // the connect guide and the settings tab's single advanced fold follow.
     const folds = [...gv.matchAll(/fold\("([a-zA-Z.]+)"/g)].map((match) => match[1]).sort();
     expect(folds).toEqual([
       "gv.domains.title",
@@ -157,8 +160,9 @@ describe("google voice settings panel shape", () => {
     }
     // The two necessary long explanations sit behind the circle-alert icon:
     // the mode hint rides on the section heading, the master-switch hint on
-    // its field.
-    expect(gv).toContain('heading("gv.settings.mode", "gv.settings.modeHint")');
+    // its field. Both still go through the shared helpers.
+    expect(gv).toContain('settingsBlock("gv.settings.mode", "gv.settings.modeHint")');
+    expect(gv).toContain('sec.append(heading(titleKey, hintKey))');
     expect(gv).toContain('hintTip("gv.settings.filterMasterHint")');
   });
 
