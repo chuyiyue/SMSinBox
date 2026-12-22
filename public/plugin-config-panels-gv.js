@@ -120,37 +120,40 @@ function renderGoogleVoicePanel(host, plugin, options = {}) {
   pluginEnabled = Boolean(plugin.status && plugin.status.enabled);
   const addresses = el("div", "gv-page stack");
   const settings = el("div", "gv-page stack");
+  // Each group paints itself the first time its tab is shown; mountTabs calls
+  // the view's own onShown on every show, so a group that fails to load still
+  // gets its next attempt when the admin comes back to it.
+  const loaded = new Set();
+  const firstShow = (key, paint) => () => {
+    if (loaded.has(key)) return;
+    loaded.add(key);
+    void paint();
+  };
   const nav = mountTabs({
     host,
     id: "accounts",
     label: t("plugin.googleVoice"),
     views: [
-      { key: "addresses", label: t("gv.tab.addresses"), element: addresses },
-      { key: "settings", label: t("gv.tab.settings"), element: settings },
+      {
+        key: "addresses",
+        label: t("gv.tab.addresses"),
+        onShown: firstShow("addresses", () => renderGvAddresses(addresses)),
+      },
+      {
+        key: "settings",
+        label: t("gv.tab.settings"),
+        onShown: firstShow("settings", () => renderGvSettings(settings)),
+      },
     ],
   });
   for (const [key, element] of [["addresses", addresses], ["settings", settings]]) {
     const panel = nav.panels.get(key);
     panel.append(element);
   }
-  let loadedAddresses = false;
-  let loadedSettings = false;
-  nav.onShown = (key) => {
-    if (key === "addresses" && !loadedAddresses) {
-      loadedAddresses = true;
-      void renderGvAddresses(addresses);
-    }
-    if (key === "settings" && !loadedSettings) {
-      loadedSettings = true;
-      void renderGvSettings(settings);
-    }
-  };
-  nav.show(nav.current() || "addresses");
+  // mountTabs already showed the hash's group (first paint of that tab).
   // On the plugin's own page the two groups sit top level, so the strip
   // moves out of the panel body.
   if (options.host === "page") host.prepend(nav.tabs);
-  // The strip is built before onShown exists; paint the landing group now.
-  nav.onShown?.(nav.current() || "addresses");
   // mounted() is asked when a hash change arrives, so a strip left behind in
   // a closed drawer never answers for the panel that is on screen.
   nav.mounted = () => host.isConnected;

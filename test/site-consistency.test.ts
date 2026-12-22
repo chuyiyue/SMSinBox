@@ -94,6 +94,18 @@ describe("plugin config panels (plugins page)", () => {
     }
   });
 
+  it("paints each GV page group through the callback mountTabs actually calls", () => {
+    // mountTabs runs the view's own onShown on every show. A callback parked
+    // on the returned nav object is never read, which left the settings tab
+    // rendered as an empty panel while the strip still changed tabs.
+    const [, , gv] = sources;
+    const nav = readFileSync("public/plugin-nav.js", "utf8");
+    expect(nav).toContain("view.onShown?.()");
+    expect(gv).toContain('onShown: firstShow("addresses"');
+    expect(gv).toContain('onShown: firstShow("settings"');
+    expect(gv).not.toContain("nav.onShown");
+  });
+
   it("precaches the panel modules and the plugins page script in the service worker", () => {
     const sw = readFileSync("public/sw.js", "utf8");
     for (const file of [...PANEL_FILES, "public/plugin-nav.js", "public/plugins.js"]) {
