@@ -194,7 +194,9 @@ function openPluginDrawer(plugin) {
   plugin = plugins.find((item) => item.id === plugin.id) ?? plugin;
   const body = el("div", "stack plugin-settings");
   const root = openDrawer({
-    title: t(plugin.name_key),
+    // 0.2.61: the drawer is the plugin's settings surface, so the title says
+    // so; the plugin name still rides on the drawer's title group below.
+    title: `${t(plugin.name_key)} · ${t("gv.tab.settings")}`,
     bodyHTML: body,
     // Closing the drawer refreshes only this card (badge + summary) so the
     // rest of the grid is not repainted on every close.

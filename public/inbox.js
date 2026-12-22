@@ -132,6 +132,9 @@ function startView() {
     });
   });
   paintRangeButtons();
+  // Options that are already cached (previous page load or an earlier visit)
+  // paint before any request goes out.
+  paintDeviceSelect();
   initShell({
     onLogout() {
       stopRealtime();
@@ -320,20 +323,29 @@ function onVisibility() {
     .catch(showError);
 }
 
+// Entry sequence (0.2.61): the three independent reads — devices, the source
+// catalogue and page 1 of the list — start together instead of one after the
+// other, and the identity check that only feeds the sidebar runs beside them.
+// The device picker is painted as soon as its own answer lands.
 async function boot(token) {
   const params = new URLSearchParams(location.search);
   if (params.get("q") && !qInput.value) qInput.value = params.get("q");
   if (params.get("from") && !filters.elements.from.value) filters.elements.from.value = params.get("from");
   const preferred = params.get("device") || params.get("device_id") || "";
-  await loadDevices(preferred);
-  if (token !== viewToken) return;
-  await loadSourceCatalog();
+  const identity = loadNav();
+  await Promise.all([
+    loadDevices(preferred).then((done) => {
+      if (!done || token !== viewToken) return;
+      paintDeviceSelect();
+    }),
+    loadSourceCatalog(),
+  ]);
   if (token !== viewToken) return;
   await loadMessages();
   if (token !== viewToken) return;
   startRealtime();
   document.addEventListener("visibilitychange", onVisibility);
-  await loadNav();
+  await identity;
 }
 
 function startRealtime() {
@@ -414,12 +426,13 @@ function onLiveMessage(message) {
 async function loadDevices(preferred = "") {
   const token = viewToken;
   const result = await ensureDevices();
-  if (token !== viewToken || result?.stale) return;
+  if (token !== viewToken || result?.stale) return false;
   state.devices = getDevices();
   const current = preferred || deviceSelect.value;
   deviceSelect.setOptions(deviceOptions(), current);
   setActiveId(deviceSelect.value);
   if (!result.ok && state.devices.length === 0) showError(result.error || t("devices.loadFailed"));
+  return true;
 }
 
 async function loadMessages(options = {}) {

@@ -16,6 +16,8 @@ const state = {
 const listeners = new Set();
 let generation = 0;
 let fetched = false;
+let seededFromCache = false;
+const deferred = new Set();
 let pending = null;
 let meGeneration = 0;
 let meFetched = false;
@@ -82,6 +84,28 @@ export function hydrateShell() {
   if (isInboxPath(location.pathname)) {
     state.activeId = readInboxDeviceParam(location.search);
   }
+  // A shell restored from session storage is the previous page load's own
+  // successful fetches, so a returning tab can paint at once and refresh in
+  // the background instead of waiting on /devices and /auth/me again.
+  seededFromCache = Boolean(saved.me || state.devicesKnown);
+}
+
+/**
+ * True when this page load only has the previous load's shell state. The
+ * first ensureDevices()/ensureMe() then resolves immediately with that data
+ * and schedules one background refresh.
+ */
+export function shellSeededFromCache() {
+  return seededFromCache;
+}
+
+/** Run `task` after the current frame, once per page load per key. */
+function afterFirstPaint(key, task) {
+  if (deferred.has(key)) return;
+  deferred.add(key);
+  const run = () => void task();
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => setTimeout(run, 0));
+  else setTimeout(run, 0);
 }
 
 export function setActiveId(id) {
@@ -106,6 +130,12 @@ export function noteDeviceSeen(id, seenAt) {
 
 export function ensureDevices() {
   if (fetched) return Promise.resolve({ ok: true, stale: false, devices: state.devices });
+  if (seededFromCache && !pending) {
+    // Paint from the cache now; one silent refresh keeps it honest.
+    fetched = true;
+    afterFirstPaint("devices", refreshDevices);
+    return Promise.resolve({ ok: true, stale: false, devices: state.devices, cached: true });
+  }
   if (!pending) {
     pending = refreshDevices()
       .then((result) => {
@@ -148,6 +178,11 @@ export async function refreshDevices() {
 
 export function ensureMe() {
   if (meFetched) return Promise.resolve({ ok: true, stale: false, status: 200, user: state.me });
+  if (seededFromCache && state.me && !mePending) {
+    meFetched = true;
+    afterFirstPaint("me", () => loadMe().catch(() => {}));
+    return Promise.resolve({ ok: true, stale: false, status: 200, user: state.me, cached: true });
+  }
   if (!mePending) {
     mePending = loadMe().finally(() => {
       mePending = null;

@@ -3,6 +3,7 @@
 import { api, initShell, isUnauthorized, loadNav, showNotice, toast } from "./common.js";
 import { applyI18n, t } from "./i18n.js";
 import { registerView } from "./shell.js";
+import { attachPluginPanel } from "./plugin-config-panels.js";
 import { actionRow, collectConfigValues, configField, el, onAction, paintEnable, withBusy } from "./plugin-panels-shared.js";
 
 const PLUGIN_ID = document.body.dataset.pluginId || "";
@@ -103,6 +104,11 @@ async function start() {
     return;
   }
   paintStatus(root, entry);
+  // The plugin's parameter panel (GV: 收件邮箱 / 设置) is the page itself; the
+  // generic schema form below stays as the fallback config surface.
+  const panelHost = root.querySelector("[data-plugin-panel-host]");
+  if (panelHost) attachPluginPanel(entry, panelHost, { host: "page" });
+  applyI18n(document);
   let version = 0;
   const { response, data } = await api(`/api/plugins/${encodeURIComponent(PLUGIN_ID)}/config`);
   if (response.ok) {

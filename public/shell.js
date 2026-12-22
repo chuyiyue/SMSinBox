@@ -218,8 +218,16 @@ async function navigate(href, options = {}) {
 
 function runStart(start) {
   runCleanup();
+  paintLoadingShell();
   const next = start();
   cleanupView = typeof next === "function" ? next : null;
+}
+
+// Let the swapped-in page paint before the view's own data work starts: the
+// page shell (filters, skeleton rows) shows up in the first frame instead of
+// after the first await, which is where a slow entry used to look stuck.
+function paintLoadingShell() {
+  document.querySelector(".main")?.getBoundingClientRect();
 }
 
 function runCleanup() {
