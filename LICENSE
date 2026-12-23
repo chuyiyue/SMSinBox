@@ -1,11 +1,11 @@
-AGPL + NO CLAUDE License (AGPLNC-1.1)
-SPDX-License-Identifier: LicenseRef-AGPLNC-1.1
+GNU Affero General Public License v3.0 + NO CLAUDE License (AGPL-3.0-NC)
+SPDX-License-Identifier: LicenseRef-AGPL-3.0-NC
 
 Copyright (C) 2026 the respective authors
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU Affero General Public License as
-published by the Free Software Foundation, version 3 of the License,
+published by the Free Software Foundation, version 3 only of the License (AGPL-3.0-only),
 together with the Additional Terms in Part A below — EXCEPT that no
 license, permission, or right of any kind is granted to any Excluded
 Party as defined in Part A, Section 2, and no licensee may use any
@@ -203,13 +203,13 @@ no right is granted to process the Work with a Claude Product.
        remaining provisions remain in full effect.
 
 3. RELATIONSHIP TO AGPL-3.0.
-   AGPLNC-1.1 is not the GNU Affero General Public License and is not
+   AGPL-3.0-NC is not the GNU Affero General Public License and is not
    published or endorsed by the Free Software Foundation. The AGPL-3.0
    text in Part B is reproduced with attribution lines removed;
    the exclusion in Part A is an additional term of the copyright
    holder. Because Part A discriminates against a specific party and
-   prohibits processing by that party's products, AGPLNC-1.1 is not an
-   OSI-approved open source license, and code under AGPLNC-1.1 cannot
+   prohibits processing by that party's products, AGPL-3.0-NC is not an
+   OSI-approved open source license, and code under AGPL-3.0-NC cannot
    be combined with code that requires unmodified AGPL-3.0 terms for
    all recipients.
 
